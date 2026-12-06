@@ -1,0 +1,25 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Meziantou.FuzzTesting.Abstractions/Meziantou.FuzzTesting.Abstractions.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Agent/Meziantou.FuzzTesting.Agent.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Cli/Meziantou.FuzzTesting.Cli.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Core/Meziantou.FuzzTesting.Core.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Engine/Meziantou.FuzzTesting.Engine.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Instrumentation/Meziantou.FuzzTesting.Instrumentation.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Runtime/Meziantou.FuzzTesting.Runtime.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Solver/Meziantou.FuzzTesting.Solver.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Meziantou.FuzzTesting.IntegrationTests/Meziantou.FuzzTesting.IntegrationTests.csproj" />
+    <Project Path="tests/Meziantou.FuzzTesting.Tests/Meziantou.FuzzTesting.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Samples.Targets/Samples.Targets.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+  </Folder>
+</Solution>

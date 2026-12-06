@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Core\Meziantou.FuzzTesting.Core.csproj" />
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Instrumentation\Meziantou.FuzzTesting.Instrumentation.csproj" />
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Solver\Meziantou.FuzzTesting.Solver.csproj" />
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" />
+  </ItemGroup>
+</Project>

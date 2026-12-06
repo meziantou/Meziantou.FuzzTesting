@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>dotnet-fuzz</ToolCommandName>
+    <PackageId>Meziantou.FuzzTesting.Tool</PackageId>
+    <AssemblyName>dotnet-fuzz</AssemblyName>
+    <RootNamespace>Meziantou.FuzzTesting.Cli</RootNamespace>
+    <Description>Coverage-guided fuzzing for .NET: the dotnet fuzz command.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Engine\Meziantou.FuzzTesting.Engine.csproj" />
+  </ItemGroup>
+</Project>

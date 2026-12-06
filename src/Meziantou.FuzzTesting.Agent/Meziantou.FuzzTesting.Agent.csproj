@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- The agent targets the lowest supported runtime: it is started with the runtimeconfig of the fuzz target so it also runs on newer runtimes -->
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net10.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Core\Meziantou.FuzzTesting.Core.csproj" />
+  </ItemGroup>
+</Project>

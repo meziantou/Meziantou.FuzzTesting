@@ -4,7 +4,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 
 /// <summary>
 /// Header at the start of the shared memory between the engine and the agent.
-/// Layout: header | input (int length + bytes) | coverage map | cmp log | read log | block trace.| input (int length + bytes) | coverage map | cmp log | read log.
+/// Layout: header | input (int length + bytes) | coverage map | cmp log | read log | block trace.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SharedMemoryHeader

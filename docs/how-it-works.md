@@ -2,7 +2,7 @@
 
 ```
 dotnet fuzz (engine)                                  agent process
-┌──────────────────────────────┐   stdin/stdout    ┌──────────────────────────────┐
+┌──────────────────────────────┐    named pipe     ┌──────────────────────────────┐
 │ corpus, scheduler, mutations │ ◄── Run / Done ──► │ loads the instrumented target│
 │ coverage feedback            │                   │ decodes the parameters       │
 │ input-to-state, solver       │   shared memory   │ runs the target on a thread  │
@@ -15,9 +15,9 @@ dotnet fuzz (engine)                                  agent process
 
 The engine never runs the code under test. It starts an **agent** process (`dotnet Meziantou.FuzzTesting.Agent.dll`, with the runtime version of the target), which loads the instrumented assemblies in its own `AssemblyLoadContext` and runs the target in a loop:
 
-1. the engine writes the input into the shared memory and sends `Run` on the agent's stdin;
+1. the engine writes the input into the shared memory and sends `Run` on a named pipe;
 2. the agent clears the coverage map and the logs, decodes the parameters from the input, and calls the target on a dedicated thread with the configured stack size;
-3. the agent answers `Done` (success, ignored exception, or the exception with its stack trace) on stdout.
+3. the agent answers `Done` (success, ignored exception, or the exception with its stack trace) on the pipe. The stdout and stderr of the agent are captured for the crash reports.
 
 The shared memory is a memory-mapped file in the work directory (named mappings don't exist on Linux and macOS). It contains a header with the protocol version and the offsets, the input, the coverage map (64 KiB), the comparison log, the read log, and the block trace used by `coverage`.
 

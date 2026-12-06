@@ -1,0 +1,263 @@
+using Meziantou.FuzzTesting.Engine;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
+using Meziantou.FuzzTesting.Engine.Mutations;
+
+namespace Meziantou.FuzzTesting.Tests;
+
+public sealed class CoverageFeedbackTests
+{
+    [Theory]
+    [InlineData(0, -1)]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    [InlineData(3, 2)]
+    [InlineData(4, 3)]
+    [InlineData(7, 3)]
+    [InlineData(8, 4)]
+    [InlineData(15, 4)]
+    [InlineData(16, 5)]
+    [InlineData(31, 5)]
+    [InlineData(32, 6)]
+    [InlineData(127, 6)]
+    [InlineData(128, 7)]
+    [InlineData(255, 7)]
+    public void GetBucket(byte hitCount, int expected) => Assert.Equal(expected, CoverageFeedback.GetBucket(hitCount));
+
+    [Fact]
+    public void GetFeatures_ReturnsSortedEdgeBuckets()
+    {
+        var feedback = new CoverageFeedback(256);
+        var map = new byte[256];
+        map[3] = 1;
+        map[100] = 5;
+        map[255] = 200;
+        Assert.Equal([(3 << 3) | 0, (100 << 3) | 3, (255 << 3) | 7], feedback.GetFeatures(map));
+    }
+
+    [Fact]
+    public void GetFeatures_LargeMap_FindsAllEdges()
+    {
+        var feedback = new CoverageFeedback(65536);
+        var map = new byte[65536];
+        var expected = new List<int>();
+        for (var i = 7; i < map.Length; i += 997)
+        {
+            map[i] = 1;
+            expected.Add(i << 3);
+        }
+
+        Assert.Equal(expected, feedback.GetFeatures(map));
+    }
+
+    [Fact]
+    public void Add_TracksNewFeatures()
+    {
+        var feedback = new CoverageFeedback(64);
+        var map = new byte[64];
+        map[1] = 1;
+        var features = feedback.GetFeatures(map);
+        Assert.True(feedback.HasNewFeatures(features));
+        Assert.Equal(1, feedback.Add(features));
+        Assert.False(feedback.HasNewFeatures(features));
+        Assert.Equal(0, feedback.Add(features));
+
+        // Same edge, new bucket: new feature but not a new edge
+        map[1] = 2;
+        features = feedback.GetFeatures(map);
+        Assert.True(feedback.HasNewFeatures(features));
+        feedback.Add(features);
+        Assert.Equal(1, feedback.EdgeCount);
+        Assert.Equal(2, feedback.FeatureCount);
+        Assert.Equal([1], feedback.GetCoveredEdges());
+    }
+}
+
+public sealed class CorpusTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("fuzz-corpus-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Fact]
+    public void Add_WritesFileNamedBySha1()
+    {
+        var corpus = new Corpus(_directory);
+        var entry = corpus.Add([1, 2, 3], [8], TimeSpan.FromMilliseconds(1));
+        Assert.Equal(CorpusEntry.ComputeId([1, 2, 3]), entry.Id);
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(Path.Combine(_directory, entry.Id)));
+        Assert.True(corpus.Contains([1, 2, 3]));
+        Assert.Equal(3, corpus.TotalSize);
+        Assert.Equal(3, corpus.MaxEntrySize);
+    }
+
+    [Fact]
+    public void Add_Duplicate_ReturnsExistingEntry()
+    {
+        var corpus = new Corpus(directory: null);
+        var first = corpus.Add([1], [8], TimeSpan.Zero);
+        var second = corpus.Add([1], [8], TimeSpan.Zero);
+        Assert.Same(first, second);
+        Assert.Equal(1, corpus.Count);
+    }
+
+    [Fact]
+    public void SmallerInput_TakesOwnership()
+    {
+        var corpus = new Corpus(_directory);
+        var large = corpus.Add([1, 2, 3, 4], [8, 16], TimeSpan.Zero);
+        Assert.Equal(2, large.OwnedFeatureCount);
+
+        Assert.True(corpus.IsSmallerThanOwner([8], 2));
+        Assert.False(corpus.IsSmallerThanOwner([8], 4));
+        Assert.True(corpus.IsSmallerThanOwner([24], 100));
+
+        var small = corpus.Add([1, 2], [8, 16], TimeSpan.Zero);
+        Assert.Equal(0, large.OwnedFeatureCount);
+        Assert.Equal(2, small.OwnedFeatureCount);
+        Assert.True(small.IsFavored);
+
+        Assert.Equal(1, corpus.Reduce());
+        Assert.Equal([small], corpus.Entries);
+        Assert.False(File.Exists(Path.Combine(_directory, large.Id)));
+        Assert.True(File.Exists(Path.Combine(_directory, small.Id)));
+        Assert.Equal(2, corpus.MaxEntrySize);
+    }
+
+    [Fact]
+    public void Choose_PrefersFavoredEntries()
+    {
+        var corpus = new Corpus(directory: null);
+        var favored = corpus.Add([1], [8, 16, 24, 32], TimeSpan.Zero);
+        corpus.Add([1, 2, 3, 4, 5, 6, 7, 8], [8], TimeSpan.Zero); // Owns nothing
+        var random = new Random(0);
+        var count = 0;
+        for (var i = 0; i < 1000; i++)
+        {
+            if (corpus.Choose(random) == favored)
+                count++;
+        }
+
+        Assert.True(count > 700, $"Favored entry chosen {count} times");
+    }
+
+    [Fact]
+    public void Choose_Empty_Throws()
+    {
+        Assert.Throws<InvalidOperationException>(() => new Corpus(directory: null).Choose(new Random()));
+    }
+}
+
+public sealed class CrashStoreTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("fuzz-crashes-").FullName;
+
+    public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    private static CrashInfo CreateCrash(string hash) => new()
+    {
+        Kind = CrashKind.Exception,
+        Hash = hash,
+        ExceptionType = "System.InvalidOperationException",
+        Message = "boom",
+        StackTrace = "   at Foo.Bar()",
+        Frames = ["Foo.Bar"],
+    };
+
+    [Fact]
+    public void Add_SavesInputAndReport()
+    {
+        var store = new CrashStore(_directory);
+        var record = store.Add([0x41, 0x42], CreateCrash("abc"));
+        Assert.NotNull(record);
+        Assert.Equal("exception-abc", record.Name);
+        Assert.Equal([0x41, 0x42], File.ReadAllBytes(record.InputPath));
+        var report = File.ReadAllText(record.ReportPath);
+        Assert.Contains("Kind: exception", report, StringComparison.Ordinal);
+        Assert.Contains("System.InvalidOperationException", report, StringComparison.Ordinal);
+        Assert.Contains("Input (hex): 4142", report, StringComparison.Ordinal);
+        Assert.Contains("Foo.Bar", report, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Add_Duplicate_ReturnsNull()
+    {
+        var store = new CrashStore(_directory);
+        Assert.NotNull(store.Add([1], CreateCrash("abc")));
+        Assert.Null(store.Add([2], CreateCrash("abc")));
+        Assert.NotNull(store.Add([3], CreateCrash("def")));
+        Assert.Equal(2, store.Crashes.Count);
+        Assert.Equal(3, store.TotalCount);
+        Assert.Equal([1], File.ReadAllBytes(Path.Combine(_directory, "exception-abc")));
+    }
+
+    [Fact]
+    public void Add_KnownFromPreviousSession_ReturnsNull()
+    {
+        new CrashStore(_directory).Add([1], CreateCrash("abc"));
+        var store = new CrashStore(_directory);
+        Assert.Null(store.Add([2], CreateCrash("abc")));
+        Assert.Empty(store.Crashes);
+    }
+}
+
+public sealed class WordDictionaryTests
+{
+    [Fact]
+    public void Parse_AflFormat()
+    {
+        var words = WordDictionary.Parse("""
+            # comment
+            kw1="foo"
+            "bar"
+
+            kw2="a\"b\\c\x41\x00"
+            """);
+        Assert.Equal(3, words.Count);
+        Assert.Equal("foo"u8.ToArray(), words[0]);
+        Assert.Equal("bar"u8.ToArray(), words[1]);
+        Assert.Equal(new byte[] { (byte)'a', (byte)'"', (byte)'b', (byte)'\\', (byte)'c', 0x41, 0x00 }, words[2]);
+    }
+
+    [Fact]
+    public void Parse_Utf8()
+    {
+        Assert.Equal("é"u8.ToArray(), Assert.Single(WordDictionary.Parse("\"é\"")));
+    }
+
+    [Theory]
+    [InlineData("foo")]
+    [InlineData("\"foo")]
+    [InlineData("\"")]
+    [InlineData("\"\\q\"")]
+    [InlineData("\"\\x4\"")]
+    [InlineData("\"abc\\\"")]
+    public void Parse_Invalid_Throws(string content)
+    {
+        Assert.Throws<FormatException>(() => WordDictionary.Parse(content));
+    }
+
+    [Fact]
+    public void Add_RejectsDuplicatesEmptyAndLongWords()
+    {
+        var dictionary = new WordDictionary(10);
+        Assert.True(dictionary.Add("a"u8));
+        Assert.False(dictionary.Add("a"u8));
+        Assert.False(dictionary.Add([]));
+        Assert.False(dictionary.Add(new byte[WordDictionary.MaxWordLength + 1]));
+        Assert.Equal(1, dictionary.Count);
+    }
+
+    [Fact]
+    public void Add_WhenFull_ReplacesOldWords()
+    {
+        var dictionary = new WordDictionary(2);
+        dictionary.Add("a"u8);
+        dictionary.Add("b"u8);
+        dictionary.Add("c"u8);
+        Assert.Equal(2, dictionary.Count);
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual("c"u8));
+
+        // The replaced word can be added again
+        Assert.True(dictionary.Add("a"u8));
+    }
+}

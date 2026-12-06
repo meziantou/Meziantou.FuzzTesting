@@ -1,0 +1,340 @@
+using Meziantou.FuzzTesting.Engine.Fuzzing;
+using Meziantou.FuzzTesting.Engine.Mutations;
+
+namespace Meziantou.FuzzTesting.Tests;
+
+public sealed class MutatorTests
+{
+    public static TheoryData<string> MutatorNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var mutator in Mutators.Default)
+        {
+            data.Add(mutator.Name);
+        }
+
+        return data;
+    }
+
+    private static IMutator GetMutator(string name) => Mutators.Default.Single(m => m.Name == name);
+
+    private static MutationContext CreateContext(int seed)
+    {
+        var context = new MutationContext(new Random(seed));
+        context.ManualDictionary.Add("manual"u8);
+        context.CmpDictionary.Add("cmp\\word"u8);
+        context.PersistentAutoDictionary.Add([0xFF, 0x00, 0xFF]);
+        var corpus = new Corpus(directory: null);
+        corpus.Add([1, 2, 3, 4, 5], [1], TimeSpan.Zero, writeToDisk: false);
+        corpus.Add("hello world"u8.ToArray(), [2], TimeSpan.Zero, writeToDisk: false);
+        context.Corpus = corpus;
+        context.ReadLog =
+        [
+            new FuzzInputRead(0, 4, FuzzInputReadKind.Int32),
+            new FuzzInputRead(4, 1, FuzzInputReadKind.Boolean),
+            new FuzzInputRead(5, 2, FuzzInputReadKind.IntegerInRange, 10, 20),
+            new FuzzInputRead(7, 3, FuzzInputReadKind.String),
+            new FuzzInputRead(10, 6, FuzzInputReadKind.RemainingBytes),
+        ];
+        context.IsReadLogValid = true;
+        return context;
+    }
+
+    [Theory]
+    [MemberData(nameof(MutatorNames))]
+    public void Mutate_RespectsMaxSize(string name)
+    {
+        var mutator = GetMutator(name);
+        var random = new Random(42);
+        for (var i = 0; i < 5000; i++)
+        {
+            var context = CreateContext(i);
+            var maxSize = random.Next(0, 64);
+            var size = random.Next(0, maxSize + 1);
+            if (i % 7 == 0)
+            {
+                maxSize = 16;
+                size = 16; // Matches the read log
+            }
+
+            // The span is exactly maxSize long: writing past it throws
+            var data = new byte[maxSize];
+            random.NextBytes(data.AsSpan(0, size));
+            var newSize = mutator.Mutate(data, size, maxSize, context);
+            Assert.InRange(newSize, -1, maxSize);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(MutatorNames))]
+    public void Mutate_IsDeterministicForSeed(string name)
+    {
+        var mutator = GetMutator(name);
+        for (var seed = 0; seed < 50; seed++)
+        {
+            var (first, firstSize) = Run(seed);
+            var (second, secondSize) = Run(seed);
+            Assert.Equal(firstSize, secondSize);
+            Assert.Equal(first, second);
+        }
+
+        (byte[] Data, int Size) Run(int seed)
+        {
+            var context = CreateContext(seed);
+            var data = new byte[64];
+            for (var i = 0; i < 16; i++)
+            {
+                data[i] = (byte)(i * 7);
+            }
+
+            var size = mutator.Mutate(data, 16, 64, context);
+            return (data, size);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(MutatorNames))]
+    public void Mutate_ChangesTheInputMostOfTheTime(string name)
+    {
+        // ShuffleBytes/CopyPart can produce the same bytes on uniform data: use distinct bytes
+        var mutator = GetMutator(name);
+        var changed = 0;
+        var applied = 0;
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var context = CreateContext(seed);
+            var data = new byte[64];
+            "ab12cd34ef56gh78"u8.CopyTo(data);
+
+            var original = data.AsSpan(0, 16).ToArray();
+            var size = mutator.Mutate(data, 16, 64, context);
+            if (size < 0)
+                continue;
+
+            applied++;
+            if (size != 16 || !data.AsSpan(0, 16).SequenceEqual(original))
+                changed++;
+        }
+
+        Assert.True(applied > 0, "The mutator was never applied");
+        Assert.True(changed >= applied / 2, $"Only {changed}/{applied} mutations changed the input");
+    }
+
+    [Fact]
+    public void EraseBytes_EmptyInput_NotApplicable()
+    {
+        var context = CreateContext(0);
+        Assert.Equal(-1, new EraseBytesMutator().Mutate(new byte[8], 0, 8, context));
+    }
+
+    [Fact]
+    public void InsertByte_FullInput_NotApplicable()
+    {
+        var context = CreateContext(0);
+        Assert.Equal(-1, new InsertByteMutator().Mutate(new byte[8], 8, 8, context));
+    }
+
+    [Fact]
+    public void Dictionary_InsertsWord()
+    {
+        var context = new MutationContext(new Random(1));
+        context.ManualDictionary.Add("MAGIC"u8);
+        var mutator = new DictionaryMutator("ManualDict", c => c.ManualDictionary);
+        var data = new byte[32];
+        var size = mutator.Mutate(data, 0, 32, context);
+        Assert.Equal("MAGIC"u8.ToArray(), data[..size]);
+        Assert.Equal("MAGIC"u8.ToArray(), context.LastDictionaryWord);
+    }
+
+    [Fact]
+    public void Dictionary_Empty_NotApplicable()
+    {
+        var context = new MutationContext(new Random(1));
+        var mutator = new DictionaryMutator("CmpDict", c => c.CmpDictionary);
+        Assert.Equal(-1, mutator.Mutate(new byte[32], 4, 32, context));
+    }
+
+    [Fact]
+    public void CrossOver_NeedsTwoEntries()
+    {
+        var context = new MutationContext(new Random(1)) { Corpus = new Corpus(directory: null) };
+        context.Corpus.Add([1, 2, 3], [1], TimeSpan.Zero, writeToDisk: false);
+        Assert.Equal(-1, new CrossOverMutator().Mutate(new byte[32], 4, 32, context));
+    }
+
+    [Fact]
+    public void TypedField_InvalidReadLog_NotApplicable()
+    {
+        var context = CreateContext(0);
+        context.IsReadLogValid = false;
+        Assert.Equal(-1, new TypedFieldMutator().Mutate(new byte[32], 16, 32, context));
+    }
+
+    [Fact]
+    public void TypedField_IntegerInRange_StaysInRange()
+    {
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var context = new MutationContext(new Random(seed))
+            {
+                ReadLog = [new FuzzInputRead(0, 1, FuzzInputReadKind.IntegerInRange, 10, 20)],
+                IsReadLogValid = true,
+            };
+
+            var data = new byte[4];
+            Assert.Equal(4, new TypedFieldMutator().Mutate(data, 4, 4, context));
+            Assert.InRange(data[0], 0, 10);
+        }
+    }
+
+    [Fact]
+    public void TypedField_String_KeepsVariableLengthEncoding()
+    {
+        // "abc" followed by the terminator, then an int
+        var input = "abc\\\0"u8.ToArray().Concat(new byte[] { 1, 0, 0, 0 }).ToArray();
+        var context = new MutationContext(new Random(3))
+        {
+            ReadLog = [new FuzzInputRead(0, 5, FuzzInputReadKind.String), new FuzzInputRead(5, 4, FuzzInputReadKind.Int32)],
+            IsReadLogValid = true,
+        };
+        context.ManualDictionary.Add("a\\b"u8);
+
+        var data = new byte[64];
+        input.CopyTo(data, 0);
+        var size = TypedFieldMutatorApplyString(data, input.Length, context);
+
+        var fuzzInput = new FuzzInput(data[..size]);
+        Assert.Equal("a\\b", fuzzInput.ReadString(100));
+        Assert.Equal(1, fuzzInput.ReadInt32());
+
+        static int TypedFieldMutatorApplyString(byte[] data, int size, MutationContext context)
+        {
+            // The mutator picks the field randomly: retry until the string field is picked
+            var original = data.ToArray();
+            for (var i = 0; i < 100; i++)
+            {
+                original.CopyTo(data, 0);
+                var newSize = new TypedFieldMutator().Mutate(data, size, data.Length, context);
+                if (newSize != size)
+                    return newSize;
+            }
+
+            throw new InvalidOperationException("The string field was never mutated");
+        }
+    }
+
+    [Fact]
+    public void EncodeVariableLength_RoundTrips()
+    {
+        var value = "x\\y\\"u8.ToArray();
+        var encoded = TypedFieldMutator.EncodeVariableLength(value, terminate: true).Concat(new byte[] { 42 }).ToArray();
+        var input = new FuzzInput(encoded);
+        Assert.Equal(value, input.ReadVariableLengthBytes(100));
+        Assert.Equal(42, input.ReadByte());
+    }
+
+    [Fact]
+    public void ChangeAsciiInteger_ChangesNumber()
+    {
+        var found = false;
+        for (var seed = 0; seed < 50 && !found; seed++)
+        {
+            var context = new MutationContext(new Random(seed));
+            var data = new byte[32];
+            "id=1234;"u8.CopyTo(data);
+            var size = new ChangeAsciiIntegerMutator().Mutate(data, 8, 32, context);
+            Assert.True(size > 0);
+            var text = System.Text.Encoding.ASCII.GetString(data, 0, size);
+            Assert.StartsWith("id=", text, StringComparison.Ordinal);
+            Assert.EndsWith(";", text, StringComparison.Ordinal);
+            found = text != "id=1234;";
+        }
+
+        Assert.True(found);
+    }
+
+    [Fact]
+    public void ChangeAsciiInteger_NoDigit_NotApplicable()
+    {
+        var context = new MutationContext(new Random(0));
+        var data = new byte[32];
+        "abc"u8.CopyTo(data);
+        Assert.Equal(-1, new ChangeAsciiIntegerMutator().Mutate(data, 3, 32, context));
+    }
+
+    [Fact]
+    public void Dispatcher_RecordsSequence()
+    {
+        var context = CreateContext(5);
+        var dispatcher = new MutationDispatcher(context);
+        dispatcher.StartSequence(context.ReadLog);
+        var data = new byte[64];
+        var size = 16;
+        for (var i = 0; i < 5; i++)
+        {
+            size = dispatcher.Mutate(data, size, 64);
+            Assert.InRange(size, 0, 64);
+        }
+
+        Assert.Equal(5, dispatcher.Sequence.Count);
+        Assert.Equal(string.Join('-', dispatcher.Sequence), dispatcher.FormatSequence());
+
+        dispatcher.StartSequence(null);
+        Assert.Empty(dispatcher.Sequence);
+        Assert.False(context.IsReadLogValid);
+    }
+
+    [Fact]
+    public void Dispatcher_EmptyInputAndNothingApplicable_InsertsByte()
+    {
+        var context = new MutationContext(new Random(0));
+        var dispatcher = new MutationDispatcher(context, [new EraseBytesMutator()]);
+        dispatcher.StartSequence(null);
+        var data = new byte[4];
+        Assert.Equal(1, dispatcher.Mutate(data, 0, 4));
+        Assert.Equal(["InsertByte"], dispatcher.Sequence);
+    }
+
+    [Fact]
+    public void Dispatcher_FullAndNothingApplicable_KeepsSize()
+    {
+        var context = new MutationContext(new Random(0));
+        var dispatcher = new MutationDispatcher(context, [new InsertByteMutator()]);
+        dispatcher.StartSequence(null);
+        Assert.Equal(4, dispatcher.Mutate(new byte[4], 4, 4));
+    }
+
+    [Fact]
+    public void Dispatcher_SizeChange_InvalidatesReadLog()
+    {
+        var context = CreateContext(0);
+        var dispatcher = new MutationDispatcher(context, [new InsertByteMutator()]);
+        dispatcher.StartSequence(context.ReadLog);
+        Assert.True(context.IsReadLogValid);
+        dispatcher.Mutate(new byte[32], 16, 32);
+        Assert.False(context.IsReadLogValid);
+    }
+
+    [Fact]
+    public void Dispatcher_IsDeterministic()
+    {
+        Assert.Equal(Run(), Run());
+
+        static string Run()
+        {
+            var context = CreateContext(1234);
+            var dispatcher = new MutationDispatcher(context);
+            var data = new byte[128];
+            var size = 16;
+            var results = new List<string>();
+            for (var i = 0; i < 200; i++)
+            {
+                dispatcher.StartSequence(null);
+                size = dispatcher.Mutate(data, size, 128);
+                results.Add(dispatcher.FormatSequence() + ":" + Convert.ToHexString(data, 0, size));
+            }
+
+            return string.Join('\n', results);
+        }
+    }
+}

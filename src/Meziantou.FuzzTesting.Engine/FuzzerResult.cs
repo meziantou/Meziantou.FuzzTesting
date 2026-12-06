@@ -1,0 +1,93 @@
+using System.Text.Json.Serialization;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
+
+namespace Meziantou.FuzzTesting.Engine;
+
+public enum FuzzerStopReason
+{
+    /// <summary>The maximum duration was reached.</summary>
+    MaxTime,
+
+    /// <summary>The maximum number of executions was reached.</summary>
+    MaxExecutions,
+
+    /// <summary>A crash was found and <see cref="FuzzerOptions.StopOnFirstCrash"/> is set.</summary>
+    Crash,
+
+    /// <summary>The cancellation token was signaled.</summary>
+    Canceled,
+}
+
+public sealed class FuzzerResult
+{
+    public required FuzzerStopReason StopReason { get; init; }
+
+    public required FuzzerStats Stats { get; init; }
+
+    /// <summary>The unique crashes found during the session.</summary>
+    public required IReadOnlyList<CrashRecord> Crashes { get; init; }
+
+    public required string OutputDirectory { get; init; }
+
+    public required string CorpusDirectory { get; init; }
+
+    public required string CrashDirectory { get; init; }
+
+    public bool HasCrashes => Crashes.Count > 0;
+}
+
+/// <summary>Statistics of a fuzzing session, also written to <c>fuzzer-stats.json</c>.</summary>
+public sealed class FuzzerStats
+{
+    public string Target { get; set; } = "";
+
+    public int Seed { get; set; }
+
+    public DateTimeOffset StartTime { get; set; }
+
+    public double ElapsedSeconds { get; set; }
+
+    public long Executions { get; set; }
+
+    public double ExecutionsPerSecond { get; set; }
+
+    public int CorpusCount { get; set; }
+
+    public long CorpusSize { get; set; }
+
+    public int Edges { get; set; }
+
+    public int Features { get; set; }
+
+    public int UniqueCrashes { get; set; }
+
+    public long TotalCrashes { get; set; }
+
+    public int MaxLength { get; set; }
+
+    public int CurrentMaxLength { get; set; }
+
+    public int AgentStarts { get; set; }
+
+    public int AgentRecycles { get; set; }
+
+    public long PeakAgentMemoryMB { get; set; }
+
+    public double SecondsSinceLastNewCoverage { get; set; }
+
+    public long ExecutionsSinceLastNewCoverage { get; set; }
+
+    public int ManualDictionarySize { get; set; }
+
+    public int CmpDictionarySize { get; set; }
+
+    public int PersistentAutoDictionarySize { get; set; }
+
+    public long SolverAttempts { get; set; }
+
+    public long SolverSuccesses { get; set; }
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(FuzzerStats))]
+internal sealed partial class FuzzerJsonContext : JsonSerializerContext;

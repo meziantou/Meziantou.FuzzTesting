@@ -1,0 +1,538 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Meziantou.FuzzTesting.Core;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
+using Meziantou.FuzzTesting.Engine.Mutations;
+using Meziantou.FuzzTesting.Instrumentation;
+
+namespace Meziantou.FuzzTesting.Engine;
+
+/// <summary>
+/// Coverage-guided fuzzer: picks an input from the corpus, applies a few random mutations, runs the result in the
+/// agent and keeps the inputs that hit new features (edge + hit-count bucket), like libFuzzer.
+/// </summary>
+public sealed class Fuzzer : IDisposable
+{
+    private const int LenControl = 100;
+    private const int ReduceInterval = 50_000;
+
+    private readonly FuzzerOptions _options;
+    private readonly Action<string> _log;
+    private readonly Random _random;
+    private readonly int _seed;
+    private readonly string _outputDirectory;
+    private readonly string _corpusDirectory;
+    private readonly string _crashDirectory;
+    private readonly string _statsPath;
+    private readonly AgentProcess _agent;
+    private readonly Corpus _corpus;
+    private readonly CrashStore _crashes;
+    private readonly CoverageFeedback _feedback;
+    private readonly MutationDispatcher _dispatcher;
+    private readonly Stopwatch _stopwatch = new();
+    private readonly FuzzerStats _stats = new();
+    private readonly int _maxLength;
+    private readonly byte[] _buffer;
+    private int _currentMaxLength;
+    private long _executions;
+    private long _lastNewCoverageExecution;
+    private TimeSpan _lastNewCoverageTime;
+    private TimeSpan _lastStatusTime;
+    private long _nextPulse = 1;
+    private long _lastReduceExecution;
+    private long _peakMemoryMB;
+    private FuzzerStopReason? _stopReason;
+    private CancellationToken _cancellationToken;
+
+    private Fuzzer(FuzzerOptions options)
+    {
+        _options = options;
+        _log = options.Log ?? (_ => { });
+        _seed = options.Seed ?? Random.Shared.Next();
+        _random = new Random(_seed);
+
+        var targetPath = Path.GetFullPath(options.TargetAssemblyPath);
+        if (!File.Exists(targetPath))
+            throw new FileNotFoundException("The target assembly does not exist", targetPath);
+
+        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? Path.Combine("fuzz-output", options.TargetName ?? Path.GetFileNameWithoutExtension(targetPath)));
+        _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
+        _crashDirectory = Path.GetFullPath(options.CrashDirectory ?? Path.Combine(_outputDirectory, "crashes"));
+        _statsPath = Path.Combine(_outputDirectory, "fuzzer-stats.json");
+        Directory.CreateDirectory(_outputDirectory);
+
+        if (options.Instrument)
+        {
+            targetPath = InstrumentTarget(targetPath);
+        }
+
+        var agentOptions = new AgentProcessOptions
+        {
+            TargetAssemblyPath = targetPath,
+            TargetName = options.TargetName,
+            AgentPath = options.AgentPath,
+            WorkDirectory = Path.Combine(_outputDirectory, ".work"),
+            MaxInputLength = Math.Max(options.MaxLength ?? 0, 1024 * 1024),
+            Timeout = options.Timeout,
+            MemoryLimitMB = options.MemoryLimitMB,
+            MallocLimitMB = options.MallocLimitMB,
+            StackSizeKB = options.StackSizeKB,
+            Log = options.Log,
+        };
+        foreach (var (key, value) in options.EnvironmentVariables)
+        {
+            agentOptions.EnvironmentVariables[key] = value;
+        }
+
+        _agent = AgentProcess.Start(agentOptions);
+        try
+        {
+            foreach (var warning in _agent.Warnings)
+            {
+                _log("WARNING: " + warning);
+            }
+
+            var targetMaxLength = _agent.TargetInfo.MaxLength > 0 ? _agent.TargetInfo.MaxLength : FuzzerOptions.DefaultMaxLength;
+            _maxLength = Math.Clamp(options.MaxLength ?? targetMaxLength, 1, _agent.Memory.InputCapacity);
+            _buffer = new byte[_maxLength];
+
+            _corpus = new Corpus(_corpusDirectory);
+            _crashes = new CrashStore(_crashDirectory);
+            _feedback = new CoverageFeedback(_agent.Memory.Coverage.Length);
+
+            var context = new MutationContext(_random) { Corpus = _corpus };
+            foreach (var file in options.DictionaryFiles)
+            {
+                foreach (var word in WordDictionary.Parse(File.ReadAllText(file)))
+                {
+                    context.ManualDictionary.Add(word);
+                }
+            }
+
+            _dispatcher = new MutationDispatcher(context);
+        }
+        catch
+        {
+            _agent.Dispose();
+            throw;
+        }
+    }
+
+    public FuzzTargetInfo TargetInfo => _agent.TargetInfo;
+
+    public Corpus Corpus => _corpus;
+
+    public CoverageFeedback Coverage => _feedback;
+
+    public CrashStore Crashes => _crashes;
+
+    public long Executions => _executions;
+
+    /// <summary>Runs a fuzzing session until a stop condition is reached.</summary>
+    public static FuzzerResult Run(FuzzerOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        using var fuzzer = Create(options);
+        return fuzzer.Run(cancellationToken);
+    }
+
+    /// <summary>Instruments the target and starts the agent.</summary>
+    public static Fuzzer Create(FuzzerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new Fuzzer(options);
+    }
+
+    public FuzzerResult Run(CancellationToken cancellationToken = default)
+    {
+        _cancellationToken = cancellationToken;
+        _stopwatch.Start();
+        _stats.StartTime = DateTimeOffset.UtcNow;
+        _stats.Seed = _seed;
+        _stats.Target = _agent.TargetInfo.FullName;
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Target: {_agent.TargetInfo.FullName} (runtime {_agent.TargetInfo.RuntimeVersion})"));
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seed: {_seed}"));
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Max length: {_maxLength}, timeout: {_agent.Timeout.TotalMilliseconds}ms, memory limit: {_agent.MemoryLimitMB}MB ({_agent.MemoryLimitDescription}), malloc limit: {_agent.MallocLimitMB}MB, stack: {_agent.StackSizeKB}KB"));
+        _log("INFO: Corpus: " + _corpusDirectory);
+
+        LoadSeeds();
+        _currentMaxLength = Math.Clamp(Math.Max(4, _corpus.MaxEntrySize), 1, _maxLength);
+        PrintStatus("INITED");
+        if (_feedback.EdgeCount == 0 && _crashes.TotalCount < _executions)
+        {
+            _log("WARNING: no coverage was recorded. Is the target assembly instrumented? Mutations are random.");
+        }
+
+        while (!ShouldStop())
+        {
+            FuzzOne();
+            UpdateLengthControl();
+            if (_executions - _lastReduceExecution >= ReduceInterval)
+            {
+                _lastReduceExecution = _executions;
+                ReduceCorpus();
+            }
+
+            if (_stopwatch.Elapsed - _lastStatusTime >= _options.StatusInterval)
+            {
+                PrintStatus("pulse");
+            }
+        }
+
+        PrintStatus("DONE");
+        var stopReason = _stopReason ?? FuzzerStopReason.Canceled;
+        _log("INFO: Stopped: " + stopReason + ", " + _crashes.Crashes.Count.ToString(CultureInfo.InvariantCulture) + " unique crash(es)");
+        WriteStats();
+        return new FuzzerResult
+        {
+            StopReason = stopReason,
+            Stats = _stats,
+            Crashes = [.. _crashes.Crashes],
+            OutputDirectory = _outputDirectory,
+            CorpusDirectory = _corpusDirectory,
+            CrashDirectory = _crashDirectory,
+        };
+    }
+
+    public void Dispose() => _agent.Dispose();
+
+    private string InstrumentTarget(string targetPath)
+    {
+        var instrumentedDirectory = Path.Combine(_outputDirectory, ".instrumented");
+        var watch = Stopwatch.StartNew();
+        var result = new AssemblyInstrumenter().InstrumentDirectory(Path.GetDirectoryName(targetPath)!, instrumentedDirectory, _options.Instrumentation);
+        foreach (var warning in result.Warnings)
+        {
+            _log("WARNING: " + warning);
+        }
+
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Instrumented {result.InstrumentedAssemblies.Count} assemblies ({result.CachedAssemblies.Count} from cache, {result.BlockCount} blocks, {result.ComparisonCount} comparisons) in {watch.ElapsedMilliseconds}ms"));
+        foreach (var assembly in result.InstrumentedAssemblies.Concat(result.CachedAssemblies))
+        {
+            _log("INFO:   " + assembly);
+        }
+
+        if (result.InstrumentedAssemblies.Count == 0 && result.CachedAssemblies.Count == 0)
+        {
+            _log("WARNING: no assembly was instrumented. Check the include/exclude filters.");
+        }
+
+        return Path.Combine(instrumentedDirectory, Path.GetFileName(targetPath));
+    }
+
+    private void LoadSeeds()
+    {
+        var files = new List<string>();
+        AddFiles(_corpusDirectory);
+        foreach (var directory in _options.SeedDirectories)
+        {
+            AddFiles(directory);
+        }
+
+        // Smallest first, so the smallest inputs own the features
+        var seeds = files
+            .Select(path => new FileInfo(path))
+            .OrderBy(file => file.Length)
+            .ThenBy(file => file.Name, StringComparer.Ordinal)
+            .ToList();
+
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Loading {seeds.Count} seed input(s)"));
+        foreach (var file in seeds)
+        {
+            if (ShouldStop())
+                break;
+
+            var data = File.ReadAllBytes(file.FullName);
+            if (data.Length > _maxLength)
+            {
+                data = data[.._maxLength];
+            }
+
+            RunAndProcess(data, parent: null, isSeed: true);
+        }
+
+        if (_corpus.Count == 0)
+        {
+            // Start from the empty input, even if it hits nothing interesting
+            var outcome = RunAndProcess([], parent: null, isSeed: true);
+            if (_corpus.Count == 0)
+            {
+                var features = outcome is null ? [] : _feedback.GetFeatures(_agent.Memory.Coverage);
+                _corpus.Add([], features, TimeSpan.Zero);
+            }
+        }
+
+        void AddFiles(string directory)
+        {
+            if (!Directory.Exists(directory))
+                return;
+
+            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+            {
+                var name = Path.GetFileName(file);
+                if (name.StartsWith('.'))
+                    continue;
+
+                files.Add(file);
+            }
+        }
+    }
+
+    private void FuzzOne()
+    {
+        var parent = _corpus.Choose(_random);
+        var size = Math.Min(parent.Data.Length, _maxLength);
+        parent.Data.AsSpan(0, size).CopyTo(_buffer);
+        _dispatcher.StartSequence(parent.ReadLog);
+
+        var maxSize = Math.Max(_currentMaxLength, size);
+        for (var depth = 0; depth < _options.MutationDepth; depth++)
+        {
+            size = _dispatcher.Mutate(_buffer, size, maxSize);
+            var outcome = RunAndProcess(_buffer.AsSpan(0, size), parent, isSeed: false);
+            if (outcome is null || ShouldStop())
+                break;
+
+            // Stop stacking mutations once the input is interesting
+            if (outcome.Value)
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Runs an input and updates the corpus. Returns <see langword="null"/> for a crash, <see langword="true"/>
+    /// if the input was added to the corpus.
+    /// </summary>
+    private bool? RunAndProcess(ReadOnlySpan<byte> data, CorpusEntry? parent, bool isSeed)
+    {
+        var result = _agent.Run(data);
+        _executions++;
+        if (result.IsCrash)
+        {
+            HandleCrash(data, result.Crash!);
+            return null;
+        }
+
+        var features = _feedback.GetFeatures(_agent.Memory.Coverage);
+        var isNew = _feedback.HasNewFeatures(features);
+        if (!isNew && !_corpus.IsSmallerThanOwner(features, data.Length))
+            return false;
+
+        if (!isNew && _corpus.Contains(data))
+            return false;
+
+        var newFeatureCount = _feedback.Add(features);
+        var entry = _corpus.Add(data.ToArray(), features, result.Duration);
+        if (isNew)
+        {
+            _lastNewCoverageExecution = _executions;
+            _lastNewCoverageTime = _stopwatch.Elapsed;
+            if (parent is not null)
+            {
+                parent.NewInputsFound++;
+                _corpus.InvalidateWeights();
+            }
+
+            var word = _dispatcher.Context.LastDictionaryWord;
+            if (word is not null && !isSeed)
+            {
+                _dispatcher.Context.PersistentAutoDictionary.Add(word);
+            }
+        }
+
+        OnNewEntry(entry);
+        if (!isSeed)
+        {
+            PrintStatus(isNew ? "NEW" : "REDUCE", newFeatureCount, data.Length);
+        }
+
+        return true;
+    }
+
+    private void OnNewEntry(CorpusEntry entry)
+    {
+        // Record the structure of the input, used by the structure-aware mutators
+        var result = _agent.Run(entry.Data, RunFlags.TrackReads);
+        _executions++;
+        if (!result.IsCrash)
+        {
+            var reads = _agent.Memory.ReadLog;
+            entry.ReadLog = reads.IsEmpty ? null : reads.ToArray();
+        }
+    }
+
+    private void HandleCrash(ReadOnlySpan<byte> data, CrashInfo crash)
+    {
+        var record = _crashes.Add(data, crash);
+        if (record is null)
+            return;
+
+        PrintStatus("CRASH");
+        _log("==" + crash.Kind.ToFileName() + "== " + (crash.ExceptionType + " " + crash.Message).Trim());
+        foreach (var frame in crash.Frames.Take(10))
+        {
+            _log("    at " + frame);
+        }
+
+        _log("INFO: Crash saved to " + record.InputPath);
+        if (_options.StopOnFirstCrash)
+        {
+            _stopReason = FuzzerStopReason.Crash;
+        }
+    }
+
+    private void UpdateLengthControl()
+    {
+        if (_currentMaxLength >= _maxLength)
+            return;
+
+        var log = Log2(_currentMaxLength);
+        if (_executions - _lastNewCoverageExecution > LenControl * log)
+        {
+            _currentMaxLength = Math.Min(_maxLength, _currentMaxLength + Math.Max(1, log));
+            _lastNewCoverageExecution = _executions;
+        }
+    }
+
+    private void ReduceCorpus()
+    {
+        // Keep at least one entry to mutate
+        if (!_corpus.Entries.Any(e => e.IsFavored))
+            return;
+
+        var removed = _corpus.Reduce();
+        if (removed > 0)
+        {
+            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Removed {removed} redundant corpus entries"));
+        }
+    }
+
+    private bool ShouldStop()
+    {
+        if (_stopReason is not null)
+            return true;
+
+        if (_cancellationToken.IsCancellationRequested)
+        {
+            _stopReason = FuzzerStopReason.Canceled;
+        }
+        else if (_options.MaxExecutions is { } maxExecutions && _executions >= maxExecutions)
+        {
+            _stopReason = FuzzerStopReason.MaxExecutions;
+        }
+        else if (_options.MaxTime is { } maxTime && _stopwatch.Elapsed >= maxTime)
+        {
+            _stopReason = FuzzerStopReason.MaxTime;
+        }
+
+        return _stopReason is not null;
+    }
+
+    private void PrintStatus(string kind, int newFeatures = 0, int length = -1)
+    {
+        if (kind == "pulse")
+        {
+            // Like libFuzzer, print a line at each power of 2 executions, and regularly
+            if (_executions < _nextPulse && _stopwatch.Elapsed - _lastStatusTime < _options.StatusInterval)
+                return;
+
+            while (_nextPulse <= _executions)
+            {
+                _nextPulse *= 2;
+            }
+        }
+
+        _lastStatusTime = _stopwatch.Elapsed;
+        UpdateStats();
+        var sb = new StringBuilder();
+        sb.Append(CultureInfo.InvariantCulture, $"#{_executions}\t{kind}");
+        sb.Append(CultureInfo.InvariantCulture, $" cov: {_feedback.EdgeCount} ft: {_feedback.FeatureCount}");
+        sb.Append(CultureInfo.InvariantCulture, $" corp: {_corpus.Count}/{FormatSize(_corpus.TotalSize)}");
+        if (newFeatures > 0)
+            sb.Append(CultureInfo.InvariantCulture, $" new: {newFeatures}");
+
+        sb.Append(CultureInfo.InvariantCulture, $" lim: {_currentMaxLength}");
+        sb.Append(CultureInfo.InvariantCulture, $" exec/s: {_stats.ExecutionsPerSecond:F0}");
+        sb.Append(CultureInfo.InvariantCulture, $" rss: {_stats.PeakAgentMemoryMB}Mb");
+        if (_crashes.Crashes.Count > 0)
+            sb.Append(CultureInfo.InvariantCulture, $" crashes: {_crashes.Crashes.Count}");
+
+        if (length >= 0)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $" L: {length}/{_maxLength}");
+            if (_dispatcher.Sequence.Count > 0)
+                sb.Append(CultureInfo.InvariantCulture, $" MS: {_dispatcher.Sequence.Count} {_dispatcher.FormatSequence()}");
+        }
+
+        _log(sb.ToString());
+        if (kind is "pulse" or "INITED" or "CRASH")
+        {
+            WriteStats();
+        }
+    }
+
+    private void UpdateStats()
+    {
+        var elapsed = _stopwatch.Elapsed;
+        _peakMemoryMB = Math.Max(_peakMemoryMB, GetAgentMemoryMB());
+        _stats.ElapsedSeconds = elapsed.TotalSeconds;
+        _stats.Executions = _executions;
+        _stats.ExecutionsPerSecond = elapsed.TotalSeconds > 0 ? _executions / elapsed.TotalSeconds : 0;
+        _stats.CorpusCount = _corpus.Count;
+        _stats.CorpusSize = _corpus.TotalSize;
+        _stats.Edges = _feedback.EdgeCount;
+        _stats.Features = _feedback.FeatureCount;
+        _stats.UniqueCrashes = _crashes.Crashes.Count;
+        _stats.TotalCrashes = _crashes.TotalCount;
+        _stats.MaxLength = _maxLength;
+        _stats.CurrentMaxLength = _currentMaxLength;
+        _stats.AgentStarts = _agent.ProcessStartCount;
+        _stats.AgentRecycles = _agent.RecycleCount;
+        _stats.PeakAgentMemoryMB = _peakMemoryMB;
+        _stats.SecondsSinceLastNewCoverage = (elapsed - _lastNewCoverageTime).TotalSeconds;
+        _stats.ExecutionsSinceLastNewCoverage = _executions - _lastNewCoverageExecution;
+        _stats.ManualDictionarySize = _dispatcher.Context.ManualDictionary.Count;
+        _stats.CmpDictionarySize = _dispatcher.Context.CmpDictionary.Count;
+        _stats.PersistentAutoDictionarySize = _dispatcher.Context.PersistentAutoDictionary.Count;
+    }
+
+    private void WriteStats()
+    {
+        UpdateStats();
+        try
+        {
+            File.WriteAllText(_statsPath, JsonSerializer.Serialize(_stats, FuzzerJsonContext.Default.FuzzerStats));
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    private long GetAgentMemoryMB()
+    {
+        var processId = _agent.ProcessId;
+        if (processId == 0)
+            return 0;
+
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return process.WorkingSet64 / (1024 * 1024);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return 0;
+        }
+    }
+
+    private static int Log2(int value) => value <= 1 ? 1 : 31 - int.LeadingZeroCount(value);
+
+    private static string FormatSize(long size) => size switch
+    {
+        < 1024 => size.ToString(CultureInfo.InvariantCulture) + "b",
+        < 1024 * 1024 => (size / 1024).ToString(CultureInfo.InvariantCulture) + "Kb",
+        _ => (size / (1024 * 1024)).ToString(CultureInfo.InvariantCulture) + "Mb",
+    };
+}

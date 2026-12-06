@@ -1,0 +1,127 @@
+using System.Runtime.CompilerServices;
+using Meziantou.FuzzTesting;
+
+namespace Samples.Targets;
+
+/// <summary>Targets with bugs the fuzzer must find. Each one needs a different technique.</summary>
+public static class FuzzingTargets
+{
+    /// <summary>Checks the bytes one by one: coverage alone finds it.</summary>
+    [FuzzTarget]
+    public static void MagicBytes(ReadOnlySpan<byte> data)
+    {
+        if (data.Length >= 4)
+        {
+            if (data[0] == 'F')
+            {
+                if (data[1] == 'U')
+                {
+                    if (data[2] == 'Z')
+                    {
+                        if (data[3] == 'Z')
+                            throw new InvalidOperationException("Found FUZZ");
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Compares whole integers: needs the comparison operands (cmp dictionary / input-to-state).</summary>
+    [FuzzTarget]
+    public static void NestedInts(int a, int b, long c)
+    {
+        if (a == unchecked((int)0xDEADBEEF))
+        {
+            if (b == 1337)
+            {
+                if (c == -42)
+                    throw new InvalidOperationException("Found the magic integers");
+            }
+        }
+    }
+
+    /// <summary>Compares strings: needs the string comparison hooks.</summary>
+    [FuzzTarget]
+    public static void StringParser(FuzzInput input)
+    {
+        var user = input.ReadString(maxLength: 16);
+        var command = input.ReadRemainingString();
+        if (user == "admin")
+        {
+            if (command.StartsWith("cmd:", StringComparison.Ordinal))
+                throw new InvalidOperationException("Found the admin command");
+        }
+    }
+
+    /// <summary>The operand is computed from the input: input-to-state doesn't apply, the solver does.</summary>
+    [FuzzTarget]
+    public static void Arithmetic(int x, int y)
+    {
+        if (unchecked((x * 3) + 7) == 0x12345678)
+        {
+            if (y > x)
+                throw new InvalidOperationException("Found the arithmetic solution");
+        }
+    }
+
+    /// <summary>A switch on a value read from the input.</summary>
+    [FuzzTarget]
+    public static void Switch(FuzzInput input)
+    {
+        var state = 0;
+        while (!input.IsEmpty)
+        {
+            state = (state, input.ReadByte()) switch
+            {
+                (0, 10) => 1,
+                (1, 20) => 2,
+                (2, 30) => 3,
+                (3, 40) => throw new InvalidOperationException("Found the state machine path"),
+                _ => state,
+            };
+        }
+    }
+
+    /// <summary>Recursive descent parser without depth limit: deep nesting overflows the stack.</summary>
+    [FuzzTarget(StackSizeKB = 256, MaxLength = 16384)]
+    public static void RecursiveParser(ReadOnlySpan<byte> data)
+    {
+        var position = 0;
+        ParseValue(data, ref position);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ParseValue(ReadOnlySpan<byte> data, ref int position)
+    {
+        if (position >= data.Length)
+            return 0;
+
+        if (data[position] == '(')
+        {
+            position++;
+            var count = 0;
+            while (position < data.Length && data[position] != ')')
+            {
+                count += ParseValue(data, ref position);
+            }
+
+            position++;
+            return count + 1;
+        }
+
+        position++;
+        return 1;
+    }
+
+    /// <summary>Allocates a buffer whose size comes from the input.</summary>
+    [FuzzTarget(MallocLimitMB = 64)]
+    public static void AllocateFromInput(int size)
+    {
+        if (size > 0)
+        {
+            var buffer = new byte[size];
+            buffer[^1] = 1;
+            GC.KeepAlive(buffer);
+        }
+    }
+}

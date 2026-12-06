@@ -1,0 +1,182 @@
+using Meziantou.FuzzTesting.Engine;
+using Samples.Targets;
+
+namespace Meziantou.FuzzTesting.Tests;
+
+public sealed class FuzzerTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("fuzz-fuzzer-").FullName;
+    private readonly string _targetPath;
+    private readonly List<string> _log = [];
+
+    public FuzzerTests()
+    {
+        // Copy the samples alone, so only them are instrumented
+        var source = typeof(FuzzingTargets).Assembly.Location;
+        var targetDirectory = Path.Combine(_directory, "target");
+        Directory.CreateDirectory(targetDirectory);
+        _targetPath = Path.Combine(targetDirectory, Path.GetFileName(source));
+        File.Copy(source, _targetPath);
+        File.Copy(Path.ChangeExtension(source, ".pdb"), Path.ChangeExtension(_targetPath, ".pdb"));
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private FuzzerOptions CreateOptions(string target, long? maxExecutions = 2_000_000, int seed = 1, bool stopOnFirstCrash = true, string? output = null) => new()
+    {
+        TargetAssemblyPath = _targetPath,
+        TargetName = target,
+        OutputDirectory = output ?? Path.Combine(_directory, "output"),
+        MaxExecutions = maxExecutions,
+        MaxTime = TimeSpan.FromMinutes(3),
+        Seed = seed,
+        StopOnFirstCrash = stopOnFirstCrash,
+        Log = line =>
+        {
+            lock (_log)
+            {
+                _log.Add(line);
+                TestContext.Current.TestOutputHelper?.WriteLine(line);
+            }
+        },
+    };
+
+    [Fact]
+    public void MagicBytes_IsFound()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.MagicBytes"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        var crash = Assert.Single(result.Crashes);
+        Assert.Equal(CrashKind.Exception, crash.Crash.Kind);
+        Assert.Equal("Found FUZZ", crash.Crash.Message);
+        Assert.Equal("FUZZ"u8.ToArray(), crash.Input[..4]);
+        Assert.True(File.Exists(crash.InputPath));
+        Assert.True(File.Exists(crash.ReportPath));
+        Assert.True(result.Stats.Edges > 0);
+        Assert.True(result.Stats.CorpusCount >= 4, "The corpus must contain the inputs matching F, FU, FUZ");
+        Assert.True(File.Exists(Path.Combine(result.OutputDirectory, "fuzzer-stats.json")));
+        Assert.Contains(_log, line => line.Contains("NEW", StringComparison.Ordinal) && line.Contains("cov:", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("INITED", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MaxExecutions_Stops()
+    {
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: 2000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.InRange(result.Stats.Executions, 2000, 2010);
+        Assert.Empty(result.Crashes);
+    }
+
+    [Fact]
+    public void Cancellation_Stops()
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(2));
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: null), cts.Token);
+        Assert.Equal(FuzzerStopReason.Canceled, result.StopReason);
+    }
+
+    [Fact]
+    public void Corpus_IsReusedInNextSession()
+    {
+        var first = Fuzzer.Run(CreateOptions("FuzzingTargets.Switch", maxExecutions: 3000, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
+        Assert.True(first.Stats.CorpusCount > 1);
+        var files = Directory.GetFiles(first.CorpusDirectory);
+        Assert.Equal(first.Stats.CorpusCount, files.Length);
+
+        _log.Clear();
+        using var fuzzer = Fuzzer.Create(CreateOptions("FuzzingTargets.Switch", maxExecutions: files.Length + 10, stopOnFirstCrash: false, seed: 2));
+        var second = fuzzer.Run(TestContext.Current.CancellationToken);
+        Assert.True(second.Stats.Edges >= first.Stats.Edges, $"The seeds must restore the coverage ({second.Stats.Edges} < {first.Stats.Edges})");
+        Assert.Contains(_log, line => line.Contains("Loading " + files.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + " seed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SeedDirectories_AreLoaded()
+    {
+        var seeds = Path.Combine(_directory, "seeds");
+        Directory.CreateDirectory(seeds);
+        File.WriteAllBytes(Path.Combine(seeds, "seed"), "FUZ!"u8.ToArray());
+
+        var options = CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 200_000);
+        options.SeedDirectories.Add(seeds);
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+
+        // Starting from "FUZ!", the crash is one byte away
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.True(result.Stats.Executions < 200_000);
+    }
+
+    [Fact]
+    public void Dictionary_IsUsed()
+    {
+        var dictionaryPath = Path.Combine(_directory, "fuzz.dict");
+        File.WriteAllText(dictionaryPath, "# Magic value\nmagic=\"FUZZ\"\nother=\"\\x00\\x01\"\n");
+
+        // Without the dictionary, the 4 bytes must be found one by one
+        var options = CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 20_000);
+        options.DictionaryFiles.Add(dictionaryPath);
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal(2, result.Stats.ManualDictionarySize);
+    }
+
+    [Fact]
+    public void Crashes_AreDeduplicated_AndFuzzingContinues()
+    {
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.ThrowIfStartsWithX", maxExecutions: 20_000, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Single(result.Crashes);
+        Assert.True(result.Stats.TotalCrashes > 1, "The crash should be hit several times");
+        Assert.Single(Directory.GetFiles(result.CrashDirectory, "exception-*.txt"));
+    }
+
+    [Fact]
+    public void Crash_ProcessDeath_IsSavedAndFuzzingContinues()
+    {
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.StackOverflow", maxExecutions: 5, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
+        var crash = Assert.Single(result.Crashes);
+        Assert.Equal(CrashKind.StackOverflow, crash.Crash.Kind);
+        Assert.True(result.Stats.TotalCrashes >= 2);
+        Assert.True(result.Stats.AgentStarts >= 2);
+    }
+
+    [Fact]
+    public void NotInstrumented_Warns()
+    {
+        var options = CreateOptions("CrashTargets.Ok", maxExecutions: 10);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = 10,
+            Instrument = false,
+            Log = options.Log,
+        };
+
+        Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Contains(_log, line => line.Contains("no coverage", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MissingTarget_Throws()
+    {
+        var options = new FuzzerOptions { TargetAssemblyPath = Path.Combine(_directory, "missing.dll") };
+        Assert.Throws<FileNotFoundException>(() => Fuzzer.Create(options));
+    }
+}

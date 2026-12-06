@@ -1,0 +1,76 @@
+using Meziantou.FuzzTesting.Instrumentation;
+
+namespace Meziantou.FuzzTesting.Engine;
+
+public sealed class FuzzerOptions
+{
+    public const int DefaultMaxLength = 4096;
+
+    /// <summary>The assembly containing the fuzz target, as built (instrumented by the fuzzer unless <see cref="Instrument"/> is <see langword="false"/>).</summary>
+    public required string TargetAssemblyPath { get; init; }
+
+    public string? TargetName { get; init; }
+
+    /// <summary>Directory for the corpus, crashes, statistics and instrumented assemblies. Defaults to <c>fuzz-output/&lt;target&gt;</c>.</summary>
+    public string? OutputDirectory { get; init; }
+
+    /// <summary>Directory of the corpus. Defaults to <c>&lt;output&gt;/corpus</c>. Existing files are used as seeds.</summary>
+    public string? CorpusDirectory { get; init; }
+
+    /// <summary>Directory where crashes are saved. Defaults to <c>&lt;output&gt;/crashes</c>.</summary>
+    public string? CrashDirectory { get; init; }
+
+    /// <summary>Additional directories of initial inputs. They are not modified.</summary>
+    public IList<string> SeedDirectories { get; } = [];
+
+    /// <summary>Dictionary files (AFL/libFuzzer format).</summary>
+    public IList<string> DictionaryFiles { get; } = [];
+
+    /// <summary>Instrument the directory of <see cref="TargetAssemblyPath"/> before fuzzing.</summary>
+    public bool Instrument { get; init; } = true;
+
+    public InstrumentationOptions Instrumentation { get; init; } = new();
+
+    /// <summary>Maximum input length. <see langword="null"/>: the target's setting, or 4096.</summary>
+    public int? MaxLength { get; init; }
+
+    /// <summary>Stop after this duration.</summary>
+    public TimeSpan? MaxTime { get; init; }
+
+    /// <summary>Stop after this number of executions.</summary>
+    public long? MaxExecutions { get; init; }
+
+    /// <summary>Seed of the random generator, for reproducible sessions.</summary>
+    public int? Seed { get; init; }
+
+    public TimeSpan? Timeout { get; init; }
+
+    public int? MemoryLimitMB { get; init; }
+
+    public int? MallocLimitMB { get; init; }
+
+    public int? StackSizeKB { get; init; }
+
+    /// <summary>Stop at the first crash (like libFuzzer). Otherwise, keep fuzzing and save each unique crash.</summary>
+    public bool StopOnFirstCrash { get; init; }
+
+    /// <summary>Use the comparison operands recorded by the instrumentation (cmp dictionary, input-to-state).</summary>
+    public bool UseCmpLog { get; init; } = true;
+
+    /// <summary>Use the Z3 solver to reach branches that mutations don't reach.</summary>
+    public bool UseSolver { get; init; } = true;
+
+    /// <summary>Maximum number of mutations stacked on an input before it is replaced.</summary>
+    public int MutationDepth { get; init; } = 5;
+
+    /// <summary>Interval between status lines when nothing new is found.</summary>
+    public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>Path of Meziantou.FuzzTesting.Agent.dll. Defaults to the agent shipped with the engine.</summary>
+    public string? AgentPath { get; init; }
+
+    public IDictionary<string, string?> EnvironmentVariables { get; } = new Dictionary<string, string?>(StringComparer.Ordinal);
+
+    /// <summary>Receives the status lines and messages.</summary>
+    public Action<string>? Log { get; init; }
+}

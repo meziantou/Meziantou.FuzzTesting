@@ -10,6 +10,7 @@
     <Project Path="src/Meziantou.FuzzTesting.Solver/Meziantou.FuzzTesting.Solver.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Meziantou.FuzzTesting.Benchmarks/Meziantou.FuzzTesting.Benchmarks.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.IntegrationTests/Meziantou.FuzzTesting.IntegrationTests.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.Tests/Meziantou.FuzzTesting.Tests.csproj" />
   </Folder>

@@ -1,0 +1,204 @@
+using System.Numerics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Microsoft.Z3;
+
+namespace Meziantou.FuzzTesting.Solver;
+
+/// <summary>
+/// Solves the problems with Z3 (<c>Microsoft.Z3</c>). The native library (<c>libz3</c>) is loaded from the
+/// application folder, or from the path in the <c>Z3_LIBRARY_PATH</c> environment variable (the NuGet package only
+/// ships some platforms, e.g. not arm64 or Linux: install Z3 and set this variable to use it there).
+/// </summary>
+public sealed class Z3Solver : IConstraintSolver
+{
+    public const string LibraryPathVariable = "Z3_LIBRARY_PATH";
+
+    private static readonly Lazy<string?> AvailabilityError = new(GetAvailabilityError);
+    private static int s_resolverRegistered;
+
+    private Z3Solver()
+    {
+    }
+
+    public string Name => "z3";
+
+    /// <summary>Returns <see langword="true"/> if the native Z3 library can be loaded.</summary>
+    public static bool IsAvailable(out string? error)
+    {
+        error = AvailabilityError.Value;
+        return error is null;
+    }
+
+    public static Z3Solver Create()
+    {
+        if (!IsAvailable(out var error))
+            throw new SolverNotAvailableException("Z3 is not available: " + error);
+
+        return new Z3Solver();
+    }
+
+    public SolverResult Solve(SolverProblem problem, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+
+        using var context = new Context(new Dictionary<string, string>(StringComparer.Ordinal) { ["model"] = "true" });
+        using var solver = context.MkSolver();
+        var parameters = context.MkParams();
+        parameters.Add("timeout", (uint)Math.Clamp(timeout.TotalMilliseconds, 1, uint.MaxValue));
+        solver.Parameters = parameters;
+
+        var variables = new Dictionary<int, BitVecExpr>();
+        foreach (var variable in problem.Variables)
+        {
+            var expr = context.MkBVConst("v" + variable.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), (uint)variable.Width);
+            variables[variable.Id] = expr;
+
+            var wide = Resize(context, expr, variable.Width, 64, signExtend: true);
+            if (variable.Minimum is { } min)
+                solver.Assert(context.MkBVSGE(wide, context.MkBV(unchecked((ulong)min), 64)));
+
+            if (variable.Maximum is { } max)
+                solver.Assert(context.MkBVSLE(wide, context.MkBV(unchecked((ulong)max), 64)));
+        }
+
+        foreach (var constraint in problem.Constraints)
+        {
+            var left = ToExpression(context, problem, variables, constraint.Left, constraint.Width);
+            var right = ToExpression(context, problem, variables, constraint.Right, constraint.Width);
+            solver.Assert(ToComparison(context, constraint.Operator, left, right));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var status = solver.Check();
+        if (status == Status.UNSATISFIABLE)
+            return SolverResult.Unsatisfiable;
+
+        if (status != Status.SATISFIABLE)
+            return SolverResult.Unknown;
+
+        var model = new Dictionary<int, ulong>();
+        foreach (var variable in problem.Variables)
+        {
+            var value = (BitVecNum)solver.Model.Evaluate(variables[variable.Id], completion: true);
+            model[variable.Id] = (ulong)(value.BigInteger & new BigInteger(BitVector.Mask(variable.Width)));
+        }
+
+        return new SolverResult(SolverStatus.Satisfiable, model);
+    }
+
+    private static BitVecExpr ToExpression(Context context, SolverProblem problem, Dictionary<int, BitVecExpr> variables, LinearTerm term, int width)
+    {
+        var constant = context.MkBV(term.Constant & BitVector.Mask(width), (uint)width);
+        if (term.IsConstant)
+            return constant;
+
+        var variable = problem.GetVariable(term.VariableId!.Value);
+        var value = Resize(context, variables[variable.Id], variable.Width, width, term.SignExtend);
+        var product = context.MkBVMul(context.MkBV(term.Coefficient & BitVector.Mask(width), (uint)width), value);
+        return context.MkBVAdd(product, constant);
+    }
+
+    private static BitVecExpr Resize(Context context, BitVecExpr expr, int fromWidth, int toWidth, bool signExtend)
+    {
+        if (toWidth == fromWidth)
+            return expr;
+
+        if (toWidth < fromWidth)
+            return context.MkExtract((uint)toWidth - 1, 0, expr);
+
+        return signExtend ? context.MkSignExt((uint)(toWidth - fromWidth), expr) : context.MkZeroExt((uint)(toWidth - fromWidth), expr);
+    }
+
+    private static BoolExpr ToComparison(Context context, ComparisonOperator op, BitVecExpr left, BitVecExpr right) => op switch
+    {
+        ComparisonOperator.Equal => context.MkEq(left, right),
+        ComparisonOperator.NotEqual => context.MkNot(context.MkEq(left, right)),
+        ComparisonOperator.LessThan => context.MkBVSLT(left, right),
+        ComparisonOperator.LessThanOrEqual => context.MkBVSLE(left, right),
+        ComparisonOperator.GreaterThan => context.MkBVSGT(left, right),
+        ComparisonOperator.GreaterThanOrEqual => context.MkBVSGE(left, right),
+        ComparisonOperator.LessThanUnsigned => context.MkBVULT(left, right),
+        ComparisonOperator.LessThanOrEqualUnsigned => context.MkBVULE(left, right),
+        ComparisonOperator.GreaterThanUnsigned => context.MkBVUGT(left, right),
+        ComparisonOperator.GreaterThanOrEqualUnsigned => context.MkBVUGE(left, right),
+        _ => throw new ArgumentOutOfRangeException(nameof(op)),
+    };
+
+    private static string? GetAvailabilityError()
+    {
+        // The methods that use Microsoft.Z3 types are not inlined: loading the assembly can fail when they are compiled
+        try
+        {
+            RegisterResolver();
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
+        {
+            // Microsoft.Z3.dll 4.12.2 is built for x64 only
+            return $"the Microsoft.Z3 assembly can't be loaded in this process ({RuntimeInformation.ProcessArchitecture}); it is built for x64 ({FirstLine(ex.Message)})";
+        }
+
+        try
+        {
+            Probe();
+            return null;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or TypeInitializationException)
+        {
+            var message = ex.InnerException?.Message ?? ex.Message;
+            return $"the native library libz3 could not be loaded for {RuntimeInformation.RuntimeIdentifier} ({FirstLine(message)}). Set {LibraryPathVariable} to the path of libz3 {GetExpectedVersion()}.";
+        }
+    }
+
+    private static string FirstLine(string message) => message.Split('\n')[0].Trim();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Probe()
+    {
+        using var context = new Context();
+        using var expr = context.MkBV(1, 8);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string GetExpectedVersion() => typeof(Context).Assembly.GetName().Version?.ToString(3) ?? "";
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void RegisterResolver()
+    {
+        if (Interlocked.Exchange(ref s_resolverRegistered, 1) != 0)
+            return;
+
+        NativeLibrary.SetDllImportResolver(typeof(Context).Assembly, Resolve);
+    }
+
+    private static IntPtr Resolve(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    {
+        if (!libraryName.Contains("z3", StringComparison.OrdinalIgnoreCase))
+            return IntPtr.Zero;
+
+        var path = Environment.GetEnvironmentVariable(LibraryPathVariable);
+        if (!string.IsNullOrEmpty(path) && NativeLibrary.TryLoad(path, out var handle))
+            return handle;
+
+        return IntPtr.Zero;
+    }
+}
+
+/// <summary>The requested solver can't be used on this machine.</summary>
+public sealed class SolverNotAvailableException : Exception
+{
+    public SolverNotAvailableException()
+    {
+    }
+
+    public SolverNotAvailableException(string message)
+        : base(message)
+    {
+    }
+
+    public SolverNotAvailableException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}

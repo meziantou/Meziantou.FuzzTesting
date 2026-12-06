@@ -1,4 +1,5 @@
 using Meziantou.FuzzTesting.Instrumentation;
+using Meziantou.FuzzTesting.Solver;
 
 namespace Meziantou.FuzzTesting.Engine;
 
@@ -57,8 +58,14 @@ public sealed class FuzzerOptions
     /// <summary>Use the comparison operands recorded by the instrumentation (cmp dictionary, input-to-state).</summary>
     public bool UseCmpLog { get; init; } = true;
 
-    /// <summary>Use the Z3 solver to reach branches that mutations don't reach.</summary>
+    /// <summary>Solve the comparisons that always go the same way, to reach branches that mutations don't reach. Requires <see cref="UseCmpLog"/>.</summary>
     public bool UseSolver { get; init; } = true;
+
+    /// <summary>The solver to use: the built-in solver, Z3, or both (Z3 when the built-in solver finds nothing and Z3 is available).</summary>
+    public SolverKind Solver { get; init; } = SolverKind.Auto;
+
+    /// <summary>Maximum duration of one solver query.</summary>
+    public TimeSpan SolverTimeout { get; init; } = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Maximum number of mutations stacked on an input before it is replaced.</summary>
     public int MutationDepth { get; init; } = 5;

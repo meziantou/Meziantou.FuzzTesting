@@ -78,6 +78,32 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_Solver_FindsArithmetic()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.Arithmetic", "--output", _directory.GetPath("output"), "--runs", "30000", "--seed", "1", "--solver", "BuiltIn");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("INFO: Solver: built-in", output, StringComparison.Ordinal);
+        Assert.Contains("MS: SOLVE", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_NoSolver_DoesNotFindArithmetic()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.Arithmetic", "--output", _directory.GetPath("output"), "--runs", "30000", "--seed", "1", "--no-solver");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("INFO: Solver: disabled", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_Z3NotAvailable_Fails()
+    {
+        Assert.SkipWhen(Meziantou.FuzzTesting.Solver.Z3Solver.IsAvailable(out _), "Z3 is available");
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.Arithmetic", "--output", _directory.GetPath("output"), "--runs", "10", "--solver", "z3");
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("Z3 is not available", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Run_UnknownTarget_Fails()
     {
         var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "DoesNotExist", "--output", _directory.GetPath("output"));
@@ -121,6 +147,7 @@ public sealed class CliTests : IDisposable
     [InlineData("run", "--timeout", "abc")]
     [InlineData("run", "--memory-limit", "12XB")]
     [InlineData("run", "--unknown")]
+    [InlineData("run", "--solver", "magic")]
     [InlineData("unknown-command")]
     [InlineData("repro")]
     public async Task InvalidArguments_ReturnError(params string[] args)

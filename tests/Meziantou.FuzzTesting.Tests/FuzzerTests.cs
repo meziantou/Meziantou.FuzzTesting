@@ -223,6 +223,60 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void Arithmetic_IsFound_WithSolver()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the arithmetic solution", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.SolverSuccesses >= 1);
+        Assert.True(result.Stats.Executions < 10_000, $"Found in {result.Stats.Executions} executions");
+        Assert.Contains(_log, line => line.Contains("MS: SOLVE", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("INFO: Solver: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Arithmetic_IsNotFound_WithoutSolver()
+    {
+        var options = CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            UseSolver = false,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal(0, result.Stats.SolverAttempts);
+        Assert.Contains(_log, line => line.Contains("INFO: Solver: disabled", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Z3Solver_Unavailable_Throws()
+    {
+        Assert.SkipWhen(Solver.Z3Solver.IsAvailable(out _), "Z3 is available on this machine");
+        var options = new FuzzerOptions { TargetAssemblyPath = _targetPath, Solver = Solver.SolverKind.Z3 };
+        var exception = Assert.Throws<Solver.SolverNotAvailableException>(() => Fuzzer.Create(options));
+        Assert.StartsWith("Z3 is not available: ", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LinearSystem_IsFound_WithSolverAndPathPrefix()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.LinearSystem", maxExecutions: ArithmeticBudget), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the linear system solution", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.SolverSuccesses >= 2, $"Both comparisons are solved ({result.Stats.SolverSuccesses} successes)");
+    }
+
+    private const long ArithmeticBudget = 30_000;
+
+    [Fact]
     public void MissingTarget_Throws()
     {
         var options = new FuzzerOptions { TargetAssemblyPath = Path.Combine(_directory, "missing.dll") };

@@ -64,6 +64,20 @@ public static class FuzzingTargets
         }
     }
 
+    /// <summary>
+    /// Two linear equations: the second depends on the solution of the first, so the solver must keep the first
+    /// comparison true (path prefix) while solving the second.
+    /// </summary>
+    [FuzzTarget]
+    public static void LinearSystem(int x, long y)
+    {
+        if (unchecked((x * 5) - 3) == 1_000_003)
+        {
+            if (unchecked((y * 7) + 1) == x + 0x1_0000_0000L)
+                throw new InvalidOperationException("Found the linear system solution");
+        }
+    }
+
     /// <summary>A switch on a value read from the input.</summary>
     [FuzzTarget]
     public static void Switch(FuzzInput input)

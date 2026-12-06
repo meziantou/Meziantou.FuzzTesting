@@ -3,6 +3,7 @@ using System.Globalization;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
 using Meziantou.FuzzTesting.Instrumentation;
+using Meziantou.FuzzTesting.Solver;
 
 namespace Meziantou.FuzzTesting.Cli;
 
@@ -125,7 +126,8 @@ internal sealed class CliApplication
         var exclude = new Option<string[]>("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
         var keepGoing = new Option<bool>("--keep-going") { Description = "Keep fuzzing after a crash (each unique crash is saved)." };
         var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
-        var noSolver = new Option<bool>("--no-solver") { Description = "Don't use the Z3 solver." };
+        var noSolver = new Option<bool>("--no-solver") { Description = "Don't solve the comparisons that mutations don't flip." };
+        var solver = new Option<SolverKind>("--solver") { Description = "Solver: Auto (built-in, then Z3 when available), BuiltIn or Z3. Set Z3_LIBRARY_PATH to use a libz3 not shipped for this platform.", DefaultValueFactory = _ => SolverKind.Auto };
 
         var command = new Command("run", "Fuzz a target.");
         AddTargetSourceOptions(command);
@@ -144,6 +146,7 @@ internal sealed class CliApplication
         command.Options.Add(keepGoing);
         command.Options.Add(noCmpLog);
         command.Options.Add(noSolver);
+        command.Options.Add(solver);
         AddLimitOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
@@ -180,6 +183,7 @@ internal sealed class CliApplication
                 StopOnFirstCrash = !parseResult.GetValue(keepGoing),
                 UseCmpLog = !parseResult.GetValue(noCmpLog),
                 UseSolver = !parseResult.GetValue(noSolver),
+                Solver = parseResult.GetValue(solver),
                 Log = _output.WriteLine,
             };
 
@@ -374,7 +378,7 @@ internal sealed class CliApplication
         {
             return await action();
         }
-        catch (Exception ex) when (ex is CliException or FuzzTargetException or FileNotFoundException or FormatException)
+        catch (Exception ex) when (ex is CliException or FuzzTargetException or FileNotFoundException or FormatException or SolverNotAvailableException)
         {
             _error.WriteLine("error: " + ex.Message);
             return ExitError;

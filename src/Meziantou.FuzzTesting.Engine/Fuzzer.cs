@@ -7,6 +7,7 @@ using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Meziantou.FuzzTesting.Engine.Mutations;
 using Meziantou.FuzzTesting.Instrumentation;
 using Meziantou.FuzzTesting.Runtime;
+using Meziantou.FuzzTesting.Solver;
 
 namespace Meziantou.FuzzTesting.Engine;
 
@@ -20,6 +21,9 @@ public sealed class Fuzzer : IDisposable
     private const int ReduceInterval = 50_000;
     private const int CmpLogSampleInterval = 64;
     private const int MaxInputToStateCandidates = 1024;
+    private const long SolverCheckInterval = 1_000;
+    private const string InputToStateStage = "I2S";
+    private const string SolverStage = "SOLVE";
 
     private readonly FuzzerOptions _options;
     private readonly Action<string> _log;
@@ -50,6 +54,11 @@ public sealed class Fuzzer : IDisposable
     private CancellationToken _cancellationToken;
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
     private string? _stage;
+    private readonly IConstraintSolver? _solver;
+    private readonly string? _solverWarning;
+    private readonly BranchSolver? _branchSolver;
+    private PendingSolve? _pendingSolve;
+    private long _nextSolverCheck;
     private long _stageNewInputs;
 
     private Fuzzer(FuzzerOptions options)
@@ -62,6 +71,12 @@ public sealed class Fuzzer : IDisposable
         var targetPath = Path.GetFullPath(options.TargetAssemblyPath);
         if (!File.Exists(targetPath))
             throw new FileNotFoundException("The target assembly does not exist", targetPath);
+
+        if (options.UseSolver && options.UseCmpLog)
+        {
+            _solver = ConstraintSolvers.Create(options.Solver, out _solverWarning);
+            _branchSolver = new BranchSolver();
+        }
 
         _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? Path.Combine("fuzz-output", options.TargetName ?? Path.GetFileNameWithoutExtension(targetPath)));
         _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
@@ -162,6 +177,12 @@ public sealed class Fuzzer : IDisposable
         _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seed: {_seed}"));
         _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Max length: {_maxLength}, timeout: {_agent.Timeout.TotalMilliseconds}ms, memory limit: {_agent.MemoryLimitMB}MB ({_agent.MemoryLimitDescription}), malloc limit: {_agent.MallocLimitMB}MB, stack: {_agent.StackSizeKB}KB"));
         _log("INFO: Corpus: " + _corpusDirectory);
+        if (_solverWarning is not null)
+        {
+            _log("INFO: " + _solverWarning);
+        }
+
+        _log("INFO: Solver: " + (_solver?.Name ?? "disabled"));
 
         LoadSeeds();
         _currentMaxLength = Math.Clamp(Math.Max(4, _corpus.MaxEntrySize), 1, _maxLength);
@@ -294,6 +315,9 @@ public sealed class Fuzzer : IDisposable
             return;
         }
 
+        if (_branchSolver is not null && RunSolver())
+            return;
+
         var parent = _corpus.Choose(_random);
         var size = Math.Min(parent.Data.Length, _maxLength);
         parent.Data.AsSpan(0, size).CopyTo(_buffer);
@@ -317,11 +341,11 @@ public sealed class Fuzzer : IDisposable
     /// Runs an input and updates the corpus. Returns <see langword="null"/> for a crash, <see langword="true"/>
     /// if the input was added to the corpus.
     /// </summary>
-    private bool? RunAndProcess(ReadOnlySpan<byte> data, CorpusEntry? parent, bool isSeed)
+    private bool? RunAndProcess(ReadOnlySpan<byte> data, CorpusEntry? parent, bool isSeed, List<CmpLogEntry>? comparisons = null)
     {
         // Sample the comparisons of some executions to fill the cmp dictionary
         var sampleCmpLog = _options.UseCmpLog && !isSeed && _executions % CmpLogSampleInterval == 0;
-        var result = _agent.Run(data, sampleCmpLog ? RunFlags.CmpLog : RunFlags.None);
+        var result = _agent.Run(data, sampleCmpLog || comparisons is not null ? RunFlags.CmpLog : RunFlags.None);
         _executions++;
         if (result.IsCrash)
         {
@@ -329,9 +353,15 @@ public sealed class Fuzzer : IDisposable
             return null;
         }
 
-        if (sampleCmpLog)
+        if (sampleCmpLog || comparisons is not null)
         {
-            CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, ReadCmpLog());
+            var log = ReadCmpLog();
+            comparisons?.AddRange(log);
+            _branchSolver?.Observe(log, entry: null);
+            if (sampleCmpLog)
+            {
+                CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, log);
+            }
         }
 
         var features = _feedback.GetFeatures(_agent.Memory.Coverage);
@@ -361,7 +391,7 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        if (_stage is not null)
+        if (_stage == InputToStateStage)
         {
             _stageNewInputs++;
         }
@@ -390,6 +420,7 @@ public sealed class Fuzzer : IDisposable
         {
             var comparisons = ReadCmpLog();
             entry.CmpLogCollected = true;
+            _branchSolver?.Observe(comparisons, entry);
             if (comparisons.Count > 0)
             {
                 CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, comparisons);
@@ -404,7 +435,7 @@ public sealed class Fuzzer : IDisposable
     private void RunInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
     {
         var candidates = InputToState.GetCandidates(entry.Data, comparisons, entry.ReadLog, _maxLength, MaxInputToStateCandidates);
-        _stage = "I2S";
+        _stage = InputToStateStage;
         try
         {
             foreach (var candidate in candidates)
@@ -421,6 +452,144 @@ public sealed class Fuzzer : IDisposable
             _stage = null;
         }
     }
+
+    /// <summary>
+    /// Applies the result of the pending solver query, or starts a query for a comparison that always goes the same
+    /// way. Returns <see langword="false"/> when there is nothing to do.
+    /// </summary>
+    private bool RunSolver()
+    {
+        if (_pendingSolve is { } pending)
+        {
+            if (!pending.Task.IsCompleted)
+                return false;
+
+            _pendingSolve = null;
+            ApplySolverResult(pending);
+            return true;
+        }
+
+        if (_executions < _nextSolverCheck)
+            return false;
+
+        _nextSolverCheck = _executions + SolverCheckInterval;
+        var site = _branchSolver!.GetStuckSite(_executions);
+        if (site is null)
+            return false;
+
+        StartSolve(site);
+        return true;
+    }
+
+    /// <summary>Infers how the comparisons depend on the input (runs in the agent), then solves in the background.</summary>
+    private void StartSolve(ComparisonSite site)
+    {
+        var entry = site.Entry!;
+        var reads = entry.ReadLog!;
+        _stage = SolverStage;
+        try
+        {
+            var baseline = RunForComparisons(entry.Data, entry);
+            if (baseline is null)
+            {
+                BranchSolver.Backoff(site, _executions);
+                return;
+            }
+
+            var models = BranchSolver.Infer(entry.Data, reads, baseline, data => ShouldStop() ? null : RunForComparisons(data, entry), _random);
+            var stuckOutcome = site.SeenTrue;
+            var target = models.Find(m => m.Key.Site == site.Site && m.IsSolvable && (m.Entry.Result != 0) == stuckOutcome);
+            if (target is null || !site.IsStuck)
+            {
+                BranchSolver.Backoff(site, _executions);
+                return;
+            }
+
+            // Keep the other comparisons as they were; if that's not possible, flip the branch alone
+            var problems = new List<SolverProblem>();
+            foreach (var includePath in (ReadOnlySpan<bool>)[true, false])
+            {
+                var problem = BranchSolver.BuildProblem(target, models, includePath);
+                if (problem is not null && (problems.Count == 0 || problem.Constraints.Count != problems[0].Constraints.Count))
+                {
+                    problems.Add(problem);
+                }
+            }
+
+            _stats.SolverAttempts++;
+            var solver = _solver!;
+            var timeout = _options.SolverTimeout;
+            var task = Task.Run(() =>
+            {
+                var result = SolverResult.Unknown;
+                foreach (var problem in problems)
+                {
+                    result = solver.Solve(problem, timeout);
+                    if (result.Status == SolverStatus.Satisfiable)
+                        break;
+                }
+
+                return result;
+            });
+            _pendingSolve = new PendingSolve(site, entry, task);
+        }
+        finally
+        {
+            _stage = null;
+        }
+    }
+
+    private void ApplySolverResult(PendingSolve pending)
+    {
+        var site = pending.Site;
+        SolverResult result;
+        try
+        {
+            result = pending.Task.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            _log("WARNING: the solver failed: " + ex.Message);
+            result = SolverResult.Unknown;
+        }
+
+        var candidate = result is { Status: SolverStatus.Satisfiable, Model: { } model } ? BranchSolver.ApplyModel(pending.Entry.Data, pending.Entry.ReadLog!, model) : null;
+        if (candidate is null || candidate.Length > _maxLength)
+        {
+            BranchSolver.Backoff(site, _executions);
+            return;
+        }
+
+        var stuckOutcome = site.SeenTrue;
+        _stage = SolverStage;
+        try
+        {
+            var comparisons = new List<CmpLogEntry>();
+            var outcome = RunAndProcess(candidate, pending.Entry, isSeed: false, comparisons);
+            var flipped = outcome is null || comparisons.Exists(c => c.Site == site.Site && BranchSolver.IsIntegerComparison(c) && (c.Result != 0) != stuckOutcome);
+            if (flipped || outcome == true)
+            {
+                _stats.SolverSuccesses++;
+            }
+            else
+            {
+                BranchSolver.Backoff(site, _executions);
+            }
+        }
+        finally
+        {
+            _stage = null;
+        }
+    }
+
+    /// <summary>Runs an input and returns its comparisons, or <see langword="null"/> if it crashed.</summary>
+    private List<CmpLogEntry>? RunForComparisons(byte[] data, CorpusEntry parent)
+    {
+        var comparisons = new List<CmpLogEntry>();
+        return RunAndProcess(data, parent, isSeed: false, comparisons) is null ? null : comparisons;
+    }
+
+    private sealed record PendingSolve(ComparisonSite Site, CorpusEntry Entry, Task<SolverResult> Task);
 
     private void HandleCrash(ReadOnlySpan<byte> data, CrashInfo crash)
     {

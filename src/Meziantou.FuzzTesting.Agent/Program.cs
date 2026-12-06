@@ -4,7 +4,18 @@ internal static class Program
 {
     public static int Main(string[] args)
     {
-        _ = args;
-        return 0;
+        NativeMethods.DisableCrashDialogs();
+        AgentArguments arguments;
+        try
+        {
+            arguments = AgentArguments.Parse(args);
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
+
+        return new AgentHost(arguments).Run();
     }
 }

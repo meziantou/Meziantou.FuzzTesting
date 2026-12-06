@@ -1,0 +1,143 @@
+using Meziantou.FuzzTesting.Engine;
+
+namespace Meziantou.FuzzTesting.Tests;
+
+public sealed class CrashAnalyzerTests
+{
+    [Theory]
+    [InlineData("at Foo.Bar.Baz(Int32 value) in C:\\src\\file.cs:line 12", "Foo.Bar.Baz")]
+    [InlineData("at Foo.Bar.Baz()", "Foo.Bar.Baz")]
+    [InlineData("at Foo.Bar`1[[System.Int32, System.Private.CoreLib]].Baz(Int32)", "Foo.Bar`1.Baz")]
+    [InlineData("at Foo.Bar.<Method>g__Local|0_0(Int32)", "Foo.Bar.<Method>g__Local|0_0")]
+    [InlineData("--- End of stack trace from previous location ---", null)]
+    [InlineData("System.Exception: message", null)]
+    public void NormalizeFrame(string line, string? expected)
+    {
+        Assert.Equal(expected, CrashAnalyzer.NormalizeFrame(line));
+    }
+
+    [Fact]
+    public void ExceptionFrames_UseInnermostExceptionAndSkipInfrastructure()
+    {
+        var stack = """
+            System.InvalidOperationException: outer
+             ---> System.FormatException: inner
+               at Lib.Parser.ParseNumber(String s) in C:\src\Parser.cs:line 10
+               at Lib.Parser.Parse(String s) in C:\src\Parser.cs:line 5
+               --- End of inner exception stack trace ---
+               at Lib.Parser.Wrap(String s)
+               at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.Invoke(FuzzInput input)
+            """;
+        Assert.Equal(["Lib.Parser.ParseNumber", "Lib.Parser.Parse"], CrashAnalyzer.GetExceptionFrames(stack));
+    }
+
+    [Fact]
+    public void ExceptionFrames_SkipAsyncInfrastructure()
+    {
+        var stack = """
+            System.Exception: boom
+               at Lib.Async.RunAsync() in C:\src\Async.cs:line 10
+            --- End of stack trace from previous location ---
+               at System.Runtime.CompilerServices.TaskAwaiter.ThrowForNonSuccess(Task task)
+               at Lib.Async.Caller()
+               at DynamicClass.FuzzTarget_Async(Object[], FuzzInput)
+            """;
+        Assert.Equal(["Lib.Async.RunAsync", "Lib.Async.Caller"], CrashAnalyzer.GetExceptionFrames(stack));
+    }
+
+    [Fact]
+    public void SameFramesDifferentLines_SameHash()
+    {
+        var a = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "a", "System.Exception: a\n   at Lib.A() in a.cs:line 1\n   at Lib.B() in a.cs:line 2");
+        var b = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "b", "System.Exception: b\n   at Lib.A() in a.cs:line 10\n   at Lib.B() in a.cs:line 20");
+        var c = CrashAnalyzer.FromException(CrashKind.Exception, "System.ArgumentException", "b", "System.Exception: b\n   at Lib.A() in a.cs:line 10\n   at Lib.B() in a.cs:line 20");
+        var d = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "b", "System.Exception: b\n   at Lib.C()\n   at Lib.B()");
+        Assert.Equal(a.Hash, b.Hash);
+        Assert.NotEqual(a.Hash, c.Hash);
+        Assert.NotEqual(a.Hash, d.Hash);
+        Assert.Equal(16, a.Hash.Length);
+    }
+
+    [Fact]
+    public void StackOverflow_RepeatedFormat()
+    {
+        var output = """
+            Stack overflow.
+            Repeated 32179 times:
+            --------------------------------
+               at Lib.Parser.ParseExpression(Int32)
+               at Lib.Parser.ParseTerm(Int32)
+            --------------------------------
+               at Lib.Parser.Parse(System.String)
+               at DynamicClass.FuzzTarget_Parse(System.Object[], Meziantou.FuzzTesting.FuzzInput)
+            """;
+        var crash = CrashAnalyzer.FromProcessExit(-1073741571, output);
+        Assert.Equal(CrashKind.StackOverflow, crash.Kind);
+        Assert.Equal(["Lib.Parser.ParseExpression (recursive)", "Lib.Parser.ParseTerm (recursive)", "Lib.Parser.Parse"], crash.Frames);
+        Assert.Equal("Stack overflow in Lib.Parser.ParseExpression", crash.Message);
+    }
+
+    [Fact]
+    public void StackOverflow_OldFormat_FoldsRecursion()
+    {
+        var output = """
+            Stack overflow.
+               at Lib.Parser.ParseTerm(Int32)
+               at Lib.Parser.ParseExpression(Int32)
+               at Lib.Parser.ParseTerm(Int32)
+               at Lib.Parser.ParseExpression(Int32)
+               at Lib.Parser.Parse(System.String)
+            """;
+        var crash = CrashAnalyzer.FromProcessExit(134, output);
+        Assert.Equal(CrashKind.StackOverflow, crash.Kind);
+        Assert.Equal(["Lib.Parser.ParseTerm (recursive)", "Lib.Parser.ParseExpression (recursive)", "Lib.Parser.Parse"], crash.Frames);
+    }
+
+    [Fact]
+    public void StackOverflow_HashDoesNotDependOnWhereTheCycleOverflowed()
+    {
+        var first = CrashAnalyzer.FromProcessExit(134, "Stack overflow.\n   at A()\n   at B()\n   at A()\n   at B()\n   at Main()");
+        var second = CrashAnalyzer.FromProcessExit(134, "Stack overflow.\n   at B()\n   at A()\n   at B()\n   at A()\n   at Main()");
+        var repeated = CrashAnalyzer.FromProcessExit(134, "Stack overflow.\nRepeated 10 times:\n---\n   at B()\n   at A()\n---\n   at Main()");
+        Assert.Equal(first.Hash, second.Hash);
+        Assert.Equal(first.Hash, repeated.Hash);
+    }
+
+    [Fact]
+    public void StackOverflow_FromExitCodeOnly()
+    {
+        Assert.Equal(CrashKind.StackOverflow, CrashAnalyzer.FromProcessExit(unchecked((int)0xC00000FD), "").Kind);
+    }
+
+    [Theory]
+    [InlineData(0, "Process terminated. Something bad", CrashKind.FailFast)]
+    [InlineData(unchecked((int)0x80131623), "", CrashKind.FailFast)]
+    [InlineData(unchecked((int)0xC0000005), "", CrashKind.AccessViolation)]
+    [InlineData(139, "", CrashKind.AccessViolation)]
+    [InlineData(134, "Fatal error. System.AccessViolationException: Attempted to read or write protected memory.", CrashKind.AccessViolation)]
+    [InlineData(134, "Unhandled exception. System.OutOfMemoryException: Insufficient memory", CrashKind.OutOfMemory)]
+    [InlineData(42, "", CrashKind.UnexpectedExit)]
+    public void ProcessExit_Classification(int exitCode, string output, CrashKind expected)
+    {
+        var crash = CrashAnalyzer.FromProcessExit(exitCode, output);
+        Assert.Equal(expected, crash.Kind);
+        Assert.Equal(exitCode, crash.ExitCode);
+    }
+
+    [Fact]
+    public void ProcessExit_DifferentExitCodes_DifferentHashes()
+    {
+        Assert.NotEqual(CrashAnalyzer.FromProcessExit(1, "").Hash, CrashAnalyzer.FromProcessExit(2, "").Hash);
+    }
+
+    [Theory]
+    [InlineData(CrashKind.Exception, "exception")]
+    [InlineData(CrashKind.StackOverflow, "stackoverflow")]
+    [InlineData(CrashKind.OutOfMemory, "oom")]
+    [InlineData(CrashKind.LargeAllocation, "large-alloc")]
+    [InlineData(CrashKind.Timeout, "timeout")]
+    public void CrashKind_FileName(CrashKind kind, string expected)
+    {
+        Assert.Equal(expected, kind.ToFileName());
+    }
+}

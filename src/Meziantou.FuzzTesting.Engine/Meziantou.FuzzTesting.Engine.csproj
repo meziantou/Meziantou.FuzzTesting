@@ -6,6 +6,25 @@
     <ProjectReference Include="..\Meziantou.FuzzTesting.Core\Meziantou.FuzzTesting.Core.csproj" />
     <ProjectReference Include="..\Meziantou.FuzzTesting.Instrumentation\Meziantou.FuzzTesting.Instrumentation.csproj" />
     <ProjectReference Include="..\Meziantou.FuzzTesting.Solver\Meziantou.FuzzTesting.Solver.csproj" />
-    <ProjectReference Include="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" />
+    <!-- The agent is not referenced as a library: its build output is copied to the "agent" folder (see below) -->
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" SetTargetFramework="TargetFramework=net10.0" />
   </ItemGroup>
+
+  <!--
+    The agent runs in its own process with the runtime of the fuzz target. It targets the lowest supported framework
+    and is copied with its dependencies to the "agent" folder, so it doesn't use the dependencies built for the
+    framework of the engine. The files flow to the projects that reference the engine (CLI, tests).
+  -->
+  <Target Name="IncludeAgentFiles" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences">
+    <MSBuild Projects="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" Targets="GetTargetPath" Properties="TargetFramework=net10.0">
+      <Output TaskParameter="TargetOutputs" ItemName="_FuzzAgentTargetPath" />
+    </MSBuild>
+    <PropertyGroup>
+      <_FuzzAgentDirectory>@(_FuzzAgentTargetPath->'%(RootDir)%(Directory)')</_FuzzAgentDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_FuzzAgentFiles Include="$(_FuzzAgentDirectory)*.dll;$(_FuzzAgentDirectory)*.json;$(_FuzzAgentDirectory)*.pdb" />
+      <None Include="@(_FuzzAgentFiles)" Link="agent\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
 </Project>

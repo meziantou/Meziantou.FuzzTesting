@@ -1,0 +1,129 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Meziantou.FuzzTesting;
+
+namespace Samples.Targets;
+
+/// <summary>Targets that crash in every way the engine must detect.</summary>
+public static class CrashTargets
+{
+    private static readonly List<byte[]> Leaked = [];
+
+    [FuzzTarget]
+    public static void Ok(FuzzInput input) => _ = input.ReadRemainingBytes();
+
+    [FuzzTarget]
+    public static void ThrowIfStartsWithX(ReadOnlySpan<byte> data)
+    {
+        if (data.Length > 0 && data[0] == (byte)'X')
+            throw new InvalidOperationException("Input starts with X");
+    }
+
+    [FuzzTarget(IgnoredExceptions = [typeof(FormatException)])]
+    public static void IgnoredFormatException(string value) => int.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+
+    [FuzzTarget]
+    public static void StackOverflow(int depth) => Recurse(depth);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Recurse(int value) => Recurse(value + 1) + 1;
+
+    [FuzzTarget]
+    public static void MutualRecursion(int depth) => Ping(depth);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Ping(int value) => Pong(value + 1) + 1;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int Pong(int value) => Ping(value + 1) + 1;
+
+    [FuzzTarget]
+    public static void Hang(byte value)
+    {
+        if (value == 1)
+        {
+            while (true)
+            {
+                Thread.SpinWait(100);
+            }
+        }
+    }
+
+    [FuzzTarget]
+    public static void FailFast(byte value) => Environment.FailFast("Fuzz failfast " + value);
+
+    [FuzzTarget]
+    public static unsafe void AccessViolation(byte value) => *(int*)unchecked((nint)0x0000_7F00_DEAD_0000) = value;
+
+    [FuzzTarget]
+    public static void UnhandledThreadException(byte value)
+    {
+        var thread = new Thread(() => throw new InvalidOperationException("Thread exception " + value));
+        thread.Start();
+        thread.Join();
+    }
+
+    [FuzzTarget]
+    public static void EnvironmentExit(byte value) => Environment.Exit(42);
+
+    [FuzzTarget]
+    public static void TraceAssert(byte value) => Trace.Assert(value == 255, "value must be 255");
+
+    [FuzzTarget]
+    public static void ManagedOutOfMemory(byte value)
+    {
+        var list = new List<byte[]>();
+        while (true)
+        {
+            var array = new byte[16 * 1024 * 1024];
+            array.AsSpan().Fill(value);
+            list.Add(array);
+        }
+    }
+
+    [FuzzTarget]
+    public static unsafe void UnmanagedOutOfMemory(byte value)
+    {
+        while (true)
+        {
+            const int Size = 16 * 1024 * 1024;
+            var pointer = (byte*)NativeMemory.Alloc(Size);
+            new Span<byte>(pointer, Size).Fill(value);
+        }
+    }
+
+    [FuzzTarget]
+    public static void Allocate(int size)
+    {
+        var array = new byte[Math.Clamp(size, 0, int.MaxValue / 2)];
+        array.AsSpan().Fill(1);
+    }
+
+    [FuzzTarget]
+    public static void Leak(byte value)
+    {
+        var array = new byte[256 * 1024];
+        array.AsSpan().Fill(value);
+        Leaked.Add(array);
+    }
+
+    [FuzzTarget(MemoryLimitMB = 300, TimeoutMs = 1234, StackSizeKB = 512, MallocLimitMB = 100)]
+    public static void WithLimits(byte value) => _ = value;
+
+    [FuzzTarget]
+    public static async Task Async(int value)
+    {
+        await Task.Yield();
+        if (value == 0x58585858)
+            throw new InvalidOperationException("async crash");
+    }
+
+    [FuzzTarget]
+    public static void ReadSomething(FuzzInput input)
+    {
+        _ = input.ReadInt32();
+        _ = input.ReadString();
+        _ = input.ReadBoolean();
+    }
+}

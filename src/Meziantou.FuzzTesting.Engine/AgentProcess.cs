@@ -1,0 +1,574 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Pipes;
+using System.Text;
+using Meziantou.FuzzTesting.Core;
+
+namespace Meziantou.FuzzTesting.Engine;
+
+/// <summary>
+/// Runs a fuzz target in a child process. The input and the coverage are exchanged through shared memory and
+/// the commands through a named pipe. When the process dies (crash, timeout, memory limit), the next call to
+/// <see cref="Run"/> starts a new one.
+/// </summary>
+public sealed class AgentProcess : IDisposable
+{
+    private const int MaxOutputLength = 1024 * 1024;
+    private const int MemoryCheckInterval = 500;
+
+    private readonly AgentProcessOptions _options;
+    private readonly string _workDirectory;
+    private readonly bool _ownsWorkDirectory;
+    private readonly SharedMemory _memory;
+    private readonly string _agentPath;
+    private readonly string _runtimeConfigPath;
+    private readonly StringBuilder _output = new();
+    private readonly Lock _outputLock = new();
+    private readonly Thread _watchdog;
+    private readonly List<string> _warnings = [];
+
+    private Process? _process;
+    private NamedPipeServerStream? _pipe;
+    private ProtocolStream? _protocol;
+    private ProcessMemoryLimit? _memoryLimit;
+    private LaunchSettings? _launchSettings;
+    private long _deadline;
+    private volatile KillReason _killReason;
+    private volatile bool _disposed;
+    private long _executionsSinceStart;
+
+    private AgentProcess(AgentProcessOptions options)
+    {
+        _options = options;
+        _agentPath = options.AgentPath ?? AgentLocator.GetDefaultAgentPath();
+        if (options.WorkDirectory is null)
+        {
+            _workDirectory = Directory.CreateTempSubdirectory("mzfz-").FullName;
+            _ownsWorkDirectory = true;
+        }
+        else
+        {
+            _workDirectory = options.WorkDirectory;
+            Directory.CreateDirectory(_workDirectory);
+        }
+
+        var sharedMemoryDirectory = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : _workDirectory;
+        _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize);
+        _runtimeConfigPath = TargetRuntimeConfig.GetOrCreate(options.TargetAssemblyPath, _workDirectory);
+
+        _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "Fuzz agent watchdog" };
+        _watchdog.Start();
+    }
+
+    private enum KillReason
+    {
+        None,
+        Timeout,
+        Memory,
+        Requested,
+    }
+
+    /// <summary>Information about the target, available once the agent started.</summary>
+    public FuzzTargetInfo TargetInfo { get; private set; } = new();
+
+    /// <summary>The shared memory (coverage map, cmp log, read log of the last execution).</summary>
+    public SharedMemory Memory => _memory;
+
+    public TimeSpan Timeout { get; private set; }
+
+    public int MemoryLimitMB => _launchSettings?.MemoryLimitMB ?? 0;
+
+    public int MallocLimitMB => _launchSettings?.MallocLimitMB ?? 0;
+
+    public int StackSizeKB => _launchSettings?.StackSizeKB ?? 0;
+
+    /// <summary>Number of agent processes started.</summary>
+    public int ProcessStartCount { get; private set; }
+
+    /// <summary>Number of times the agent was restarted because its memory kept growing.</summary>
+    public int RecycleCount { get; private set; }
+
+    public long ExecutionCount { get; private set; }
+
+    public bool IsRunning => _process is not null;
+
+    /// <summary>Process id of the current agent, or 0.</summary>
+    public int ProcessId => _process?.Id ?? 0;
+
+    public IReadOnlyList<string> Warnings => _warnings;
+
+    /// <summary>How the memory limit is enforced (e.g. Job Object, cgroup, polling).</summary>
+    public string MemoryLimitDescription { get; private set; } = "";
+
+    /// <summary>Starts the agent and loads the target.</summary>
+    /// <exception cref="FuzzTargetException">The target is not found or is invalid.</exception>
+    public static AgentProcess Start(AgentProcessOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var agent = new AgentProcess(options);
+        try
+        {
+            agent.EnsureStarted();
+            return agent;
+        }
+        catch
+        {
+            agent.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Runs one input.</summary>
+    public ExecutionResult Run(ReadOnlySpan<byte> input, RunFlags flags = RunFlags.None)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (input.Length > _options.MaxInputLength)
+            input = input[.._options.MaxInputLength];
+
+        EnsureStarted();
+        _memory.SetInput(input);
+        ClearOutput();
+        ExecutionCount++;
+        _executionsSinceStart++;
+
+        var start = Stopwatch.GetTimestamp();
+        Volatile.Write(ref _deadline, start + (long)(Timeout.TotalSeconds * Stopwatch.Frequency));
+        Message? message;
+        try
+        {
+            _protocol!.WriteRun(flags);
+            message = _protocol.Read();
+        }
+        catch (IOException)
+        {
+            message = null;
+        }
+        finally
+        {
+            Volatile.Write(ref _deadline, 0);
+        }
+
+        var elapsed = Stopwatch.GetElapsedTime(start);
+        if (message is null)
+            return new ExecutionResult { Status = ExecutionStatus.Crash, Duration = elapsed, Crash = HandleProcessDeath(crashReport: null) };
+
+        if (message.Value.Type == MessageType.Crash)
+            return new ExecutionResult { Status = ExecutionStatus.Crash, Duration = elapsed, Crash = HandleProcessDeath(message.Value.GetReport()) };
+
+        var report = message.Value.GetReport();
+        var result = report.Outcome switch
+        {
+            ExecutionOutcome.Success => new ExecutionResult { Status = ExecutionStatus.Success, Duration = report.Elapsed, AllocatedBytes = report.AllocatedBytes },
+            ExecutionOutcome.IgnoredException => new ExecutionResult { Status = ExecutionStatus.Success, Duration = report.Elapsed, AllocatedBytes = report.AllocatedBytes, IgnoredException = true },
+            ExecutionOutcome.LargeAllocation => Crash(report, CrashAnalyzer.FromException(CrashKind.LargeAllocation, null, report.ExceptionMessage, null, GetOutput())),
+            ExecutionOutcome.OutOfMemory => Crash(report, CrashAnalyzer.FromException(CrashKind.OutOfMemory, report.ExceptionType, report.ExceptionMessage, report.StackTrace, GetOutput())),
+            _ => Crash(report, CrashAnalyzer.FromException(CrashKind.Exception, report.ExceptionType, report.ExceptionMessage, report.StackTrace, GetOutput())),
+        };
+
+        if (report.Outcome == ExecutionOutcome.OutOfMemory)
+        {
+            // The agent exits after an out of memory: start a new one for the next execution
+            StopProcess(graceful: true);
+        }
+        else if (_executionsSinceStart % MemoryCheckInterval == 0)
+        {
+            RecycleIfMemoryGrew();
+        }
+
+        return result;
+
+        static ExecutionResult Crash(ExecutionReport report, CrashInfo crash) => new() { Status = ExecutionStatus.Crash, Duration = report.Elapsed, AllocatedBytes = report.AllocatedBytes, Crash = crash };
+    }
+
+    /// <summary>Stops the current agent process. The next execution starts a new one.</summary>
+    public void Restart() => StopProcess(graceful: true);
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        StopProcess(graceful: true);
+        _watchdog.Join(TimeSpan.FromSeconds(1));
+        _memory.Dispose();
+        _memoryLimit?.Dispose();
+        TryDeleteFile(_memory.Path);
+        if (_ownsWorkDirectory)
+        {
+            try
+            {
+                Directory.Delete(_workDirectory, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private void EnsureStarted()
+    {
+        if (_process is not null)
+            return;
+
+        var settings = ComputeLaunchSettings(info: _launchSettings is null ? null : TargetInfo);
+        StartProcess(settings);
+
+        // The target may define its own limits: apply them (they are only known once the target is loaded)
+        var expected = ComputeLaunchSettings(TargetInfo);
+        if (expected != settings)
+        {
+            StopProcess(graceful: true);
+            StartProcess(expected);
+        }
+    }
+
+    private LaunchSettings ComputeLaunchSettings(FuzzTargetInfo? info)
+    {
+        var memoryLimit = _options.MemoryLimitMB ?? (info?.MemoryLimitMB > 0 ? info.MemoryLimitMB : AgentProcessOptions.DefaultMemoryLimitMB);
+        var mallocLimit = _options.MallocLimitMB ?? (info?.MallocLimitMB > 0 ? info.MallocLimitMB : memoryLimit);
+        var stackSize = _options.StackSizeKB ?? (info?.StackSizeKB > 0 ? info.StackSizeKB : 1024);
+        return new LaunchSettings(memoryLimit, mallocLimit, stackSize);
+    }
+
+    private void StartProcess(LaunchSettings settings)
+    {
+        _launchSettings = settings;
+        _killReason = KillReason.None;
+        _executionsSinceStart = 0;
+        ClearOutput();
+
+        var pipeName = "mzfz-" + Guid.NewGuid().ToString("N")[..20];
+        _pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+
+        var startInfo = new ProcessStartInfo(DotNetHost.Path)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            RedirectStandardInput = true,
+            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(_options.TargetAssemblyPath))!,
+        };
+
+        startInfo.ArgumentList.Add("exec");
+        startInfo.ArgumentList.Add("--runtimeconfig");
+        startInfo.ArgumentList.Add(_runtimeConfigPath);
+        startInfo.ArgumentList.Add(_agentPath);
+        startInfo.ArgumentList.Add("--assembly");
+        startInfo.ArgumentList.Add(Path.GetFullPath(_options.TargetAssemblyPath));
+        if (!string.IsNullOrEmpty(_options.TargetName))
+        {
+            startInfo.ArgumentList.Add("--target");
+            startInfo.ArgumentList.Add(_options.TargetName);
+        }
+
+        startInfo.ArgumentList.Add("--shared-memory");
+        startInfo.ArgumentList.Add(_memory.Path);
+        startInfo.ArgumentList.Add("--pipe");
+        startInfo.ArgumentList.Add(pipeName);
+        startInfo.ArgumentList.Add("--stack-size-kb");
+        startInfo.ArgumentList.Add(settings.StackSizeKB.ToString(CultureInfo.InvariantCulture));
+        startInfo.ArgumentList.Add("--malloc-limit-mb");
+        startInfo.ArgumentList.Add(settings.MallocLimitMB > 0 ? settings.MallocLimitMB.ToString(CultureInfo.InvariantCulture) : "-1");
+
+        startInfo.Environment["DOTNET_DbgEnableMiniDump"] = "0";
+        startInfo.Environment["DOTNET_EnableCrashReport"] = "0";
+        startInfo.Environment["DOTNET_gcServer"] = "0";
+        if (settings.MemoryLimitMB > 0)
+        {
+            // Managed allocations fail with an OutOfMemoryException before the hard limit is reached
+            var heapLimit = (long)settings.MemoryLimitMB * 1024 * 1024 * 3 / 4;
+            startInfo.Environment["DOTNET_GCHeapHardLimit"] = heapLimit.ToString("X", CultureInfo.InvariantCulture);
+        }
+
+        foreach (var (key, value) in _options.EnvironmentVariables)
+        {
+            startInfo.Environment[key] = value;
+        }
+
+        var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        process.ErrorDataReceived += (_, e) => AppendOutput(e.Data);
+        process.OutputDataReceived += (_, e) => { };
+        process.Start();
+        process.BeginErrorReadLine();
+        process.BeginOutputReadLine();
+        ProcessStartCount++;
+        _process = process;
+        ApplyMemoryLimit(process, settings);
+
+        Volatile.Write(ref _deadline, Stopwatch.GetTimestamp() + (long)(_options.StartupTimeout.TotalSeconds * Stopwatch.Frequency));
+        Message? message = null;
+        try
+        {
+            var connection = _pipe.WaitForConnectionAsync();
+            while (!connection.Wait(50))
+            {
+                if (process.HasExited)
+                    break;
+            }
+
+            if (_pipe.IsConnected)
+            {
+                _protocol = new ProtocolStream(_pipe);
+                message = _protocol.Read();
+            }
+        }
+        catch (AggregateException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+        finally
+        {
+            Volatile.Write(ref _deadline, 0);
+        }
+
+        if (message is { Type: MessageType.Ready })
+        {
+            TargetInfo = message.Value.GetTargetInfo();
+            Timeout = _options.Timeout ?? (TargetInfo.TimeoutMs > 0 ? TimeSpan.FromMilliseconds(TargetInfo.TimeoutMs) : AgentProcessOptions.DefaultTimeout);
+            return;
+        }
+
+        var timedOut = _killReason == KillReason.Timeout;
+        StopProcess(graceful: false);
+        if (message is { Type: MessageType.Error })
+            throw new FuzzTargetException(message.Value.GetString());
+
+        throw new InvalidOperationException((timedOut ? "The agent did not start in time." : "The agent exited before loading the target.") + Environment.NewLine + GetOutput());
+    }
+
+    private void ApplyMemoryLimit(Process process, LaunchSettings settings)
+    {
+        if (settings.MemoryLimitMB <= 0)
+        {
+            MemoryLimitDescription = "none";
+            return;
+        }
+
+        if (_memoryLimit is null && MemoryLimitDescription.Length == 0)
+        {
+            _memoryLimit = ProcessMemoryLimit.TryCreate((long)settings.MemoryLimitMB * 1024 * 1024, out var error);
+            if (_memoryLimit is null)
+            {
+                AddWarning($"Hard memory limit not available ({error}): the memory of the agent is checked periodically instead");
+            }
+        }
+
+        try
+        {
+            _memoryLimit?.Assign(process);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            AddWarning($"Cannot apply the memory limit to the agent ({ex.Message}): the memory of the agent is checked periodically instead");
+            _memoryLimit?.Dispose();
+            _memoryLimit = null;
+        }
+
+        MemoryLimitDescription = (_memoryLimit is null ? "" : _memoryLimit.Description + ", ") + "GC heap hard limit, working set polling";
+    }
+
+    private CrashInfo HandleProcessDeath(ExecutionReport? crashReport)
+    {
+        var process = _process;
+        var exitCode = (int?)null;
+        if (process is not null)
+        {
+            if (!process.WaitForExit(TimeSpan.FromSeconds(10)))
+            {
+                KillProcess(process);
+            }
+
+            process.WaitForExit(); // Flush the redirected output
+            exitCode = process.ExitCode;
+        }
+
+        var reason = _killReason;
+        var output = GetOutput();
+        StopProcess(graceful: false);
+
+        if (reason == KillReason.Timeout)
+            return CrashAnalyzer.Timeout(Timeout, output);
+
+        if (reason == KillReason.Memory)
+            return CrashAnalyzer.OutOfMemory($"The agent used more than the memory limit ({MemoryLimitMB} MB)", output);
+
+        if (output.Contains("Stack overflow.", StringComparison.Ordinal))
+            return CrashAnalyzer.FromStackOverflow(exitCode, output);
+
+        if (crashReport is not null)
+        {
+            var kind = crashReport.ExceptionType == typeof(OutOfMemoryException).FullName ? CrashKind.OutOfMemory : CrashKind.UnhandledException;
+            return CrashAnalyzer.FromException(kind, crashReport.ExceptionType, crashReport.ExceptionMessage, crashReport.StackTrace, output);
+        }
+
+        return CrashAnalyzer.FromProcessExit(exitCode, output);
+    }
+
+    private void StopProcess(bool graceful)
+    {
+        var process = _process;
+        _process = null;
+        if (process is not null)
+        {
+            if (graceful && !process.HasExited)
+            {
+                try
+                {
+                    _protocol?.Write(MessageType.Exit);
+                }
+                catch (IOException)
+                {
+                }
+
+                if (!process.WaitForExit(TimeSpan.FromSeconds(2)))
+                {
+                    KillProcess(process);
+                }
+            }
+            else
+            {
+                KillProcess(process);
+            }
+
+            process.WaitForExit(TimeSpan.FromSeconds(5));
+            process.Dispose();
+        }
+
+        _protocol = null;
+        _pipe?.Dispose();
+        _pipe = null;
+    }
+
+    private void RecycleIfMemoryGrew()
+    {
+        var process = _process;
+        if (process is null || MemoryLimitMB <= 0)
+            return;
+
+        try
+        {
+            process.Refresh();
+            var workingSet = process.WorkingSet64;
+            if (workingSet > MemoryLimitMB * 1024L * 1024L * _options.RecycleMemoryThreshold)
+            {
+                RecycleCount++;
+                AddWarning($"The agent uses {workingSet / (1024 * 1024)} MB after {_executionsSinceStart} executions (memory leak?), restarting it");
+                StopProcess(graceful: true);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void WatchdogLoop()
+    {
+        var lastMemoryCheck = Stopwatch.GetTimestamp();
+        while (!_disposed)
+        {
+            Thread.Sleep(5);
+            var process = _process;
+            if (process is null)
+                continue;
+
+            var deadline = Volatile.Read(ref _deadline);
+            var now = Stopwatch.GetTimestamp();
+            if (deadline != 0 && now > deadline)
+            {
+                Volatile.Write(ref _deadline, 0);
+                _killReason = KillReason.Timeout;
+                KillProcess(process);
+                continue;
+            }
+
+            if (MemoryLimitMB > 0 && Stopwatch.GetElapsedTime(lastMemoryCheck, now) > TimeSpan.FromMilliseconds(100))
+            {
+                lastMemoryCheck = now;
+                try
+                {
+                    process.Refresh();
+                    if (!process.HasExited && process.WorkingSet64 > MemoryLimitMB * 1024L * 1024L)
+                    {
+                        _killReason = KillReason.Memory;
+                        KillProcess(process);
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+        }
+    }
+
+    private static void KillProcess(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    private void AppendOutput(string? line)
+    {
+        if (line is null)
+            return;
+
+        lock (_outputLock)
+        {
+            if (_output.Length > MaxOutputLength)
+            {
+                _output.Remove(0, MaxOutputLength / 2);
+            }
+
+            _output.AppendLine(line);
+        }
+    }
+
+    private void ClearOutput()
+    {
+        lock (_outputLock)
+        {
+            _output.Clear();
+        }
+    }
+
+    private string GetOutput()
+    {
+        lock (_outputLock)
+        {
+            return _output.ToString();
+        }
+    }
+
+    private void AddWarning(string message)
+    {
+        _warnings.Add(message);
+        _options.Log?.Invoke(message);
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private sealed record LaunchSettings(int MemoryLimitMB, int MallocLimitMB, int StackSizeKB);
+}

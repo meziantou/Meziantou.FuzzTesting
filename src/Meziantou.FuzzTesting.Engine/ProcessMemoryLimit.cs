@@ -1,0 +1,207 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Meziantou.FuzzTesting.Engine;
+
+/// <summary>
+/// A hard memory limit enforced by the operating system on the agent process: a Job Object on Windows,
+/// a cgroup v2 on Linux when the current cgroup is writable. Both include unmanaged memory.
+/// </summary>
+internal abstract partial class ProcessMemoryLimit : IDisposable
+{
+    public abstract string Description { get; }
+
+    /// <summary>Creates the limit, or returns <see langword="null"/> with the reason when it is not available.</summary>
+    public static ProcessMemoryLimit? TryCreate(long limitBytes, out string? error)
+    {
+        error = null;
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                return WindowsJobObject.Create(limitBytes);
+
+            if (OperatingSystem.IsLinux())
+                return LinuxCgroup.TryCreateCgroup(limitBytes, out error);
+
+            error = "Hard memory limits are not supported on this operating system";
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    public abstract void Assign(Process process);
+
+    public abstract void Dispose();
+
+    private sealed partial class WindowsJobObject : ProcessMemoryLimit
+    {
+        private const int JobObjectExtendedLimitInformationClass = 9;
+        private const uint JobObjectLimitProcessMemory = 0x100;
+        private const uint JobObjectLimitDieOnUnhandledException = 0x400;
+        private const uint JobObjectLimitKillOnJobClose = 0x2000;
+
+        private readonly SafeFileHandle _handle;
+        private readonly long _limit;
+
+        private WindowsJobObject(SafeFileHandle handle, long limit)
+        {
+            _handle = handle;
+            _limit = limit;
+        }
+
+        public override string Description => $"Job Object (process memory limit {_limit / (1024 * 1024)} MB)";
+
+        public static WindowsJobObject Create(long limitBytes)
+        {
+            var handle = CreateJobObjectW(IntPtr.Zero, null);
+            if (handle.IsInvalid)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+
+            var info = new JobObjectExtendedLimitInformation
+            {
+                BasicLimitInformation = new JobObjectBasicLimitInformation
+                {
+                    LimitFlags = JobObjectLimitKillOnJobClose | JobObjectLimitDieOnUnhandledException | (limitBytes > 0 ? JobObjectLimitProcessMemory : 0),
+                },
+                ProcessMemoryLimit = (nuint)Math.Max(limitBytes, 0),
+            };
+
+            if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformationClass, ref info, (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>()))
+            {
+                var error = Marshal.GetLastPInvokeError();
+                handle.Dispose();
+                throw new System.ComponentModel.Win32Exception(error);
+            }
+
+            return new WindowsJobObject(handle, limitBytes);
+        }
+
+        public override void Assign(Process process)
+        {
+            if (!AssignProcessToJobObject(_handle, process.SafeHandle))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+        }
+
+        public override void Dispose() => _handle.Dispose();
+
+        [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+        private static partial SafeFileHandle CreateJobObjectW(IntPtr attributes, string? name);
+
+        [LibraryImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref JobObjectExtendedLimitInformation info, uint length);
+
+        [LibraryImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectBasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public nuint MinimumWorkingSetSize;
+            public nuint MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public nuint Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobObjectExtendedLimitInformation
+        {
+            public JobObjectBasicLimitInformation BasicLimitInformation;
+            public IoCounters IoInfo;
+            public nuint ProcessMemoryLimit;
+            public nuint JobMemoryLimit;
+            public nuint PeakProcessMemoryUsed;
+            public nuint PeakJobMemoryUsed;
+        }
+    }
+
+    private sealed class LinuxCgroup : ProcessMemoryLimit
+    {
+        private readonly string _path;
+        private readonly long _limit;
+
+        private LinuxCgroup(string path, long limit)
+        {
+            _path = path;
+            _limit = limit;
+        }
+
+        public override string Description => $"cgroup v2 (memory.max {_limit / (1024 * 1024)} MB)";
+
+        public static LinuxCgroup? TryCreateCgroup(long limitBytes, out string? error)
+        {
+            error = null;
+            if (limitBytes <= 0)
+            {
+                error = "No memory limit";
+                return null;
+            }
+
+            // "0::/user.slice/..." for cgroup v2
+            var line = File.ReadAllLines("/proc/self/cgroup").FirstOrDefault(l => l.StartsWith("0::", StringComparison.Ordinal));
+            if (line is null)
+            {
+                error = "cgroup v2 is not available";
+                return null;
+            }
+
+            var parent = Path.Combine("/sys/fs/cgroup", line[3..].TrimStart('/'));
+            var path = Path.Combine(parent, "mzfz-" + Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(path);
+            try
+            {
+                File.WriteAllText(Path.Combine(path, "memory.max"), limitBytes.ToString(CultureInfo.InvariantCulture));
+                File.WriteAllText(Path.Combine(path, "memory.swap.max"), "0");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                TryDelete(path);
+                error = ex.Message;
+                return null;
+            }
+
+            return new LinuxCgroup(path, limitBytes);
+        }
+
+        public override void Assign(Process process)
+        {
+            File.WriteAllText(Path.Combine(_path, "cgroup.procs"), process.Id.ToString(CultureInfo.InvariantCulture));
+        }
+
+        public override void Dispose() => TryDelete(_path);
+
+        private static void TryDelete(string path)
+        {
+            try
+            {
+                Directory.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+}

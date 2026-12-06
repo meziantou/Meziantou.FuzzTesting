@@ -20,6 +20,23 @@ public static class SampleTargets
     [FuzzTarget(IgnoredExceptions = [typeof(FormatException)], StackSizeKB = 256)]
     public static void ParseNested(ReadOnlySpan<byte> data) => ParseGroup(data, 0, depth: 0);
 
+    /// <summary>
+    /// A target with a name of its own: its inputs are in <c>Regressions/Checksum</c>, and in
+    /// <c>Regressions/ComputeChecksum</c> when promoted with <c>--target SampleTargets.ComputeChecksum</c>.
+    /// </summary>
+    [FuzzTarget("Checksum")]
+    [FuzzSeed("GET /\r\n\t\0")]
+    public static int ComputeChecksum(ReadOnlySpan<byte> data)
+    {
+        var checksum = 0;
+        foreach (var value in data)
+        {
+            checksum = unchecked((checksum * 31) + value);
+        }
+
+        return checksum;
+    }
+
     private static int ParseGroup(ReadOnlySpan<byte> data, int index, int depth)
     {
         // Fixed bug: the depth was not limited, so deep inputs overflowed the stack

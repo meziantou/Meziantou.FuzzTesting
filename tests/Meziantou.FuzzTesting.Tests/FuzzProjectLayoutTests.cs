@@ -37,9 +37,26 @@ public sealed class FuzzProjectLayoutTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_directory, "sub"));
         File.WriteAllText(Path.Combine(_directory, "sub", "c"), "");
 
+        Directory.CreateDirectory(Path.Combine(_directory, ".instrumented", "nested"));
+        File.WriteAllText(Path.Combine(_directory, ".instrumented", "Target.dll"), "");
+        File.WriteAllText(Path.Combine(_directory, ".instrumented", "nested", "d"), "");
+
         var files = FuzzProjectLayout.EnumerateInputFiles(_directory).Select(f => Path.GetRelativePath(_directory, f)).ToArray();
         Assert.Equal(["a", "b", Path.Combine("sub", "c")], files);
         Assert.Empty(FuzzProjectLayout.EnumerateInputFiles(Path.Combine(_directory, "missing")));
+
+        // The directory itself may be hidden
+        Assert.Equal([Path.Combine(_directory, ".instrumented", "nested", "d")], FuzzProjectLayout.EnumerateInputFiles(Path.Combine(_directory, ".instrumented", "nested")));
+    }
+
+    [Theory]
+    [InlineData("Parse", "MyLib.Parser.Parse", new[] { "Parse" })]
+    [InlineData("json", "MyLib.Parser.ParseJson", new[] { "json", "ParseJson" })]
+    [InlineData("Json.Parse", "MyLib.Parser.ParseJson", new[] { "Parse", "ParseJson" })]
+    [InlineData("Parse", "MyLib.Outer+Parser.Parse", new[] { "Parse" })]
+    public void GetTargetFolderNames(string name, string fullName, string[] expected)
+    {
+        Assert.Equal(expected, FuzzProjectLayout.GetTargetFolderNames(name, fullName));
     }
 
     [Theory]

@@ -295,45 +295,74 @@ public sealed class Fuzzer : IDisposable
     /// </summary>
     private static Task<T> RunInBackground<T>(Func<T> function) => Task.Factory.StartNew(function, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    /// <summary>Reads a seed file. Returns <see langword="null"/> if it can't be read, e.g. while another worker writes it to the shared corpus (it is loaded later by SYNC).</summary>
-    private byte[]? TryReadSeed(string path)
+    /// <summary>
+    /// Reads a seed file. Returns <see langword="null"/> if it can't be read. A file of the corpus may be being written by
+    /// another worker: it is forgotten, so SYNC loads it later.
+    /// </summary>
+    private byte[]? TryReadSeed(SeedFile seed)
     {
         try
         {
-            return File.ReadAllBytes(path);
+            return File.ReadAllBytes(seed.Path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), _corpusDirectory, StringComparison.Ordinal))
-            {
-                _log("WARNING: Can't read the seed '" + path + "': " + ex.Message);
-            }
-
+            SkipSeed(seed, ex);
             return null;
+        }
+    }
+
+    /// <summary>Returns the length of a seed file, or <see langword="null"/> if it can't be read (see <see cref="TryReadSeed"/>).</summary>
+    private long? TryGetSeedLength(SeedFile seed)
+    {
+        try
+        {
+            return new FileInfo(seed.Path).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SkipSeed(seed, ex);
+            return null;
+        }
+    }
+
+    private void SkipSeed(SeedFile seed, Exception exception)
+    {
+        if (seed.IsCorpus)
+        {
+            _knownCorpusFiles.Remove(Path.GetFileName(seed.Path));
+        }
+        else
+        {
+            _log("WARNING: Can't read the seed '" + seed.Path + "': " + exception.Message);
         }
     }
 
     private void LoadSeeds()
     {
-        var files = new List<string>();
-        AddFiles(_corpusDirectory);
+        var files = new List<SeedFile>();
+        AddFiles(_corpusDirectory, isCorpus: true);
         foreach (var directory in _options.SeedDirectories)
         {
-            AddFiles(directory);
+            AddFiles(directory, isCorpus: false);
         }
 
         // The committed inputs of the project: seeds and regressions (a regression that crashes again stops the run early)
         var projectDirectory = _options.ProjectDirectory ?? Environment.CurrentDirectory;
-        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, TargetInfo.Name)));
-        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, TargetInfo.Name)));
+        foreach (var folderName in FuzzProjectLayout.GetTargetFolderNames(TargetInfo.Name, TargetInfo.FullName))
+        {
+            files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
+            files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
+        }
 
-        // Smallest first, so the smallest inputs own the features
+        // Smallest first, so the smallest inputs own the features. The files are read one at a time: the seed
+        // directories may be large.
         var seeds = files
-            .Distinct(StringComparer.Ordinal)
-            .Select(path => (Name: Path.GetFileName(path), Data: TryReadSeed(path)!))
-            .Where(seed => seed.Data is not null)
-            .Concat(TargetInfo.Seeds.Select((data, index) => (Name: "[FuzzSeed] " + index.ToString(CultureInfo.InvariantCulture), Data: data)))
-            .OrderBy(seed => seed.Data.Length)
+            .DistinctBy(file => file.Path, StringComparer.Ordinal)
+            .Select(file => (Name: Path.GetFileName(file.Path), Length: TryGetSeedLength(file) ?? -1, File: (SeedFile?)file, Data: (byte[]?)null))
+            .Where(seed => seed.Length >= 0)
+            .Concat(TargetInfo.Seeds.Select((data, index) => (Name: "[FuzzSeed] " + index.ToString(CultureInfo.InvariantCulture), Length: (long)data.Length, File: (SeedFile?)null, Data: (byte[]?)data)))
+            .OrderBy(seed => seed.Length)
             .ThenBy(seed => seed.Name, StringComparer.Ordinal)
             .ToList();
 
@@ -343,7 +372,10 @@ public sealed class Fuzzer : IDisposable
             if (ShouldStop())
                 break;
 
-            var data = seed.Data;
+            var data = seed.Data ?? TryReadSeed(seed.File!);
+            if (data is null)
+                continue;
+
             if (data.Length > _maxLength)
             {
                 data = data[.._maxLength];
@@ -363,7 +395,7 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        void AddFiles(string directory)
+        void AddFiles(string directory, bool isCorpus)
         {
             if (!Directory.Exists(directory))
                 return;
@@ -374,15 +406,18 @@ public sealed class Fuzzer : IDisposable
                 if (name.StartsWith('.'))
                     continue;
 
-                if (directory == _corpusDirectory)
+                if (isCorpus)
                 {
                     _knownCorpusFiles.Add(name);
                 }
 
-                files.Add(file);
+                files.Add(new SeedFile(file, isCorpus));
             }
         }
     }
+
+    /// <summary>A seed input file. <paramref name="IsCorpus"/>: the file is in the corpus directory, shared with the other workers.</summary>
+    private sealed record SeedFile(string Path, bool IsCorpus);
 
     private void FuzzOne()
     {

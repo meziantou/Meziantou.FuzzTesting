@@ -162,6 +162,8 @@ MyLib.Fuzzing/
 ```
 
 - `run` loads `Corpus/<target>/` and `Regressions/<target>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before.
+- The folder of a target is the last part of the name given to `--target`: `Parser.ParseHeader` and `MyLib.Parser.ParseHeader` both use `ParseHeader`. For a target with a name of its own (`[FuzzTarget("header")]`), the inputs of both `header/` and `ParseHeader/` are loaded and run as tests.
+- Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs. Inputs named like source files (e.g. `*.cs`) are not compiled by the test project.
 - `run` writes a `.gitignore` into `.fuzz/`, so the working files are never committed.
 - With `Meziantou.FuzzTesting.Xunit`, `Corpus/` and `Regressions/` are copied to the output of the test project, and each input is a test case.
 

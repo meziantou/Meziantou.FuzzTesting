@@ -38,6 +38,20 @@ public static class FuzzProjectLayout
         return name.Length > 0 ? name : targetName;
     }
 
+    /// <summary>
+    /// The folders where the inputs of a target are looked for: the folder of its name and, when the target has another
+    /// name (<see cref="FuzzTargetAttribute.Name"/>), the folder of its method. The CLI only knows the name the target is
+    /// given with (<see cref="GetTargetFolderName"/>), which can be either.
+    /// </summary>
+    /// <param name="name">The name of the target.</param>
+    /// <param name="fullName">The full name of the method of the target (<c>Namespace.Type.Method</c>).</param>
+    public static IReadOnlyList<string> GetTargetFolderNames(string name, string fullName)
+    {
+        var folderName = GetTargetFolderName(name);
+        var methodFolderName = GetTargetFolderName(fullName);
+        return string.Equals(folderName, methodFolderName, StringComparison.Ordinal) ? [folderName] : [folderName, methodFolderName];
+    }
+
     /// <summary>Writes a <c>.gitignore</c> file ignoring everything into the working directory (<c>.fuzz/</c>), if there is none.</summary>
     public static void IgnoreWorkingDirectory(string workingDirectory)
     {
@@ -61,7 +75,8 @@ public static class FuzzProjectLayout
 
     /// <summary>
     /// Lists the input files of a directory and its subdirectories, sorted by path: all the files except the crash
-    /// reports (<c>*.txt</c>) and the hidden files (starting with <c>.</c>). Returns nothing if the directory doesn't exist.
+    /// reports (<c>*.txt</c>) and the hidden files and directories (starting with <c>.</c>, e.g. <c>.instrumented</c>).
+    /// Returns nothing if the directory doesn't exist.
     /// </summary>
     public static IEnumerable<string> EnumerateInputFiles(string directory)
     {
@@ -70,9 +85,15 @@ public static class FuzzProjectLayout
             return [];
 
         return Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
-            .Where(IsInputFile)
+            .Where(file => IsInputFile(file) && !IsInHiddenDirectory(directory, file))
             .Order(StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static bool IsInHiddenDirectory(string directory, string file)
+    {
+        var relativeDirectory = Path.GetDirectoryName(Path.GetRelativePath(directory, file));
+        return !string.IsNullOrEmpty(relativeDirectory) && relativeDirectory.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(segment => segment.StartsWith('.'));
     }
 
     /// <summary>Returns <see langword="false"/> for crash reports (<c>*.txt</c>) and hidden files.</summary>

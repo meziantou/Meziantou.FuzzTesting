@@ -140,9 +140,66 @@ public sealed class FuzzerTests : IDisposable
         var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
 
         Assert.True(result.Stats.Executions > 0);
-        Assert.Contains(_log, line => line.Contains("INFO: Loading 1 seed input(s)", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("INFO: Loading 3 seed input(s)", StringComparison.Ordinal));
         Assert.Single(_log, line => line.StartsWith("WARNING: Can't read the seed", StringComparison.Ordinal) && line.Contains("locked", StringComparison.Ordinal));
         Assert.DoesNotContain(_log, line => line.Contains("being-written", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task LockedCorpusFile_IsLoadedBySync()
+    {
+        // Another worker of -j is still writing a corpus file when this worker starts: the next SYNC loads it. The input
+        // solves NestedInts, which random mutations don't find without the comparison log.
+        var corpus = Path.Combine(_directory, "output", "corpus");
+        Directory.CreateDirectory(corpus);
+        var path = Path.Combine(corpus, "being-written");
+        File.WriteAllBytes(path, [.. BitConverter.GetBytes(unchecked((int)0xDEADBEEF)), .. BitConverter.GetBytes(1337), .. BitConverter.GetBytes(-42L)]);
+
+        var template = CreateOptions("FuzzingTargets.NestedInts");
+        var options = new FuzzerOptions
+        {
+            TargetAssemblyPath = template.TargetAssemblyPath,
+            TargetName = template.TargetName,
+            OutputDirectory = template.OutputDirectory,
+            MaxTime = TimeSpan.FromSeconds(30),
+            StopOnFirstCrash = true,
+            UseCmpLog = false,
+            UseSolver = false,
+            Jobs = 2,
+            CorpusSyncInterval = TimeSpan.FromMilliseconds(100),
+            Log = template.Log,
+        };
+
+        FuzzerResult result;
+        using (var fuzzer = Fuzzer.Create(options))
+        {
+            Task<FuzzerResult> run;
+            using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                run = Task.Factory.StartNew(() => fuzzer.Run(TestContext.Current.CancellationToken), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                // Release the file once the seeds are loaded
+                var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+                while (!HasLogLine("\tINITED ") && !run.IsCompleted && stopwatch.Elapsed < TimeSpan.FromSeconds(30))
+                {
+                    await Task.Delay(20, TestContext.Current.CancellationToken);
+                }
+
+                Assert.True(HasLogLine("\tINITED "), "The seeds were not loaded while the file was locked");
+                Assert.False(run.IsCompleted);
+            }
+
+            result = await run;
+        }
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+
+        bool HasLogLine(string value)
+        {
+            lock (_log)
+            {
+                return _log.Exists(line => line.Contains(value, StringComparison.Ordinal));
+            }
+        }
     }
 
     [Fact]

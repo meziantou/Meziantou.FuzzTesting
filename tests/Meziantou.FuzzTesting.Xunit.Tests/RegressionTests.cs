@@ -12,6 +12,23 @@ public sealed class RegressionTests
     [FuzzRegressionTheory(typeof(SampleTargets), nameof(SampleTargets.ParseNested))]
     public void ParseNested(FuzzRegressionCase c) => c.Run();
 
+    [FuzzRegressionTheory(typeof(SampleTargets), nameof(SampleTargets.ComputeChecksum))]
+    public void Checksum(FuzzRegressionCase c) => c.Run();
+
+    [Fact]
+    public void Cases_OfANamedTarget_IncludeTheFoldersOfTheNameAndOfTheMethod()
+    {
+        // The corpus file is named *.cs: it is an input, not a source file of the project (it doesn't compile)
+        var cases = GetCases(nameof(SampleTargets.ComputeChecksum));
+        Assert.Equal(
+        [
+            "Checksum/exception-1a2b3c4d5e6f7081",
+            "Checksum/exception-8f7e6d5c4b3a2910",
+            "Checksum/Corpus/not-compiled.cs",
+            "Checksum/[FuzzSeed] GET /\\r\\n\\t\\0",
+        ], cases.Select(c => c.ToString()));
+    }
+
     [Fact]
     public void Cases_IncludeRegressionsCorpusAndSeeds()
     {

@@ -1,9 +1,13 @@
 <Project>
   <!--
     The inputs run by [FuzzRegressionTheory] are copied to "Regressions/" and "Corpus/" of the output, where the
-    attribute looks for them by default, even when the source directories are outside the project.
+    attribute looks for them by default, even when the source directories are outside the project. They are data, not
+    sources: an input named *.cs or *.resx is not compiled or embedded.
   -->
   <ItemGroup Condition="'$(FuzzCopyInputsToOutput)' == 'true'">
+    <Compile Remove="$(FuzzRegressionsDirectory)\**;$(FuzzCorpusDirectory)\**" />
+    <EmbeddedResource Remove="$(FuzzRegressionsDirectory)\**;$(FuzzCorpusDirectory)\**" />
+    <Content Remove="$(FuzzRegressionsDirectory)\**;$(FuzzCorpusDirectory)\**" />
     <None Remove="$(FuzzRegressionsDirectory)\**;$(FuzzCorpusDirectory)\**" />
     <None Include="$(FuzzRegressionsDirectory)\**" Link="Regressions\%(RecursiveDir)%(Filename)%(Extension)" TargetPath="Regressions\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="$(FuzzCorpusDirectory)\**" Link="Corpus\%(RecursiveDir)%(Filename)%(Extension)" TargetPath="Corpus\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

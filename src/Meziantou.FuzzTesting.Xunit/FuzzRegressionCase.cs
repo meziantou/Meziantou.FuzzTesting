@@ -153,10 +153,42 @@ public sealed class FuzzRegressionCase : IXunitSerializable
             return seed.Name;
 
         if (seed.Text is not null)
-            return seed.Text.Length <= 32 ? seed.Text : seed.Text[..32] + "…";
+            return Escape(seed.Text.Length <= 32 ? seed.Text : seed.Text[..32]) + (seed.Text.Length <= 32 ? "" : "…");
 
         var hex = Convert.ToHexString(seed.Data.AsSpan(0, Math.Min(seed.Data.Length, 16)));
         return seed.Data.Length <= 16 ? hex : hex + "…";
+    }
+
+    /// <summary>Escapes the control characters, so the name of the test is a single readable line.</summary>
+    private static string Escape(string text)
+    {
+        if (!text.Any(char.IsControl))
+            return text;
+
+        var result = new System.Text.StringBuilder(text.Length + 8);
+        foreach (var c in text)
+        {
+            var escaped = c switch
+            {
+                '\r' => "\\r",
+                '\n' => "\\n",
+                '\t' => "\\t",
+                '\0' => "\\0",
+                _ when char.IsControl(c) => "\\u" + ((int)c).ToString("X4", CultureInfo.InvariantCulture),
+                _ => null,
+            };
+
+            if (escaped is null)
+            {
+                result.Append(c);
+            }
+            else
+            {
+                result.Append(escaped);
+            }
+        }
+
+        return result.ToString();
     }
 
     /// <summary>The name of the case: <c>&lt;target&gt;/&lt;file&gt;</c>, <c>&lt;target&gt;/Corpus/&lt;file&gt;</c> or <c>&lt;target&gt;/[FuzzSeed] &lt;value&gt;</c>.</summary>

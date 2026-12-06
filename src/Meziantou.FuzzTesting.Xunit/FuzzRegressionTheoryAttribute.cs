@@ -109,10 +109,15 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
 
     private void AddFiles(List<FuzzRegressionCase> cases, FuzzTargetDescriptor target, string source, string directory)
     {
-        var baseDirectory = Path.Combine(Path.GetFullPath(directory, AppContext.BaseDirectory), target.Name);
-        foreach (var file in FuzzProjectLayout.EnumerateInputFiles(baseDirectory))
+        // The folder of the target name, and the folder of the method when the target has another name: "dotnet fuzz
+        // promote" uses the one of the name given to --target
+        foreach (var folderName in FuzzProjectLayout.GetTargetFolderNames(target.Name, target.FullName))
         {
-            cases.Add(FuzzRegressionCase.ForFile(TargetType, TargetMethodName, target.Name, source, file, Path.GetRelativePath(baseDirectory, file).Replace(Path.DirectorySeparatorChar, '/'), OutOfProcess));
+            var baseDirectory = Path.Combine(Path.GetFullPath(directory, AppContext.BaseDirectory), folderName);
+            foreach (var file in FuzzProjectLayout.EnumerateInputFiles(baseDirectory))
+            {
+                cases.Add(FuzzRegressionCase.ForFile(TargetType, TargetMethodName, target.Name, source, file, Path.GetRelativePath(baseDirectory, file).Replace(Path.DirectorySeparatorChar, '/'), OutOfProcess));
+            }
         }
     }
 }

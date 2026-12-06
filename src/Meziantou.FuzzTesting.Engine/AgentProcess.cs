@@ -253,7 +253,10 @@ public sealed class AgentProcess : IDisposable
         ClearOutput();
 
         var pipeName = "mzfz-" + Guid.NewGuid().ToString("N")[..20];
-        _pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        // Synchronous pipe: the reads and writes of each execution are blocking calls. With an asynchronous pipe, a
+        // synchronous read waits for a completion dispatched by the thread pool, and stalls for seconds (reported as a
+        // timeout) when the thread pool is busy, e.g. with parallel workers or tests.
+        _pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None);
 
         var startInfo = new ProcessStartInfo(DotNetHost.Path)
         {
@@ -315,21 +318,11 @@ public sealed class AgentProcess : IDisposable
         Message? message = null;
         try
         {
-            var connection = _pipe.WaitForConnectionAsync();
-            while (!connection.Wait(50))
-            {
-                if (process.HasExited)
-                    break;
-            }
-
-            if (_pipe.IsConnected)
+            if (WaitForConnection(_pipe, pipeName, process))
             {
                 _protocol = new ProtocolStream(_pipe);
                 message = _protocol.Read();
             }
-        }
-        catch (AggregateException)
-        {
         }
         catch (IOException)
         {
@@ -352,6 +345,59 @@ public sealed class AgentProcess : IDisposable
             throw new FuzzTargetException(message.Value.GetString());
 
         throw new InvalidOperationException((timedOut ? "The agent did not start in time." : "The agent exited before loading the target.") + Environment.NewLine + GetOutput());
+    }
+
+    /// <summary>
+    /// Waits for the agent to connect to the pipe, on a dedicated thread (not the thread pool, which may be busy).
+    /// Returns <see langword="false"/> if the agent exited first (or was killed by the startup timeout).
+    /// </summary>
+    private static bool WaitForConnection(NamedPipeServerStream pipe, string pipeName, Process process)
+    {
+        // Not disposed: the thread may still set it after a timeout below
+        var done = new ManualResetEventSlim();
+        var connected = false;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                pipe.WaitForConnection();
+                connected = true;
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+            }
+            finally
+            {
+                done.Set();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "Fuzz agent connection",
+        };
+        thread.Start();
+
+        while (!done.Wait(50))
+        {
+            if (process.HasExited)
+            {
+                // Release the waiting thread with a connection of our own: the pipe is not used, the agent is dead
+                try
+                {
+                    using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut);
+                    client.Connect(1000);
+                }
+                catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException)
+                {
+                }
+
+                done.Wait(1000);
+                return false;
+            }
+        }
+
+        // The agent may connect and die right after: the next read of the pipe reports it
+        return connected;
     }
 
     private void ApplyMemoryLimit(Process process, LaunchSettings settings)

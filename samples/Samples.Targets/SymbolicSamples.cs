@@ -5,6 +5,7 @@ namespace Samples.Targets;
 /// <summary>
 /// Methods for the concolic execution tests: each returns the number of nested conditions it passed. The conditions
 /// depend on the input through operations the symbolic instrumentation tracks (arithmetic, calls, fields, arrays, ...).
+/// The conditions are branches ("if"), not "c ? 1 : 0": Release builds compile the latter without a branch.
 /// </summary>
 public static class SymbolicSamples
 {
@@ -28,19 +29,31 @@ public static class SymbolicSamples
         return 0;
     }
 
-    public static int Calls(int a) => Scale(a) == 0x12345 ? 1 : 0;
+    public static int Calls(int a)
+    {
+        if (Scale(a) == 0x12345)
+            return 1;
+
+        return 0;
+    }
 
     public static int Fields(int a)
     {
         var holder = new Holder { Value = a };
         holder.Value ^= 0x5555;
-        return holder.Value == 0x1234 ? 1 : 0;
+        if (holder.Value == 0x1234)
+            return 1;
+
+        return 0;
     }
 
     public static int Statics(long a)
     {
         s_value = unchecked(a * 2);
-        return s_value == 0x1_0000_0002 ? 1 : 0;
+        if (s_value == 0x1_0000_0002)
+            return 1;
+
+        return 0;
     }
 
     public static int Switch(int a)
@@ -59,7 +72,10 @@ public static class SymbolicSamples
     {
         var values = new int[4];
         values[2] = unchecked(a + 1);
-        return values[2] == 100 ? 1 : 0;
+        if (values[2] == 100)
+            return 1;
+
+        return 0;
     }
 
     public static int Narrowing(int a)

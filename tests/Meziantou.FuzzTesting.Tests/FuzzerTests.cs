@@ -122,6 +122,30 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void UnreadableSeeds_AreSkipped()
+    {
+        // A file locked by another process, like a corpus file being written by another worker of -j
+        var seeds = Path.Combine(_directory, "seeds");
+        Directory.CreateDirectory(seeds);
+        File.WriteAllBytes(Path.Combine(seeds, "locked"), "abc"u8.ToArray());
+        File.WriteAllBytes(Path.Combine(seeds, "seed"), "seed"u8.ToArray());
+        var corpus = Path.Combine(_directory, "output", "corpus");
+        Directory.CreateDirectory(corpus);
+        File.WriteAllBytes(Path.Combine(corpus, "being-written"), "xyz"u8.ToArray());
+
+        using var locked = new FileStream(Path.Combine(seeds, "locked"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var beingWritten = new FileStream(Path.Combine(corpus, "being-written"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var options = CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 100);
+        options.SeedDirectories.Add(seeds);
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Stats.Executions > 0);
+        Assert.Contains(_log, line => line.Contains("INFO: Loading 1 seed input(s)", StringComparison.Ordinal));
+        Assert.Single(_log, line => line.StartsWith("WARNING: Can't read the seed", StringComparison.Ordinal) && line.Contains("locked", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log, line => line.Contains("being-written", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Dictionary_IsUsed()
     {
         var dictionaryPath = Path.Combine(_directory, "fuzz.dict");

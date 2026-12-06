@@ -289,6 +289,24 @@ public sealed class Fuzzer : IDisposable
 
     private string InstrumentTarget(string targetPath) => TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".instrumented"), _options.Instrumentation, _log);
 
+    /// <summary>Reads a seed file. Returns <see langword="null"/> if it can't be read, e.g. while another worker writes it to the shared corpus (it is loaded later by SYNC).</summary>
+    private byte[]? TryReadSeed(string path)
+    {
+        try
+        {
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(path)), _corpusDirectory, StringComparison.Ordinal))
+            {
+                _log("WARNING: Can't read the seed '" + path + "': " + ex.Message);
+            }
+
+            return null;
+        }
+    }
+
     private void LoadSeeds()
     {
         var files = new List<string>();
@@ -306,7 +324,8 @@ public sealed class Fuzzer : IDisposable
         // Smallest first, so the smallest inputs own the features
         var seeds = files
             .Distinct(StringComparer.Ordinal)
-            .Select(path => (Name: Path.GetFileName(path), Data: File.ReadAllBytes(path)))
+            .Select(path => (Name: Path.GetFileName(path), Data: TryReadSeed(path)!))
+            .Where(seed => seed.Data is not null)
             .Concat(TargetInfo.Seeds.Select((data, index) => (Name: "[FuzzSeed] " + index.ToString(CultureInfo.InvariantCulture), Data: data)))
             .OrderBy(seed => seed.Data.Length)
             .ThenBy(seed => seed.Name, StringComparer.Ordinal)

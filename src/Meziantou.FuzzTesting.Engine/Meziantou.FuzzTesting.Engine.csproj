@@ -10,8 +10,12 @@
     <ProjectReference Include="..\Meziantou.FuzzTesting.Core\Meziantou.FuzzTesting.Core.csproj" />
     <ProjectReference Include="..\Meziantou.FuzzTesting.Instrumentation\Meziantou.FuzzTesting.Instrumentation.csproj" />
     <ProjectReference Include="..\Meziantou.FuzzTesting.Solver\Meziantou.FuzzTesting.Solver.csproj" />
-    <!-- The agent is not referenced as a library: its build output is copied to the "agent" folder (see below) -->
-    <ProjectReference Include="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true" SetTargetFramework="TargetFramework=net10.0" />
+    <!--
+      The agent is not referenced as a library: its build output is copied to the "agent" folder (see below). It has a
+      single target framework, so the reference builds it without a TargetFramework global property, like the solution
+      does: setting one would make a second instance of the project, compiling to the same obj folder in parallel.
+    -->
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <!--
@@ -20,7 +24,7 @@
     framework of the engine. The files flow to the projects that reference the engine (CLI, tests).
   -->
   <Target Name="IncludeAgentFiles" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolveProjectReferences">
-    <MSBuild Projects="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" Targets="GetTargetPath" Properties="TargetFramework=net10.0">
+    <MSBuild Projects="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" Targets="GetTargetPath" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained">
       <Output TaskParameter="TargetOutputs" ItemName="_FuzzAgentTargetPath" />
     </MSBuild>
     <PropertyGroup>
@@ -38,7 +42,7 @@
   </ItemGroup>
 
   <Target Name="PackAgentFiles" BeforeTargets="_GetPackageFiles">
-    <MSBuild Projects="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" Targets="GetTargetPath" Properties="TargetFramework=net10.0;Configuration=$(Configuration)">
+    <MSBuild Projects="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" Targets="GetTargetPath" Properties="Configuration=$(Configuration)" RemoveProperties="TargetFramework;RuntimeIdentifier;SelfContained">
       <Output TaskParameter="TargetOutputs" ItemName="_FuzzAgentPackTargetPath" />
     </MSBuild>
     <PropertyGroup>

@@ -29,6 +29,23 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     }
 
     [Fact]
+    public void Start_AgentExitsBeforeConnecting_Throws()
+    {
+        // The runtime can't start with a 4 KB heap: the agent exits before connecting to the pipe
+        var options = new AgentProcessOptions
+        {
+            TargetAssemblyPath = SamplesPath,
+            TargetName = "CrashTargets.Ok",
+        };
+        options.EnvironmentVariables["DOTNET_GCHeapHardLimit"] = "1000";
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var exception = Assert.Throws<InvalidOperationException>(() => AgentProcess.Start(options));
+        Assert.Contains("The agent exited before loading the target", exception.Message, StringComparison.Ordinal);
+        Assert.True(stopwatch.Elapsed < options.StartupTimeout / 2, stopwatch.Elapsed.ToString());
+    }
+
+    [Fact]
     public void Run_Success()
     {
         using var agent = Start(nameof(CrashTargets.Ok));

@@ -78,10 +78,18 @@ public sealed class FuzzTargetInvoker
             il.Emit(OpCodes.Callvirt, decoderType.GetMethod("Invoke")!);
         }
 
-        il.Emit(OpCodes.Call, method);
+        // The target is called through its function pointer (the last item of the state), not with "call": the JIT
+        // can't inline it into this method, so the target is always a frame of the stack traces (crash reports and
+        // deduplication), even when it is small and built in Release.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4, parameters.Length);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Unbox_Any, typeof(IntPtr));
+        il.EmitCalli(OpCodes.Calli, CallingConventions.Standard, method.ReturnType, [.. parameters.Select(p => p.ParameterType)], optionalParameterTypes: null);
         EmitReturn(il, method.ReturnType);
 
-        var invoke = (Func<FuzzInput, object?>)dynamicMethod.CreateDelegate(typeof(Func<FuzzInput, object?>), decoders);
+        object?[] state = [.. decoders, method.MethodHandle.GetFunctionPointer()];
+        var invoke = (Func<FuzzInput, object?>)dynamicMethod.CreateDelegate(typeof(Func<FuzzInput, object?>), state);
         return new FuzzTargetInvoker(target, invoke, decoders);
     }
 

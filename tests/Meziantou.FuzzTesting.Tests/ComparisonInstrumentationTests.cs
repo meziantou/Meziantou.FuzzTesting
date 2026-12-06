@@ -60,15 +60,17 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     {
         var entries = Run(nameof(InstrumentationSamples.Comparisons), 12);
 
-        // l > 1_000_000_000_000 (long)
+        // l > 1_000_000_000_000 (long). Release builds branch on the opposite condition (l <= 1_000_000_000_000): the
+        // kind depends on the compiler, the result is always the one of the kind.
         var longCompare = Assert.Single(entries, e => e.IntegerSize == 8 && e.Integer2 == 1_000_000_000_000);
         Assert.Equal(12, longCompare.Integer1);
-        Assert.Equal(0, longCompare.Result);
+        Assert.True(longCompare.Kind is CmpKind.GreaterThan or CmpKind.LessThanOrEqual, longCompare.Kind.ToString());
+        Assert.Equal(longCompare.Kind == CmpKind.GreaterThan ? 0 : 1, longCompare.Result);
 
         // value >= 7, value != 3, value == 4
         Assert.Contains(entries, e => e.IntegerSize == 4 && (int)e.Integer1 == 12 && (int)e.Integer2 == 7);
         Assert.Contains(entries, e => e.IntegerSize == 4 && (int)e.Integer1 == 12 && (int)e.Integer2 == 3);
-        Assert.Contains(entries, e => e.IntegerSize == 4 && (int)e.Integer1 == 12 && (int)e.Integer2 == 4 && e.Kind == CmpKind.Equal && e.Result == 0);
+        Assert.Contains(entries, e => e.IntegerSize == 4 && (int)e.Integer1 == 12 && (int)e.Integer2 == 4 && ((e.Kind == CmpKind.Equal && e.Result == 0) || (e.Kind == CmpKind.NotEqual && e.Result == 1)));
 
         // (nint)value < 2
         Assert.Contains(entries, e => e.IntegerSize == 8 && e.Integer1 == 12 && e.Integer2 == 2);
@@ -103,8 +105,9 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
         Assert.Equal(3, entry.Integer1);
         Assert.Equal(1, entry.Result);
 
-        // The string switch compares the value with the cases
-        Assert.Contains(entries, e => e.Kind == CmpKind.StringEquals && Text(e.GetOperand1()) == "3");
+        // The string switch compares the value with the cases (Debug), or switches on its first character (Release:
+        // the length, then a switch on value[0] - '1' with 8 cases)
+        Assert.Contains(entries, e => (e.Kind == CmpKind.StringEquals && Text(e.GetOperand1()) == "3") || (e.Kind == CmpKind.Switch && e.Integer1 == 2 && e.Integer2 == 8));
     }
 
     [Fact]

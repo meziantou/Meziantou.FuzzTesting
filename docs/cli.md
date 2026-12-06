@@ -1,0 +1,182 @@
+# Command-line reference
+
+The `dotnet fuzz` tool is in the `Meziantou.FuzzTesting.Tool` package.
+
+```shell
+dotnet tool install Meziantou.FuzzTesting.Tool
+dotnet fuzz --help
+dotnet fuzz run --help
+```
+
+## Choosing the targets
+
+Every command except `selftest` works on the targets of a project or an assembly:
+
+| Option | Description |
+| --- | --- |
+| `--project`, `-p` | The project containing the fuzz targets. Default: the project in the current directory. |
+| `--assembly`, `-a` | A built assembly containing the fuzz targets, instead of a project. |
+| `--configuration`, `-c` | The build configuration. Default: `Release`. |
+| `--framework`, `-f` | The target framework to build. Default: the first one of the project. |
+| `--no-build` | Don't build the project. |
+| `--target`, `-t` | The fuzz target: method name, `Type.Method` or full name. Optional when there is only one target. |
+
+The project is built with `dotnet build`. The assemblies of its output folder are instrumented (into `<output>/.instrumented` for `run`), and the instrumented assemblies are reused when nothing changed.
+
+## Limits
+
+`run`, `repro`, `minimize`, `cmin` and `coverage` accept the limits of the agent process. They override the values of the `[FuzzTarget]` attribute.
+
+| Option | Description |
+| --- | --- |
+| `--timeout` | Maximum duration of one execution (`500ms`, `10s`, `1m`). Default: 10s. |
+| `--memory-limit` | Memory limit of the agent process (`2GB`, `512MB`). Default: 2GB. |
+| `--malloc-limit` | Maximum memory allocated by one execution. Default: the memory limit. |
+| `--stack-size` | Stack size of the thread running the target (`256KB`, `1MB`). Default: 1MB. |
+
+## `list`
+
+Lists the targets, with their parameters. Invalid targets (e.g. a `FuzzInput` that is not the last parameter) are listed with the reason, and the exit code is 2.
+
+```shell
+dotnet fuzz list -p tests/MyLib.Fuzzing
+```
+
+## `run`
+
+Fuzzes a target until it crashes, or until `--max-time` or `--runs`.
+
+```shell
+dotnet fuzz run -t ParseHeader --max-time 10m
+dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --keep-going
+```
+
+| Option | Description |
+| --- | --- |
+| `--output`, `-o` | Directory of the corpus, crashes and statistics. Default: `fuzz-output/<target>`. |
+| `--corpus` | Corpus directory. Default: `<output>/corpus`. Its inputs are loaded at startup, and the new interesting inputs are added to it. |
+| `--crashes` | Directory where the crashes are saved. Default: `<output>/crashes`. |
+| `--seeds` | Directories of initial inputs. They are not modified. |
+| `--dict` | Dictionary files (AFL/libFuzzer format). |
+| `--max-len` | Maximum input length. Default: the target's `MaxLength`, or 4096. |
+| `--max-time` | Stop after this duration (`30s`, `10m`, `2h`). |
+| `--runs` | Stop after this number of executions. |
+| `--seed` | Seed of the random generator, to make a run reproducible (with `-j 1`). |
+| `--include`, `--exclude` | Assemblies to instrument or not (globs on the assembly name). Default: all but the framework. |
+| `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
+| `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
+| `--no-solver` | Don't solve the comparisons that mutations can't flip. |
+| `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded), `BuiltIn` or `Z3`. |
+| `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. |
+
+`Ctrl+C` stops fuzzing and writes the statistics.
+
+### Output
+
+```
+fuzz-output/<target>/
+  corpus/                      Interesting inputs (named by their SHA-1)
+  crashes/
+    exception-1ad427114a7b521f      The input
+    exception-1ad427114a7b521f.txt  The crash: kind, message, stack trace
+  fuzzer-stats.json            Executions, coverage, corpus, crashes... (fuzzer-stats-<n>.json for the workers of -j)
+  .instrumented/               The instrumented assemblies (reused when the target didn't change)
+  .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j)
+```
+
+Crash kinds:
+
+| Kind | Description |
+| --- | --- |
+| `exception` | The target threw an exception (not one of `IgnoredExceptions`). |
+| `unhandled-exception` | An exception on another thread terminated the process. |
+| `timeout` | One execution took longer than `--timeout`. |
+| `stackoverflow` | Stack overflow. The repeated frames are folded before deduplication. |
+| `oom` | Out of memory, or the process went over `--memory-limit`. |
+| `large-alloc` | One execution allocated more than `--malloc-limit`. |
+| `failfast` | `Environment.FailFast` was called. |
+| `access-violation` | Access violation or segmentation fault. |
+| `exit` | The process exited during the execution (e.g. `Environment.Exit`). |
+
+Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash.
+
+### Status lines
+
+```
+#912	NEW cov: 31 ft: 44 corp: 9/87b new: 2 lim: 14 exec/s: 8803 rss: 31Mb L: 9/4096 MS: ChangeByte-I2S
+```
+
+| Field | Description |
+| --- | --- |
+| `#912` | Number of executions. |
+| `INITED`, `NEW`, `REDUCE`, `pulse`, `CRASH`, `DONE` | Event: corpus loaded, new coverage, smaller input with the same coverage, periodic status, crash, end. |
+| `cov` | Edges covered. |
+| `ft` | Features: edges and hit-count buckets. |
+| `corp` | Number of inputs in the corpus / total size. |
+| `new` | Number of new features of this input. |
+| `lim` | Current maximum length (it grows when the corpus stops growing). |
+| `exec/s`, `rss` | Speed and memory of the agent. |
+| `L` | Length of the input / maximum length. |
+| `MS` | Mutations that produced the input. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `SYNC` an input of another worker. |
+
+## `repro`
+
+Runs inputs and prints the result: the crash with its stack trace, or OK. Use it to check a fix, or under a debugger with `--no-build`.
+
+```shell
+dotnet fuzz repro -t ParseHeader fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz repro -t ParseHeader fuzz-output/ParseHeader/crashes   # all the files of the directory
+```
+
+The exit code is 1 when an input crashes.
+
+## `minimize`
+
+Shrinks a crashing input while it gives the same crash (same kind and hash): it removes chunks of bytes, then replaces bytes with simpler ones (`0`, `'0'`, space).
+
+```shell
+dotnet fuzz minimize -t ParseHeader fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
+```
+
+| Option | Description |
+| --- | --- |
+| `--output`, `-o` | Where to write the minimized input. Default: `<input>.min`. |
+| `--runs` | Maximum number of executions. Default: 10000. |
+| `--max-time` | Maximum duration. Default: 5m. |
+
+## `cmin`
+
+Selects a minimal set of inputs with the same coverage as all the inputs, like libFuzzer's `-merge=1`. Use it to shrink a corpus that grew over a long time, or to merge corpora. Inputs that crash are skipped.
+
+```shell
+dotnet fuzz cmin -t ParseHeader fuzz-output/ParseHeader/corpus other-corpus -o merged-corpus
+```
+
+The output directory is required and must not be one of the inputs.
+
+## `coverage`
+
+Runs inputs (e.g. the corpus) and reports the code they cover: `coverage.txt` (blocks covered per method) and `coverage.html` (the source files, with the covered, partially covered and not covered lines). The source lines come from the PDB files.
+
+```shell
+dotnet fuzz coverage -t ParseHeader fuzz-output/ParseHeader/corpus -o fuzz-coverage
+```
+
+## `selftest`
+
+Checks that the crashes are detected on this machine: it fuzzes built-in targets that throw, overflow the stack, use too much managed and unmanaged memory, allocate a large array, hang, call `Environment.FailFast` and read address 0. Each must be found, with the right kind, reproduced, and fuzzing must continue after it.
+
+```shell
+dotnet fuzz selftest
+dotnet fuzz selftest --case stack-overflow --case hang -v
+```
+
+With `-v`, the output of the fuzzer also shows which memory limits are used (Job Object, cgroup, GC heap hard limit, polling). Run it once on a new machine or CI image.
+
+## Exit codes
+
+| Code | Description |
+| --- | --- |
+| 0 | Success: no crash found, or the command succeeded. |
+| 1 | A crash was found (`run`, `repro`), or a self-test failed. |
+| 2 | Error: invalid arguments, build failure, target not found, invalid target... |

@@ -129,7 +129,7 @@ public sealed class AssemblyInstrumenter
             if (!CanInstrument(assembly))
                 return AssemblyInstrumentationResult.NotInstrumented;
 
-            var references = new RuntimeReferences(module);
+            var references = new RuntimeReferences(module, options.TraceBlocks);
             var map = new InstrumentationMap { AssemblyName = assembly.Name.Name, Mvid = module.Mvid };
             foreach (var type in module.GetTypes())
             {

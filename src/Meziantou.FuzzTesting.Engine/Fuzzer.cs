@@ -5,6 +5,7 @@ using System.Text.Json;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Meziantou.FuzzTesting.Engine.Mutations;
+using Meziantou.FuzzTesting.Engine.Tools;
 using Meziantou.FuzzTesting.Instrumentation;
 using Meziantou.FuzzTesting.Runtime;
 using Meziantou.FuzzTesting.Solver;
@@ -59,6 +60,8 @@ public sealed class Fuzzer : IDisposable
     private readonly BranchSolver? _branchSolver;
     private PendingSolve? _pendingSolve;
     private long _nextSolverCheck;
+    private readonly HashSet<string> _knownCorpusFiles = new(StringComparer.Ordinal);
+    private TimeSpan _lastCorpusSync;
     private long _stageNewInputs;
 
     private Fuzzer(FuzzerOptions options)
@@ -81,7 +84,7 @@ public sealed class Fuzzer : IDisposable
         _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? Path.Combine("fuzz-output", options.TargetName ?? Path.GetFileNameWithoutExtension(targetPath)));
         _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
         _crashDirectory = Path.GetFullPath(options.CrashDirectory ?? Path.Combine(_outputDirectory, "crashes"));
-        _statsPath = Path.Combine(_outputDirectory, "fuzzer-stats.json");
+        _statsPath = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? "fuzzer-stats.json" : string.Create(CultureInfo.InvariantCulture, $"fuzzer-stats-{options.WorkerIndex}.json"));
         Directory.CreateDirectory(_outputDirectory);
 
         if (options.Instrument)
@@ -94,7 +97,7 @@ public sealed class Fuzzer : IDisposable
             TargetAssemblyPath = targetPath,
             TargetName = options.TargetName,
             AgentPath = options.AgentPath,
-            WorkDirectory = Path.Combine(_outputDirectory, ".work"),
+            WorkDirectory = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? ".work" : string.Create(CultureInfo.InvariantCulture, $".work-{options.WorkerIndex}")),
             MaxInputLength = Math.Max(options.MaxLength ?? 0, 1024 * 1024),
             Timeout = options.Timeout,
             MemoryLimitMB = options.MemoryLimitMB,
@@ -155,6 +158,9 @@ public sealed class Fuzzer : IDisposable
     public static FuzzerResult Run(FuzzerOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.Jobs > 1)
+            return ParallelFuzzer.Run(options, cancellationToken);
+
         using var fuzzer = Create(options);
         return fuzzer.Run(cancellationToken);
     }
@@ -202,6 +208,11 @@ public sealed class Fuzzer : IDisposable
                 ReduceCorpus();
             }
 
+            if (_options.Jobs > 1 && _stopwatch.Elapsed - _lastCorpusSync >= _options.CorpusSyncInterval)
+            {
+                SyncCorpus();
+            }
+
             if (_stopwatch.Elapsed - _lastStatusTime >= _options.StatusInterval)
             {
                 PrintStatus("pulse");
@@ -225,29 +236,7 @@ public sealed class Fuzzer : IDisposable
 
     public void Dispose() => _agent.Dispose();
 
-    private string InstrumentTarget(string targetPath)
-    {
-        var instrumentedDirectory = Path.Combine(_outputDirectory, ".instrumented");
-        var watch = Stopwatch.StartNew();
-        var result = new AssemblyInstrumenter().InstrumentDirectory(Path.GetDirectoryName(targetPath)!, instrumentedDirectory, _options.Instrumentation);
-        foreach (var warning in result.Warnings)
-        {
-            _log("WARNING: " + warning);
-        }
-
-        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Instrumented {result.InstrumentedAssemblies.Count} assemblies ({result.CachedAssemblies.Count} from cache, {result.BlockCount} blocks, {result.ComparisonCount} comparisons) in {watch.ElapsedMilliseconds}ms"));
-        foreach (var assembly in result.InstrumentedAssemblies.Concat(result.CachedAssemblies))
-        {
-            _log("INFO:   " + assembly);
-        }
-
-        if (result.InstrumentedAssemblies.Count == 0 && result.CachedAssemblies.Count == 0)
-        {
-            _log("WARNING: no assembly was instrumented. Check the include/exclude filters.");
-        }
-
-        return Path.Combine(instrumentedDirectory, Path.GetFileName(targetPath));
-    }
+    private string InstrumentTarget(string targetPath) => TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".instrumented"), _options.Instrumentation, _log);
 
     private void LoadSeeds()
     {
@@ -301,6 +290,11 @@ public sealed class Fuzzer : IDisposable
                 var name = Path.GetFileName(file);
                 if (name.StartsWith('.'))
                     continue;
+
+                if (directory == _corpusDirectory)
+                {
+                    _knownCorpusFiles.Add(name);
+                }
 
                 files.Add(file);
             }
@@ -374,6 +368,7 @@ public sealed class Fuzzer : IDisposable
 
         var newFeatureCount = _feedback.Add(features);
         var entry = _corpus.Add(data.ToArray(), features, result.Duration);
+        _knownCorpusFiles.Add(entry.Id);
         if (isNew)
         {
             _lastNewCoverageExecution = _executions;
@@ -445,6 +440,55 @@ public sealed class Fuzzer : IDisposable
 
                 _stats.InputToStateExecutions++;
                 RunAndProcess(candidate, entry, isSeed: false);
+            }
+        }
+        finally
+        {
+            _stage = null;
+        }
+    }
+
+    /// <summary>Runs the inputs added to the corpus directory by the other workers.</summary>
+    private void SyncCorpus()
+    {
+        _lastCorpusSync = _stopwatch.Elapsed;
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(_corpusDirectory);
+        }
+        catch (IOException)
+        {
+            return;
+        }
+
+        _stage = "SYNC";
+        try
+        {
+            foreach (var file in files)
+            {
+                var name = Path.GetFileName(file);
+                if (name.StartsWith('.') || !_knownCorpusFiles.Add(name))
+                    continue;
+
+                byte[] data;
+                try
+                {
+                    data = File.ReadAllBytes(file);
+                }
+                catch (IOException)
+                {
+                    // Being written or deleted by another worker
+                    _knownCorpusFiles.Remove(name);
+                    continue;
+                }
+
+                if (data.Length > _maxLength || _corpus.Contains(data))
+                    continue;
+
+                RunAndProcess(data, parent: null, isSeed: false);
+                if (ShouldStop())
+                    break;
             }
         }
         finally

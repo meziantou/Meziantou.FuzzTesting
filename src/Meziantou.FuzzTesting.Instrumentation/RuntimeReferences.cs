@@ -15,7 +15,7 @@ internal sealed class RuntimeReferences
     private readonly AssemblyNameReference _runtimeAssembly;
     private readonly TypeReference _cmpLogType;
 
-    public RuntimeReferences(ModuleDefinition module)
+    public RuntimeReferences(ModuleDefinition module, bool traceBlocks = false)
     {
         _module = module;
         var runtimeName = typeof(Runtime.Coverage).Assembly.GetName();
@@ -27,7 +27,7 @@ internal sealed class RuntimeReferences
         }
 
         var coverageType = new TypeReference(RuntimeNamespace, "Coverage", module, _runtimeAssembly);
-        CoverageHit = CreateStatic(coverageType, "Hit", module.TypeSystem.Void, module.TypeSystem.Int32);
+        CoverageHit = CreateStatic(coverageType, traceBlocks ? "HitTraced" : "Hit", module.TypeSystem.Void, module.TypeSystem.Int32);
 
         _cmpLogType = new TypeReference(RuntimeNamespace, "CmpLog", module, _runtimeAssembly);
         Compare4 = CreateStatic(_cmpLogType, "Compare4", module.TypeSystem.Void, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32);

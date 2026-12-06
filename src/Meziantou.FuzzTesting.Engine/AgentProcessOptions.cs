@@ -22,6 +22,9 @@ public sealed class AgentProcessOptions
 
     public int CoverageSize { get; init; } = Runtime.FuzzRuntime.DefaultCoverageSize;
 
+    /// <summary>Size in bytes of the block trace bitmap (a power of 2), for targets instrumented with <c>TraceBlocks</c>. 0: disabled.</summary>
+    public int BlockTraceSize { get; init; }
+
     /// <summary>Maximum duration of one execution. <see langword="null"/>: the target's setting, or 10 seconds.</summary>
     public TimeSpan? Timeout { get; init; }
 

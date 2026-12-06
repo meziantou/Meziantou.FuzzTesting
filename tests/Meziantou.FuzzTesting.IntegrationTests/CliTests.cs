@@ -50,6 +50,57 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_Jobs_FindsCrash()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", _directory.GetPath("output"), "--runs", "2000000", "--seed", "1", "-j", "2");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("[1] ", output, StringComparison.Ordinal);
+        Assert.Contains("2 workers", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Minimize_Crash()
+    {
+        var input = _directory.GetPath("crash");
+        File.WriteAllText(input, "X with extra bytes");
+        var (exitCode, output, _) = await RunAsync("minimize", "--assembly", _directory.SamplesPath, "--target", "ThrowIfStartsWithX", input);
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("Minimized input: ", output, StringComparison.Ordinal);
+        Assert.Equal("X", File.ReadAllText(input + ".min"));
+
+        // An input that does not crash
+        File.WriteAllText(input, "abc");
+        (exitCode, _, var error) = await RunAsync("minimize", "--assembly", _directory.SamplesPath, "--target", "ThrowIfStartsWithX", input);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("does not crash", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Cmin_And_Coverage()
+    {
+        var corpus = _directory.GetPath("corpus");
+        Directory.CreateDirectory(corpus);
+        File.WriteAllText(Path.Combine(corpus, "a"), "abcd");
+        File.WriteAllText(Path.Combine(corpus, "b"), "efgh");
+        File.WriteAllText(Path.Combine(corpus, "c"), "Fxyz");
+        var minimized = _directory.GetPath("minimized");
+        var (exitCode, output, _) = await RunAsync("cmin", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", minimized, corpus);
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("Selected 2 of 3 inputs", output, StringComparison.Ordinal);
+        Assert.Equal(2, Directory.GetFiles(minimized).Length);
+
+        (exitCode, _, var error) = await RunAsync("cmin", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", corpus, corpus);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("must not be one of the inputs", error, StringComparison.Ordinal);
+
+        var report = _directory.GetPath("report");
+        (exitCode, output, _) = await RunAsync("coverage", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", report, minimized);
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("FuzzingTargets::MagicBytes", output, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(report, "coverage.html")));
+    }
+
+    [Fact]
     public async Task Run_MaxRuns_NoCrash()
     {
         var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", _directory.GetPath("output"), "--runs", "500", "--max-len", "64", "--timeout", "2s", "--memory-limit", "1GB", "--malloc-limit", "128MB", "--stack-size", "512KB");
@@ -148,6 +199,9 @@ public sealed class CliTests : IDisposable
     [InlineData("run", "--memory-limit", "12XB")]
     [InlineData("run", "--unknown")]
     [InlineData("run", "--solver", "magic")]
+    [InlineData("run", "--jobs", "0")]
+    [InlineData("cmin", "corpus")]
+    [InlineData("minimize")]
     [InlineData("unknown-command")]
     [InlineData("repro")]
     public async Task InvalidArguments_ReturnError(params string[] args)

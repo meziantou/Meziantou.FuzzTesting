@@ -1,0 +1,157 @@
+# Writing fuzz targets
+
+A fuzz target is a `static` method with the `[FuzzTarget]` attribute. The fuzzer calls it with inputs it generates, again and again, looking for inputs that make it crash. The project containing the targets references the `Meziantou.FuzzTesting.Abstractions` package.
+
+```csharp
+using Meziantou.FuzzTesting;
+
+public static class JsonFuzzTargets
+{
+    [FuzzTarget]
+    public static void Parse(string json)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Invalid JSON is expected
+        }
+    }
+}
+```
+
+A target crashes when it throws an exception (other than the ignored ones), overflows the stack, uses too much memory, takes too long, or kills the process. Anything else is a successful execution. Use exceptions or `Trace.Assert` (`Debug.Assert` is removed from Release builds) to turn wrong results into crashes, for example a round-trip check:
+
+```csharp
+[FuzzTarget]
+public static void RoundTrip(int[] values)
+{
+    var copy = MySerializer.Deserialize(MySerializer.Serialize(values));
+    if (!copy.SequenceEqual(values))
+        throw new InvalidOperationException("Round-trip failed");
+}
+```
+
+## The method
+
+- It must be `static` and not generic. It can be in any class, public or not.
+- It returns `void`, `Task`, `ValueTask` or `Task<T>`/`ValueTask<T>` (async targets are awaited).
+- It should be deterministic: the same input must take the same path, so that crashes can be reproduced and coverage makes sense. Avoid randomness, the current time, and state kept between executions (static caches are fine if they don't change the behavior).
+- It should be fast: thousands of executions per second find more bugs than a few.
+
+## The attribute
+
+| Property | Description |
+| --- | --- |
+| `Name` (constructor) | Name of the target, used by `--target`. Default: the method name. |
+| `MaxLength` | Maximum input length in bytes. Default: 4096. |
+| `IgnoredExceptions` | Exception types (and derived types) that are not crashes, e.g. `[typeof(FormatException)]`. |
+| `TimeoutMs` | Maximum duration of one execution. Default: 10 seconds. |
+| `MemoryLimitMB` | Memory limit of the process running the target. Default: 2048. 0: no limit. |
+| `MallocLimitMB` | Maximum memory allocated by one execution. Default: the memory limit. |
+| `StackSizeKB` | Stack size of the thread running the target. Default: 1024. A smaller stack finds deep recursions faster. |
+
+The command-line options (`--timeout`, `--memory-limit`, `--malloc-limit`, `--stack-size`, `--max-len`) override these values.
+
+## Parameters
+
+The fuzzer generates bytes. The parameters of the target are decoded from these bytes, in order. You can use typed parameters, a `FuzzInput` to read the values yourself, or both.
+
+### Typed parameters
+
+| Type | Decoding |
+| --- | --- |
+| `bool`, `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `nint`, `nuint`, `Int128`, `UInt128`, `char` | Little-endian bytes |
+| `Half`, `float`, `double` | Bits of the value (any value, including NaN and infinities) |
+| `decimal`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly` | Always a valid value |
+| Enums | One of the defined values |
+| `string` | UTF-8. The last parameter takes the rest of the input; the others are variable-length (see below) |
+| `byte[]`, `ReadOnlyMemory<byte>`, `Memory<byte>` | Same as `string` |
+| `ReadOnlySpan<byte>`, `Span<byte>` | Only as the last parameter: the rest of the input |
+| `T?` (nullable value types) | A `bool`, then the value if it's `true` |
+| `T[]`, `List<T>`, `IList<T>`, `ICollection<T>`, `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | Items of a supported type. The last parameter takes items until the end of the input; the others start with a length (0-255) |
+
+The decoding never fails: when the input is too short, the missing bytes are zeros, strings and arrays are empty.
+
+A variable-length value (`string` or `byte[]` that is not the last parameter, or `FuzzInput.ReadString`) ends at a `\` followed by a byte other than `\`; `\\` is an escaped `\`. This keeps the next values aligned when the fuzzer inserts or removes bytes.
+
+For other types, implement `IFuzzValueProvider<T>` and register it with `[FuzzValueProvider(typeof(MyProvider))]` on a parameter, on the type it creates, or on the assembly (in this order of precedence):
+
+```csharp
+public sealed class PointProvider : IFuzzValueProvider<Point>
+{
+    public Point Read(FuzzInput input) => new(input.ReadInt32InRange(-100, 100), input.ReadInt32InRange(-100, 100));
+}
+
+[assembly: FuzzValueProvider(typeof(PointProvider))]
+
+[FuzzTarget]
+public static void Distance(Point a, Point b) => Geometry.Distance(a, b);
+```
+
+### FuzzInput
+
+`FuzzInput` reads values from the input, from the start. It must be the last parameter, and there can be only one (the other parameters are read first). Reading past the end never throws: it returns zeros and empty values.
+
+| Method | Description |
+| --- | --- |
+| `ReadBoolean`, `ReadByte`, `ReadInt32`, `ReadUInt64`, `ReadDouble`, `ReadDecimal`, `ReadGuid`, `ReadDateTime`… | One value of the type |
+| `ReadInt32InRange(min, max)`, `ReadInt64InRange(min, max)` | An integer in `[min, max]` |
+| `ReadEnum<T>()` | One of the defined values of `T` |
+| `PickOne(items)` | One item of a list |
+| `ReadLength(max)` | A length in `[0, max]`, e.g. a number of items |
+| `ReadBytes(count)`, `ReadBytesAsSpan(count)` | A fixed number of bytes |
+| `ReadVariableLengthBytes(maxLength)`, `ReadString(maxLength, encoding)` | A variable-length value (see above) |
+| `ReadRemainingBytes()`, `ReadRemainingBytesAsSpan()`, `ReadRemainingString(encoding)` | The rest of the input |
+| `IsEmpty`, `RemainingBytes`, `Position`, `Length`, `Data` | The state of the input |
+
+```csharp
+[FuzzTarget]
+public static void Commands(FuzzInput input)
+{
+    var stack = new MyStack<int>();
+    while (!input.IsEmpty)
+    {
+        switch (input.ReadEnum<Command>())
+        {
+            case Command.Push: stack.Push(input.ReadInt32()); break;
+            case Command.Pop: if (stack.Count > 0) stack.Pop(); break;
+            case Command.Clear: stack.Clear(); break;
+        }
+
+        Validate(stack);
+    }
+}
+```
+
+The fuzzer records the values read by the target (their offset, size and type). The mutations use it to change a value as a whole (an integer as an integer, a string as a string), and the solver uses it to find the bytes to change to make a comparison go the other way.
+
+## Seeds and dictionaries
+
+Fuzzing starts from the corpus directory (`fuzz-output/<target>/corpus` by default) and the seed directories (`--seeds`). Valid inputs (e.g. sample files of a file format) help a lot: the fuzzer doesn't have to discover the structure first.
+
+A dictionary (`--dict`) lists keywords of the format, in the AFL/libFuzzer format:
+
+```
+# JSON
+true="true"
+null="null"
+"\\"
+"\x00\x01"
+```
+
+Comparisons are instrumented, so the constants the target compares with (`== "admin"`, `switch`, `StartsWith`) are found without a dictionary in most cases.
+
+## What is instrumented
+
+By default, all the assemblies of the target folder are instrumented, except the framework (`System.*`, `Microsoft.*`, …) and the fuzzing assemblies. Use `--include` and `--exclude` (globs on the assembly name) to focus on the code under test: coverage of unrelated libraries makes the corpus bigger without finding more bugs in your code.
+
+## Tips
+
+- One target per entry point, with a narrow scope, finds bugs faster than a target doing everything.
+- Catch the exceptions that are part of the contract (e.g. `FormatException` for invalid input) or list them in `IgnoredExceptions`, so that only unexpected exceptions are reported.
+- Keep the fuzzing project in Release configuration (the default of `dotnet fuzz run`).
+- Run `dotnet fuzz selftest` once on a new machine or CI image to check that stack overflows, out-of-memory and hangs are detected.
+- Check the coverage of the corpus with `dotnet fuzz coverage` to find the code the fuzzer doesn't reach, then add seeds or targets for it.

@@ -7,7 +7,7 @@ namespace Meziantou.FuzzTesting.Core;
 
 /// <summary>
 /// Memory shared by the engine and the agent, backed by a file (named memory-mapped files are not supported on Unix).
-/// Layout: <see cref="SharedMemoryHeader"/> | input (int length + bytes) | coverage map | cmp log | read log (int count + entries).
+/// Layout: <see cref="SharedMemoryHeader"/> | input (int length + bytes) | coverage map | cmp log | read log (int count + entries) | block trace.| input (int length + bytes) | coverage map | cmp log | read log (int count + entries).
 /// </summary>
 public sealed unsafe class SharedMemory : IDisposable
 {
@@ -42,18 +42,25 @@ public sealed unsafe class SharedMemory : IDisposable
 
     public int ReadLogCapacity => Header->ReadLogCapacity;
 
+    /// <summary>The block trace bitmap (empty if not enabled): bit <c>id &amp; (size * 8 - 1)</c> is set when block <c>id</c> runs.</summary>
+    public Span<byte> BlockTrace => new(_pointer + Header->BlockTraceOffset, Header->BlockTraceSize);
+
     /// <summary>Creates the shared memory file. Used by the engine.</summary>
-    public static SharedMemory Create(string path, int inputCapacity, int coverageSize = FuzzRuntime.DefaultCoverageSize, int cmpLogSlotCount = CmpLogHeader.DefaultSlotCount, int readLogCapacity = 4096)
+    public static SharedMemory Create(string path, int inputCapacity, int coverageSize = FuzzRuntime.DefaultCoverageSize, int cmpLogSlotCount = CmpLogHeader.DefaultSlotCount, int readLogCapacity = 4096, int blockTraceSize = 0)
     {
         if (coverageSize <= 0 || (coverageSize & (coverageSize - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(coverageSize), "The coverage size must be a power of 2");
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(inputCapacity);
+        if (blockTraceSize < 0 || (blockTraceSize & (blockTraceSize - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(blockTraceSize), "The block trace size must be 0 or a power of 2");
+
         var inputOffset = Align(sizeof(SharedMemoryHeader));
         var coverageOffset = Align(inputOffset + sizeof(int) + inputCapacity);
         var cmpLogOffset = Align(coverageOffset + coverageSize);
         var readLogOffset = Align(cmpLogOffset + CmpLogHeader.GetRegionSize(cmpLogSlotCount));
-        var totalSize = Align(readLogOffset + sizeof(int) + (readLogCapacity * Unsafe.SizeOf<FuzzInputRead>()));
+        var blockTraceOffset = Align(readLogOffset + sizeof(int) + (readLogCapacity * Unsafe.SizeOf<FuzzInputRead>()));
+        var totalSize = Align(blockTraceOffset + blockTraceSize);
 
         var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         stream.SetLength(totalSize);
@@ -74,6 +81,8 @@ public sealed unsafe class SharedMemory : IDisposable
         header->CmpLogSlotCount = cmpLogSlotCount;
         header->ReadLogOffset = readLogOffset;
         header->ReadLogCapacity = readLogCapacity;
+        header->BlockTraceOffset = blockTraceSize > 0 ? blockTraceOffset : 0;
+        header->BlockTraceSize = blockTraceSize;
         CmpLogHeader.Initialize(memory._pointer + cmpLogOffset, cmpLogSlotCount);
         return memory;
     }

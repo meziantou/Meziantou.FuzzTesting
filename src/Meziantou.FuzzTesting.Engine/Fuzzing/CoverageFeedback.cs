@@ -31,7 +31,7 @@ public sealed class CoverageFeedback
     /// <summary>Returns the bucket bit (0-7) of a hit count, or -1 for 0.</summary>
     public static int GetBucket(byte hitCount) => hitCount == 0 ? -1 : BitOperations.Log2(BucketLookup[hitCount]);
 
-    /// <summary>Returns the features (edge * 8 + bucket) of a coverage map, sorted.</summary>
+    /// <summary>Returns the features (edge * 8 + bucket) of a coverage map, sorted. The list is reused by the next call.</summary>
     public List<int> GetFeatures(ReadOnlySpan<byte> map)
     {
         _features.Clear();

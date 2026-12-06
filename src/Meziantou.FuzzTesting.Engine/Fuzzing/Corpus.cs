@@ -117,7 +117,14 @@ public sealed class Corpus
             var path = Path.Combine(_directory, entry.Id);
             if (!File.Exists(path))
             {
-                File.WriteAllBytes(path, data);
+                try
+                {
+                    File.WriteAllBytes(path, data);
+                }
+                catch (IOException)
+                {
+                    // Written at the same time by another worker
+                }
             }
         }
 

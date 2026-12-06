@@ -88,6 +88,9 @@ public sealed unsafe class ProtocolTests
             // Reads beyond the capacity are dropped
             agent.SetReadLog(Enumerable.Range(0, 10).Select(i => new FuzzInputRead(i, 1, FuzzInputReadKind.Byte)).ToArray());
             Assert.Equal(4, engine.ReadLog.Length);
+
+            // No block trace by default
+            Assert.Equal(0, engine.BlockTrace.Length);
         }
         finally
         {
@@ -114,5 +117,29 @@ public sealed unsafe class ProtocolTests
     public void SharedMemory_CoverageSizeMustBePowerOfTwo()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => SharedMemory.Create(Path.Combine(Path.GetTempPath(), "x.shm"), 10, coverageSize: 1000));
+    }
+
+    [Fact]
+    public void SharedMemory_BlockTrace()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".shm");
+        try
+        {
+            using (var engine = SharedMemory.Create(path, inputCapacity: 100, blockTraceSize: 4096))
+            using (var agent = SharedMemory.Open(path))
+            {
+                Assert.Equal(4096, agent.BlockTrace.Length);
+                agent.BlockTrace[4095] = 0x80;
+                Assert.Equal(0x80, engine.BlockTrace[4095]);
+                Assert.True(engine.Header->BlockTraceOffset >= engine.Header->ReadLogOffset);
+                Assert.Equal(engine.Header->TotalSize, new FileInfo(path).Length);
+            }
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => SharedMemory.Create(path, 10, blockTraceSize: 1000));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 }

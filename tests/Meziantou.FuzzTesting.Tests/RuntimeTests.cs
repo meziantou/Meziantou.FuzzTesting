@@ -31,6 +31,32 @@ public sealed unsafe class RuntimeTests : IDisposable
     }
 
     [Fact]
+    public void HitTraced_SetsTheBlockBit()
+    {
+        var trace = (byte*)NativeMemory.AllocZeroed(16);
+        try
+        {
+            FuzzRuntime.AttachBlockTrace(trace, 16);
+            Coverage.HitTraced(5);
+            Coverage.HitTraced(128 + 9); // Masked to 128 bits: bit 9
+            Assert.Equal(1 << 5, trace[0]);
+            Assert.Equal(1 << 1, trace[1]);
+            Assert.Equal(1, _coverage[5]);
+            Assert.Throws<ArgumentOutOfRangeException>(() => FuzzRuntime.AttachBlockTrace(trace, 12));
+
+            // Detaching stops writing to the bitmap
+            FuzzRuntime.Detach();
+            Coverage.HitTraced(7);
+            Assert.Equal(1 << 5, trace[0]);
+        }
+        finally
+        {
+            FuzzRuntime.Detach();
+            NativeMemory.Free(trace);
+        }
+    }
+
+    [Fact]
     public void Hit_UsesEdgeHashing()
     {
         Coverage.Hit(0x1234);

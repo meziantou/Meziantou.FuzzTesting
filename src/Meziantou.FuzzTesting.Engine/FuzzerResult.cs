@@ -90,6 +90,9 @@ public sealed class FuzzerStats
     public long SolverAttempts { get; set; }
 
     public long SolverSuccesses { get; set; }
+
+    /// <summary>The number of workers (<see cref="FuzzerOptions.Jobs"/>).</summary>
+    public int Workers { get; set; } = 1;
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]

@@ -24,6 +24,18 @@ public static unsafe class Coverage
         t_previous = blockId >> 1;
     }
 
+    /// <summary>
+    /// Records the edge like <see cref="Hit"/>, and sets the bit of the block in the block trace bitmap. Used by the
+    /// instrumentation for coverage reports (<c>TraceBlocks</c>), as block ids can't be found back from the edges.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void HitTraced(int blockId)
+    {
+        Hit(blockId);
+        var bit = (uint)blockId & FuzzRuntime.BlockTraceBitMask;
+        FuzzRuntime.BlockTrace[bit >> 3] |= (byte)(1 << (int)(bit & 7));
+    }
+
     /// <summary>Resets the previous block of the current thread, so the first block of an execution doesn't depend on the previous execution.</summary>
     public static void ResetPreviousBlock() => t_previous = 0;
 }

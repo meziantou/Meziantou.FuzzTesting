@@ -12,9 +12,15 @@
     <RepositoryUrl>https://github.com/meziantou/Meziantou.FuzzTesting</RepositoryUrl>
     <PackageProjectUrl>https://github.com/meziantou/Meziantou.FuzzTesting</PackageProjectUrl>
     <IsPackable>false</IsPackable>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>fuzzing;fuzz-testing;fuzzer;coverage;libfuzzer;security;testing</PackageTags>
+    <Description>Coverage-guided fuzzing for .NET</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Meziantou.FuzzTesting.Tests" />
     <InternalsVisibleTo Include="Meziantou.FuzzTesting.IntegrationTests" />

@@ -14,10 +14,13 @@ public static unsafe class FuzzRuntime
 
     private static readonly byte* DummyCoverage = (byte*)NativeMemory.AllocZeroed(DefaultCoverageSize);
     private static readonly CmpLogHeader* DummyCmpLog = CreateDummyCmpLog();
+    private static readonly byte* DummyBlockTrace = (byte*)NativeMemory.AllocZeroed(1);
 
     internal static byte* CoverageMap = DummyCoverage;
     internal static int CoverageMask = DefaultCoverageSize - 1;
     internal static CmpLogHeader* CmpLogTable = DummyCmpLog;
+    internal static byte* BlockTrace = DummyBlockTrace;
+    internal static uint BlockTraceBitMask;
 
     private static MemoryMappedFile? s_file;
     private static MemoryMappedViewAccessor? s_view;
@@ -79,6 +82,25 @@ public static unsafe class FuzzRuntime
         }
 
         Attach(pointer + header->CoverageOffset, header->CoverageSize, header->CmpLogSlotCount > 0 ? (CmpLogHeader*)(pointer + header->CmpLogOffset) : null);
+        if (header->BlockTraceSize > 0)
+        {
+            AttachBlockTrace(pointer + header->BlockTraceOffset, header->BlockTraceSize);
+        }
+    }
+
+    /// <summary>Uses the given memory for the block trace bitmap (see <see cref="Coverage.HitTraced"/>).</summary>
+    /// <param name="blockTrace">The bitmap.</param>
+    /// <param name="size">Size of the bitmap in bytes. It must be a power of 2.</param>
+    public static void AttachBlockTrace(byte* blockTrace, int size)
+    {
+        if (blockTrace is null)
+            throw new ArgumentNullException(nameof(blockTrace));
+
+        if (size <= 0 || (size & (size - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(size), "The block trace size must be a power of 2");
+
+        BlockTrace = blockTrace;
+        BlockTraceBitMask = (uint)((size * 8L) - 1);
     }
 
     /// <summary>Stops using the shared memory. The hooks write to private buffers again.</summary>
@@ -88,6 +110,8 @@ public static unsafe class FuzzRuntime
         CoverageMap = DummyCoverage;
         CmpLogTable = DummyCmpLog;
         IsAttached = false;
+        BlockTrace = DummyBlockTrace;
+        BlockTraceBitMask = 0;
 
         if (s_view is not null)
         {

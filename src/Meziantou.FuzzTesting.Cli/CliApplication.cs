@@ -27,6 +27,8 @@ internal sealed class CliApplication
     private readonly Option<int?> _memoryLimit = new("--memory-limit") { Description = "Memory limit of the agent process (e.g. 2GB, 512MB).", CustomParser = ValueParsers.ParseSizeMB };
     private readonly Option<int?> _mallocLimit = new("--malloc-limit") { Description = "Maximum memory allocated by one execution (e.g. 512MB).", CustomParser = ValueParsers.ParseSizeMB };
     private readonly Option<int?> _stackSize = new("--stack-size") { Description = "Stack size of the thread running the target (e.g. 256KB, 1MB).", CustomParser = ValueParsers.ParseSizeKB };
+    private readonly Option<string[]> _include = new("--include") { Description = "Assemblies to instrument (glob on the assembly name). Default: all but the framework.", AllowMultipleArgumentsPerToken = true };
+    private readonly Option<string[]> _exclude = new("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
 
     public CliApplication(TextWriter output, TextWriter error)
     {
@@ -43,6 +45,9 @@ internal sealed class CliApplication
             CreateListCommand(),
             CreateRunCommand(),
             CreateReproCommand(),
+            CreateMinimizeCommand(),
+            CreateCorpusMinimizeCommand(),
+            CreateCoverageCommand(),
             CreateSelfTestCommand(),
         };
 
@@ -122,12 +127,11 @@ internal sealed class CliApplication
         var maxTime = new Option<TimeSpan?>("--max-time") { Description = "Stop after this duration (e.g. 30s, 10m, 2h).", CustomParser = ValueParsers.ParseDuration };
         var runs = new Option<long?>("--runs") { Description = "Stop after this number of executions." };
         var seed = new Option<int?>("--seed") { Description = "Seed of the random generator." };
-        var include = new Option<string[]>("--include") { Description = "Assemblies to instrument (glob on the assembly name). Default: all but the framework.", AllowMultipleArgumentsPerToken = true };
-        var exclude = new Option<string[]>("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
         var keepGoing = new Option<bool>("--keep-going") { Description = "Keep fuzzing after a crash (each unique crash is saved)." };
         var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
         var noSolver = new Option<bool>("--no-solver") { Description = "Don't solve the comparisons that mutations don't flip." };
         var solver = new Option<SolverKind>("--solver") { Description = "Solver: Auto (built-in, then Z3 when available), BuiltIn or Z3. Set Z3_LIBRARY_PATH to use a libz3 not shipped for this platform.", DefaultValueFactory = _ => SolverKind.Auto };
+        var jobs = new Option<int>("--jobs", "-j") { Description = "Number of workers fuzzing in parallel, sharing the corpus.", DefaultValueFactory = _ => 1 };
 
         var command = new Command("run", "Fuzz a target.");
         AddTargetSourceOptions(command);
@@ -141,25 +145,29 @@ internal sealed class CliApplication
         command.Options.Add(maxTime);
         command.Options.Add(runs);
         command.Options.Add(seed);
-        command.Options.Add(include);
-        command.Options.Add(exclude);
+        command.Options.Add(_include);
+        command.Options.Add(_exclude);
         command.Options.Add(keepGoing);
         command.Options.Add(noCmpLog);
         command.Options.Add(noSolver);
         command.Options.Add(solver);
+        command.Options.Add(jobs);
         AddLimitOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
         {
             var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
             var targetName = parseResult.GetValue(_target);
+            if (parseResult.GetValue(jobs) < 1)
+                throw new CliException("--jobs must be at least 1.");
+
             var instrumentation = new InstrumentationOptions { InstrumentComparisons = !parseResult.GetValue(noCmpLog) };
-            foreach (var value in parseResult.GetValue(include) ?? [])
+            foreach (var value in parseResult.GetValue(_include) ?? [])
             {
                 instrumentation.Include.Add(value);
             }
 
-            foreach (var value in parseResult.GetValue(exclude) ?? [])
+            foreach (var value in parseResult.GetValue(_exclude) ?? [])
             {
                 instrumentation.Exclude.Add(value);
             }
@@ -184,6 +192,7 @@ internal sealed class CliApplication
                 UseCmpLog = !parseResult.GetValue(noCmpLog),
                 UseSolver = !parseResult.GetValue(noSolver),
                 Solver = parseResult.GetValue(solver),
+                Jobs = parseResult.GetValue(jobs),
                 Log = _output.WriteLine,
             };
 
@@ -292,6 +301,148 @@ internal sealed class CliApplication
         return command;
     }
 
+    private Command CreateMinimizeCommand()
+    {
+        var input = new Argument<string>("input") { Description = "The input that makes the target crash." };
+        var output = new Option<string?>("--output", "-o") { Description = "Where to write the minimized input (default: <input>.min)." };
+        var runs = new Option<long>("--runs") { Description = "Maximum number of executions.", DefaultValueFactory = _ => 10_000 };
+        var maxTime = new Option<TimeSpan?>("--max-time") { Description = "Maximum duration (default: 5m).", CustomParser = ValueParsers.ParseDuration };
+        var command = new Command("minimize", "Shrink a crashing input while it still produces the same crash.");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        command.Options.Add(output);
+        command.Options.Add(runs);
+        command.Options.Add(maxTime);
+        AddLimitOptions(command);
+        command.Arguments.Add(input);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var inputPath = parseResult.GetValue(input)!;
+            if (!File.Exists(inputPath))
+                throw new CliException($"Input '{inputPath}' not found.");
+
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            var options = new Engine.Tools.CrashMinimizerOptions
+            {
+                TargetAssemblyPath = assemblyPath,
+                TargetName = parseResult.GetValue(_target),
+                InputPath = inputPath,
+                OutputPath = parseResult.GetValue(output),
+                MaxExecutions = parseResult.GetValue(runs),
+                MaxTime = parseResult.GetValue(maxTime) ?? TimeSpan.FromMinutes(5),
+                Timeout = parseResult.GetValue(_timeout),
+                MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                StackSizeKB = parseResult.GetValue(_stackSize),
+                Log = _output.WriteLine,
+            };
+
+            var result = await Task.Run(() => Engine.Tools.CrashMinimizer.Run(options, cancellationToken), CancellationToken.None);
+            _output.WriteLine($"Minimized input: {result.OutputPath} ({result.Input.Length} bytes, was {result.OriginalLength})");
+            return ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private Command CreateCorpusMinimizeCommand()
+    {
+        var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories (e.g. corpus directories to merge).", Arity = ArgumentArity.OneOrMore };
+        var output = new Option<string>("--output", "-o") { Description = "The directory where the selected inputs are written. It must not be one of the inputs.", Required = true };
+        var command = new Command("cmin", "Select a minimal set of inputs with the same coverage (corpus minimization or merge).");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        command.Options.Add(output);
+        command.Options.Add(_include);
+        command.Options.Add(_exclude);
+        AddLimitOptions(command);
+        command.Arguments.Add(inputs);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var outputDirectory = Path.GetFullPath(parseResult.GetValue(output)!);
+            var inputPaths = parseResult.GetValue(inputs) ?? [];
+            if (inputPaths.Any(i => string.Equals(Path.GetFullPath(i).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), outputDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)))
+                throw new CliException("The output directory must not be one of the inputs.");
+
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            var options = new Engine.Tools.CorpusMinimizerOptions
+            {
+                TargetAssemblyPath = assemblyPath,
+                TargetName = parseResult.GetValue(_target),
+                Inputs = inputPaths,
+                OutputDirectory = outputDirectory,
+                Instrumentation = CreateInstrumentationOptions(parseResult, instrumentComparisons: false),
+                Timeout = parseResult.GetValue(_timeout),
+                MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                StackSizeKB = parseResult.GetValue(_stackSize),
+                Log = _output.WriteLine,
+            };
+
+            var result = await Task.Run(() => Engine.Tools.CorpusMinimizer.Run(options, cancellationToken), CancellationToken.None);
+            _output.WriteLine($"Selected {result.SelectedFiles.Count} of {result.InputCount} inputs in {outputDirectory}");
+            return ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private Command CreateCoverageCommand()
+    {
+        var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories (e.g. the corpus).", Arity = ArgumentArity.OneOrMore };
+        var output = new Option<string>("--output", "-o") { Description = "The directory of the report (coverage.txt and coverage.html).", DefaultValueFactory = _ => "fuzz-coverage" };
+        var command = new Command("coverage", "Report the code covered by inputs (e.g. the corpus).");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        command.Options.Add(output);
+        command.Options.Add(_include);
+        command.Options.Add(_exclude);
+        AddLimitOptions(command);
+        command.Arguments.Add(inputs);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            var options = new Engine.Tools.CoverageReporterOptions
+            {
+                TargetAssemblyPath = assemblyPath,
+                TargetName = parseResult.GetValue(_target),
+                Inputs = parseResult.GetValue(inputs) ?? [],
+                OutputDirectory = parseResult.GetValue(output),
+                Instrumentation = CreateInstrumentationOptions(parseResult, instrumentComparisons: false),
+                Timeout = parseResult.GetValue(_timeout),
+                MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                StackSizeKB = parseResult.GetValue(_stackSize),
+                Log = _output.WriteLine,
+            };
+
+            var report = await Task.Run(() => Engine.Tools.CoverageReporter.Run(options, cancellationToken), CancellationToken.None);
+            _output.Write(report.ToText());
+            return ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private InstrumentationOptions CreateInstrumentationOptions(ParseResult parseResult, bool instrumentComparisons)
+    {
+        var options = new InstrumentationOptions { InstrumentComparisons = instrumentComparisons };
+        foreach (var value in parseResult.GetValue(_include) ?? [])
+        {
+            options.Include.Add(value);
+        }
+
+        foreach (var value in parseResult.GetValue(_exclude) ?? [])
+        {
+            options.Exclude.Add(value);
+        }
+
+        return options;
+    }
+
     private Command CreateSelfTestCommand()
     {
         var cases = new Option<string[]>("--case") { Description = "Cases to run (default: all): " + string.Join(", ", SelfTest.Cases.Select(c => c.Name)) + ".", AllowMultipleArgumentsPerToken = true };
@@ -378,7 +529,7 @@ internal sealed class CliApplication
         {
             return await action();
         }
-        catch (Exception ex) when (ex is CliException or FuzzTargetException or FileNotFoundException or FormatException or SolverNotAvailableException)
+        catch (Exception ex) when (ex is CliException or FuzzTargetException or FileNotFoundException or FormatException or SolverNotAvailableException or FuzzerException)
         {
             _error.WriteLine("error: " + ex.Message);
             return ExitError;

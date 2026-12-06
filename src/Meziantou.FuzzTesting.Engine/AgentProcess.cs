@@ -60,7 +60,7 @@ public sealed class AgentProcess : IDisposable
         }
 
         var sharedMemoryDirectory = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : _workDirectory;
-        _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize);
+        _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize, blockTraceSize: options.BlockTraceSize);
         _runtimeConfigPath = TargetRuntimeConfig.GetOrCreate(options.TargetAssemblyPath, _workDirectory);
 
         _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "Fuzz agent watchdog" };

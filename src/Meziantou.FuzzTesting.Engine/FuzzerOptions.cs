@@ -80,4 +80,62 @@ public sealed class FuzzerOptions
 
     /// <summary>Receives the status lines and messages.</summary>
     public Action<string>? Log { get; init; }
+
+    /// <summary>
+    /// Number of workers, each with its own agent and fuzzing loop (like libFuzzer's <c>-jobs</c>/<c>-fork</c>). The
+    /// workers share the corpus directory and load the inputs found by the others periodically.
+    /// <see cref="MaxExecutions"/> is the total for all the workers.
+    /// </summary>
+    public int Jobs { get; init; } = 1;
+
+    /// <summary>Interval between two loads of the inputs found by the other workers.</summary>
+    public TimeSpan CorpusSyncInterval { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>The index of the worker when <see cref="Jobs"/> is greater than 1.</summary>
+    internal int WorkerIndex { get; init; }
+
+    internal FuzzerOptions CreateWorkerOptions(int index, int seed, long? maxExecutions, Action<string>? log)
+    {
+        var result = new FuzzerOptions
+        {
+            TargetAssemblyPath = TargetAssemblyPath,
+            TargetName = TargetName,
+            OutputDirectory = OutputDirectory,
+            CorpusDirectory = CorpusDirectory,
+            CrashDirectory = CrashDirectory,
+            Instrument = Instrument,
+            Instrumentation = Instrumentation,
+            MaxLength = MaxLength,
+            MaxTime = MaxTime,
+            MaxExecutions = maxExecutions,
+            Seed = seed,
+            Timeout = Timeout,
+            MemoryLimitMB = MemoryLimitMB,
+            MallocLimitMB = MallocLimitMB,
+            StackSizeKB = StackSizeKB,
+            StopOnFirstCrash = StopOnFirstCrash,
+            UseCmpLog = UseCmpLog,
+            UseSolver = UseSolver,
+            Solver = Solver,
+            SolverTimeout = SolverTimeout,
+            MutationDepth = MutationDepth,
+            StatusInterval = StatusInterval,
+            AgentPath = AgentPath,
+            Log = log,
+            Jobs = Jobs,
+            CorpusSyncInterval = CorpusSyncInterval,
+            WorkerIndex = index,
+        };
+
+        foreach (var directory in SeedDirectories)
+            result.SeedDirectories.Add(directory);
+
+        foreach (var file in DictionaryFiles)
+            result.DictionaryFiles.Add(file);
+
+        foreach (var (key, value) in EnvironmentVariables)
+            result.EnvironmentVariables[key] = value;
+
+        return result;
+    }
 }

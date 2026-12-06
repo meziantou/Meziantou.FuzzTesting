@@ -47,8 +47,15 @@ public sealed class CrashStore
 
         var inputPath = Path.Combine(Directory, name);
         var reportPath = inputPath + ".txt";
-        File.WriteAllBytes(inputPath, input);
-        File.WriteAllText(reportPath, FormatReport(crash, input));
+        try
+        {
+            File.WriteAllBytes(inputPath, input);
+            File.WriteAllText(reportPath, FormatReport(crash, input));
+        }
+        catch (IOException) when (File.Exists(inputPath))
+        {
+            // Written at the same time by another worker
+        }
         var record = new CrashRecord(crash, input.ToArray(), inputPath, reportPath);
         _crashes.Add(record);
         return record;

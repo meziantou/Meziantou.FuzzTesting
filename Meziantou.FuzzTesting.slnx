@@ -7,6 +7,7 @@
     <Project Path="src/Meziantou.FuzzTesting.Engine/Meziantou.FuzzTesting.Engine.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Instrumentation/Meziantou.FuzzTesting.Instrumentation.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Runtime/Meziantou.FuzzTesting.Runtime.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.SelfTest/Meziantou.FuzzTesting.SelfTest.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Solver/Meziantou.FuzzTesting.Solver.csproj" />
   </Folder>
   <Folder Name="/tests/">

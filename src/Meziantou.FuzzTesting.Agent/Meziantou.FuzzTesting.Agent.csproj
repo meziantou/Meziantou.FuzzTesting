@@ -8,5 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Meziantou.FuzzTesting.Core\Meziantou.FuzzTesting.Core.csproj" />
+    <!-- Shipped in the agent folder for "dotnet fuzz selftest" -->
+    <ProjectReference Include="..\Meziantou.FuzzTesting.SelfTest\Meziantou.FuzzTesting.SelfTest.csproj" />
   </ItemGroup>
 </Project>

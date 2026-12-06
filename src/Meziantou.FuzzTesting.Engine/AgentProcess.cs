@@ -13,7 +13,11 @@ namespace Meziantou.FuzzTesting.Engine;
 /// </summary>
 public sealed class AgentProcess : IDisposable
 {
-    private const int MaxOutputLength = 1024 * 1024;
+    // The start of the output holds the error (e.g. "Stack overflow."), the end the outermost frames: keep both
+    private const int MaxOutputHeadLength = 256 * 1024;
+    private const int MaxOutputTailLength = 256 * 1024;
+    private static readonly TimeSpan SlowMemoryPollInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan FastMemoryPollInterval = TimeSpan.FromMilliseconds(2);
     private const int MemoryCheckInterval = 500;
 
     private readonly AgentProcessOptions _options;
@@ -23,6 +27,7 @@ public sealed class AgentProcess : IDisposable
     private readonly string _agentPath;
     private readonly string _runtimeConfigPath;
     private readonly StringBuilder _output = new();
+    private readonly StringBuilder _outputTail = new();
     private readonly Lock _outputLock = new();
     private readonly Thread _watchdog;
     private readonly List<string> _warnings = [];
@@ -36,6 +41,8 @@ public sealed class AgentProcess : IDisposable
     private volatile KillReason _killReason;
     private volatile bool _disposed;
     private long _executionsSinceStart;
+    private long _omittedOutputLines;
+    private TimeSpan _memoryPollInterval = SlowMemoryPollInterval;
 
     private AgentProcess(AgentProcessOptions options)
     {
@@ -368,7 +375,9 @@ public sealed class AgentProcess : IDisposable
             _memoryLimit = null;
         }
 
-        MemoryLimitDescription = (_memoryLimit is null ? "" : _memoryLimit.Description + ", ") + "GC heap hard limit, working set polling";
+        // Without a hard limit, native allocations are only stopped by the polling: check often
+        _memoryPollInterval = _memoryLimit is null ? FastMemoryPollInterval : SlowMemoryPollInterval;
+        MemoryLimitDescription = (_memoryLimit is null ? "" : _memoryLimit.Description + ", ") + "GC heap hard limit, working set polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
     }
 
     private CrashInfo HandleProcessDeath(ExecutionReport? crashReport)
@@ -470,7 +479,7 @@ public sealed class AgentProcess : IDisposable
         var lastMemoryCheck = Stopwatch.GetTimestamp();
         while (!_disposed)
         {
-            Thread.Sleep(5);
+            Thread.Sleep(MemoryLimitMB > 0 && _memoryPollInterval < TimeSpan.FromMilliseconds(5) ? 1 : 5);
             var process = _process;
             if (process is null)
                 continue;
@@ -485,7 +494,7 @@ public sealed class AgentProcess : IDisposable
                 continue;
             }
 
-            if (MemoryLimitMB > 0 && Stopwatch.GetElapsedTime(lastMemoryCheck, now) > TimeSpan.FromMilliseconds(100))
+            if (MemoryLimitMB > 0 && Stopwatch.GetElapsedTime(lastMemoryCheck, now) >= _memoryPollInterval)
             {
                 lastMemoryCheck = now;
                 try
@@ -528,12 +537,31 @@ public sealed class AgentProcess : IDisposable
 
         lock (_outputLock)
         {
-            if (_output.Length > MaxOutputLength)
+            if (_output.Length < MaxOutputHeadLength)
             {
-                _output.Remove(0, MaxOutputLength / 2);
+                _output.AppendLine(line);
+                return;
             }
 
-            _output.AppendLine(line);
+            _outputTail.AppendLine(line);
+            if (_outputTail.Length > MaxOutputTailLength * 2)
+            {
+                // Remove whole lines from the start of the tail
+                var cut = _outputTail.Length - MaxOutputTailLength;
+                var end = 0;
+                for (var i = 0; i < _outputTail.Length; i++)
+                {
+                    if (_outputTail[i] == '\n')
+                    {
+                        _omittedOutputLines++;
+                        end = i + 1;
+                        if (end >= cut)
+                            break;
+                    }
+                }
+
+                _outputTail.Remove(0, end);
+            }
         }
     }
 
@@ -542,6 +570,8 @@ public sealed class AgentProcess : IDisposable
         lock (_outputLock)
         {
             _output.Clear();
+            _outputTail.Clear();
+            _omittedOutputLines = 0;
         }
     }
 
@@ -549,7 +579,11 @@ public sealed class AgentProcess : IDisposable
     {
         lock (_outputLock)
         {
-            return _output.ToString();
+            if (_outputTail.Length == 0)
+                return _output.ToString();
+
+            var omitted = _omittedOutputLines > 0 ? "... " + _omittedOutputLines.ToString(CultureInfo.InvariantCulture) + " lines omitted ..." + Environment.NewLine : "";
+            return _output.ToString() + omitted + _outputTail.ToString();
         }
     }
 

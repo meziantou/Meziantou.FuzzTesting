@@ -42,6 +42,7 @@ internal sealed class CliApplication
             CreateListCommand(),
             CreateRunCommand(),
             CreateReproCommand(),
+            CreateSelfTestCommand(),
         };
 
         var parseResult = root.Parse(args);
@@ -282,6 +283,41 @@ internal sealed class CliApplication
 
             _output.WriteLine($"Executed {files.Count} input(s), {crashCount} crash(es)");
             return crashCount > 0 ? ExitCrash : ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private Command CreateSelfTestCommand()
+    {
+        var cases = new Option<string[]>("--case") { Description = "Cases to run (default: all): " + string.Join(", ", SelfTest.Cases.Select(c => c.Name)) + ".", AllowMultipleArgumentsPerToken = true };
+        var verbose = new Option<bool>("--verbose", "-v") { Description = "Show the output of the fuzzer." };
+        var command = new Command("selftest", "Check that crashes (stack overflow, out of memory, hang...) are detected on this machine.");
+        command.Options.Add(cases);
+        command.Options.Add(verbose);
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var selected = new List<SelfTestCase>();
+            foreach (var name in parseResult.GetValue(cases) ?? [])
+            {
+                selected.Add(SelfTest.Cases.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new CliException($"Unknown case '{name}'. Available cases: {string.Join(", ", SelfTest.Cases.Select(c => c.Name))}."));
+            }
+
+            if (selected.Count == 0)
+            {
+                selected.AddRange(SelfTest.Cases);
+            }
+
+            _output.WriteLine("Self-test on " + SelfTest.GetEnvironmentDescription());
+            Action<string>? log = parseResult.GetValue(verbose) ? _output.WriteLine : null;
+            var results = await Task.Run(() => SelfTest.Run(selected, log: log, cancellationToken: cancellationToken), CancellationToken.None);
+            _output.WriteLine();
+            _output.Write(SelfTest.FormatTable(results));
+            var passed = results.Count(r => r.Passed);
+            _output.WriteLine();
+            _output.WriteLine($"{passed}/{results.Count} passed");
+            return passed == results.Count ? ExitSuccess : ExitCrash;
         }));
 
         return command;

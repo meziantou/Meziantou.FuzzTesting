@@ -289,6 +289,12 @@ public sealed class Fuzzer : IDisposable
 
     private string InstrumentTarget(string targetPath) => TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".instrumented"), _options.Instrumentation, _log);
 
+    /// <summary>
+    /// Runs the work of the solver on a dedicated thread. On the thread pool, it may not start for a long time when the
+    /// threads of the pool are blocked, e.g. by parallel fuzzers or tests waiting for their agent.
+    /// </summary>
+    private static Task<T> RunInBackground<T>(Func<T> function) => Task.Factory.StartNew(function, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
     /// <summary>Reads a seed file. Returns <see langword="null"/> if it can't be read, e.g. while another worker writes it to the shared corpus (it is loaded later by SYNC).</summary>
     private byte[]? TryReadSeed(string path)
     {
@@ -647,7 +653,7 @@ public sealed class Fuzzer : IDisposable
             _stats.SolverAttempts++;
             var solver = _solver!;
             var timeout = _options.SolverTimeout;
-            var task = Task.Run(() =>
+            var task = RunInBackground(() =>
             {
                 var result = SolverResult.Unknown;
                 foreach (var problem in problems)
@@ -828,7 +834,7 @@ public sealed class Fuzzer : IDisposable
             var maxLength = _maxLength;
             var data = entry.Data;
             var cancellationToken = _cancellationToken;
-            var task = Task.Run(() =>
+            var task = RunInBackground(() =>
             {
                 var candidates = new List<byte[]>();
                 var solved = 0;
@@ -850,7 +856,7 @@ public sealed class Fuzzer : IDisposable
                 }
 
                 return new ConcolicResult(candidates, solved);
-            }, CancellationToken.None);
+            });
 
             _pendingConcolic = new PendingConcolic(entry, task);
         }

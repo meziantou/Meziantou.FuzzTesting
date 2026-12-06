@@ -12,6 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Copy the Corpus and Regressions folders to the output of the test project -->
-    <None Include="buildTransitive\*" Pack="true" PackagePath="build\;buildTransitive\" />
+    <None Include="buildTransitive\*" Pack="true" PackagePath="build/;buildTransitive/" />
   </ItemGroup>
 </Project>

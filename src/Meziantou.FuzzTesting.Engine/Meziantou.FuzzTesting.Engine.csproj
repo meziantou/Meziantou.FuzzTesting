@@ -38,7 +38,7 @@
 
   <!-- Package: the agent files in "agent/", and the targets that copy them to the output of the projects using the package -->
   <ItemGroup>
-    <None Include="buildTransitive\*" Pack="true" PackagePath="build\;buildTransitive\" />
+    <None Include="buildTransitive\*" Pack="true" PackagePath="build/;buildTransitive/" />
   </ItemGroup>
 
   <Target Name="PackAgentFiles" BeforeTargets="_GetPackageFiles">
@@ -49,7 +49,7 @@
       <_FuzzAgentPackDirectory>@(_FuzzAgentPackTargetPath->'%(RootDir)%(Directory)')</_FuzzAgentPackDirectory>
     </PropertyGroup>
     <ItemGroup>
-      <None Include="$(_FuzzAgentPackDirectory)*.dll;$(_FuzzAgentPackDirectory)*.json" Pack="true" PackagePath="agent\" Visible="false" />
+      <None Include="$(_FuzzAgentPackDirectory)*.dll;$(_FuzzAgentPackDirectory)*.json" Pack="true" PackagePath="agent/" Visible="false" />
     </ItemGroup>
   </Target>
 </Project>

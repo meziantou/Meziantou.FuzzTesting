@@ -363,8 +363,10 @@ public sealed class AgentProcess : IDisposable
                 pipe.WaitForConnection();
                 connected = true;
             }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+            catch (Exception)
             {
+                // Not connected. Any exception: an unhandled one would kill the process, and the exception depends on
+                // the platform when the pipe is disposed during the wait (e.g. SocketException on Unix)
             }
             finally
             {

@@ -16,17 +16,24 @@ public sealed class RegressionTests
     public void Checksum(FuzzRegressionCase c) => c.Run();
 
     [Fact]
-    public void Cases_OfANamedTarget_IncludeTheFoldersOfTheNameAndOfTheMethod()
+    public void Cases_OfANamedTarget_AreInTheFolderOfTheMethod()
     {
-        // The corpus file is named *.cs: it is an input, not a source file of the project (it doesn't compile)
+        // The folders are Type.Method, whatever the name of the target. The corpus file is named *.cs: it is an input,
+        // not a source file of the project (it doesn't compile).
         var cases = GetCases(nameof(SampleTargets.ComputeChecksum));
         Assert.Equal(
         [
             "Checksum/exception-1a2b3c4d5e6f7081",
-            "Checksum/exception-8f7e6d5c4b3a2910",
             "Checksum/Corpus/not-compiled.cs",
             "Checksum/[FuzzSeed] GET /\\r\\n\\t\\0",
         ], cases.Select(c => c.ToString()));
+    }
+
+    [Fact]
+    public void Cases_OfTargetsWithTheSameMethodName_AreSeparate()
+    {
+        // OtherTargets.ParseNumber has no inputs: the ones of SampleTargets.ParseNumber are not its inputs
+        Assert.Empty(new FuzzRegressionTheoryAttribute(typeof(OtherTargets), nameof(OtherTargets.ParseNumber)).GetCases());
     }
 
     [Fact]
@@ -136,8 +143,8 @@ public sealed class RegressionTests
     [Fact]
     public void InputFiles_AreCopiedToTheOutput()
     {
-        Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "Regressions", "ParseNumber", "exception-5b0d3c1e9a7f2468")));
-        Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "Corpus", "ParseNumber", "sample-positive")));
+        Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "Regressions", "SampleTargets.ParseNumber", "exception-5b0d3c1e9a7f2468")));
+        Assert.True(File.Exists(Path.Combine(AppContext.BaseDirectory, "Corpus", "SampleTargets.ParseNumber", "sample-positive")));
     }
 
     private static IReadOnlyList<FuzzRegressionCase> GetCases(string target) => new FuzzRegressionTheoryAttribute(typeof(SampleTargets), target).GetCases();

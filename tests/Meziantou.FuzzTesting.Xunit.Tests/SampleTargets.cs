@@ -21,8 +21,8 @@ public static class SampleTargets
     public static void ParseNested(ReadOnlySpan<byte> data) => ParseGroup(data, 0, depth: 0);
 
     /// <summary>
-    /// A target with a name of its own: its inputs are in <c>Regressions/Checksum</c>, and in
-    /// <c>Regressions/ComputeChecksum</c> when promoted with <c>--target SampleTargets.ComputeChecksum</c>.
+    /// A target with a name of its own: its inputs are still in the folders of the method,
+    /// <c>Regressions/SampleTargets.ComputeChecksum</c> and <c>Corpus/SampleTargets.ComputeChecksum</c>.
     /// </summary>
     [FuzzTarget("Checksum")]
     [FuzzSeed("GET /\r\n\t\0")]

@@ -1,7 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
+using Meziantou.FuzzTesting.Core;
+
 namespace Meziantou.FuzzTesting.Engine;
 
 /// <summary>
-/// The folders of a fuzzing project:
+/// The folders of a fuzzing project, named after the target as <c>Type.Method</c> (see <see cref="GetTargetFolderName"/>):
 /// <list type="bullet">
 /// <item><c>Corpus/&lt;target&gt;/</c>: seed inputs (committed);</item>
 /// <item><c>Regressions/&lt;target&gt;/</c>: inputs of fixed crashes (committed), run as tests and loaded as seeds;</item>
@@ -21,12 +24,24 @@ public static class FuzzProjectLayout
     public static string GetWorkingDirectory(string projectDirectory, string targetName) => Path.Combine(projectDirectory, WorkingFolderName, targetName);
 
     /// <summary>
-    /// The name of the folders of a target: the method name, whether the target is given as <c>Method</c>,
-    /// <c>Type.Method</c> or <c>Namespace.Type.Method</c>.
+    /// The name of the folders of a target: <c>Type.Method</c>, from the full name of its method
+    /// (<see cref="FuzzTargetInfo.FullName"/>, <c>Namespace.Type.Method</c>). It doesn't depend on
+    /// <see cref="FuzzTargetAttribute.Name"/>, and targets with the same method name in different types don't share it.
     /// </summary>
-    public static string GetTargetFolderName(string targetName)
+    public static string GetTargetFolderName(string fullName)
     {
-        ArgumentException.ThrowIfNullOrEmpty(targetName);
+        ArgumentException.ThrowIfNullOrEmpty(fullName);
+        return TryGetTargetFolderName(fullName, out var folderName) ? folderName : fullName.Trim();
+    }
+
+    /// <summary>
+    /// Gets the folder name of a target from the name it is given with on the command line, without loading the
+    /// assembly: possible when the name is <c>Type.Method</c> or <c>Namespace.Type.Method</c>, not when it is the
+    /// method name or a name given with <see cref="FuzzTargetAttribute.Name"/>.
+    /// </summary>
+    public static bool TryGetTargetFolderName(string targetName, [NotNullWhen(true)] out string? folderName)
+    {
+        ArgumentNullException.ThrowIfNull(targetName);
         var name = targetName;
         var parenthesis = name.IndexOf('(', StringComparison.Ordinal);
         if (parenthesis >= 0)
@@ -34,22 +49,62 @@ public static class FuzzProjectLayout
             name = name[..parenthesis];
         }
 
-        name = name[(name.LastIndexOf('.') + 1)..].Trim();
-        return name.Length > 0 ? name : targetName;
+        name = name.Trim();
+        var methodSeparator = name.LastIndexOf('.');
+        if (methodSeparator <= 0 || methodSeparator == name.Length - 1)
+        {
+            folderName = null;
+            return false;
+        }
+
+        // The type, without its namespace and declaring types (Namespace.Outer+Inner.Method => Inner.Method)
+        var type = name[..methodSeparator];
+        type = type[(type.LastIndexOfAny(['.', '+']) + 1)..];
+        folderName = type + name[methodSeparator..];
+        return type.Length > 0;
     }
 
     /// <summary>
-    /// The folders where the inputs of a target are looked for: the folder of its name and, when the target has another
-    /// name (<see cref="FuzzTargetAttribute.Name"/>), the folder of its method. The CLI only knows the name the target is
-    /// given with (<see cref="GetTargetFolderName"/>), which can be either.
+    /// Finds the target a name designates, like the agent does: the name of the target, <c>Type.Method</c> or
+    /// <c>Namespace.Type.Method</c>. When <paramref name="targetName"/> is <see langword="null"/>, the only target.
+    /// Returns <see langword="null"/> if no target or several targets match.
     /// </summary>
-    /// <param name="name">The name of the target.</param>
-    /// <param name="fullName">The full name of the method of the target (<c>Namespace.Type.Method</c>).</param>
-    public static IReadOnlyList<string> GetTargetFolderNames(string name, string fullName)
+    public static FuzzTargetInfo? FindTarget(IReadOnlyList<FuzzTargetInfo> targets, string? targetName)
     {
-        var folderName = GetTargetFolderName(name);
-        var methodFolderName = GetTargetFolderName(fullName);
-        return string.Equals(folderName, methodFolderName, StringComparison.Ordinal) ? [folderName] : [folderName, methodFolderName];
+        ArgumentNullException.ThrowIfNull(targets);
+        if (string.IsNullOrEmpty(targetName))
+            return targets.Count == 1 ? targets[0] : null;
+
+        var matches = targets.Where(target =>
+            string.Equals(target.Name, targetName, StringComparison.Ordinal) ||
+            string.Equals(target.FullName, targetName, StringComparison.Ordinal) ||
+            string.Equals(GetTargetFolderName(target.FullName), targetName, StringComparison.Ordinal)).ToList();
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
+    /// <summary>
+    /// Gets the folder name of a target of an assembly. The targets are listed (by an agent process) unless the name gives
+    /// the folder (see <see cref="TryGetTargetFolderName"/>) and <paramref name="alwaysList"/> is <see langword="false"/>.
+    /// When the target can't be found, the folder is derived from <paramref name="targetName"/> (the error is reported
+    /// when the target is loaded).
+    /// </summary>
+    public static string ResolveTargetFolderName(string assemblyPath, string? targetName, bool alwaysList = true)
+    {
+        ArgumentNullException.ThrowIfNull(assemblyPath);
+        if (!alwaysList && targetName is not null && TryGetTargetFolderName(targetName, out var folderName))
+            return folderName;
+
+        try
+        {
+            var target = FindTarget(FuzzTargetLister.List(assemblyPath), targetName);
+            if (target is not null)
+                return GetTargetFolderName(target.FullName);
+        }
+        catch (Exception ex) when (ex is FuzzTargetException or IOException)
+        {
+        }
+
+        return string.IsNullOrEmpty(targetName) ? Path.GetFileNameWithoutExtension(assemblyPath) : GetTargetFolderName(targetName);
     }
 
     /// <summary>Writes a <c>.gitignore</c> file ignoring everything into the working directory (<c>.fuzz/</c>), if there is none.</summary>

@@ -445,12 +445,12 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void ProjectRegressionsAndCorpus_AreLoaded()
     {
-        var regressions = FuzzProjectLayout.GetRegressionsDirectory(_directory, "MagicBytes");
+        var regressions = FuzzProjectLayout.GetRegressionsDirectory(_directory, "FuzzingTargets.MagicBytes");
         Directory.CreateDirectory(regressions);
         File.WriteAllText(Path.Combine(regressions, "exception-0123456789abcdef"), "FUZZ");
         File.WriteAllText(Path.Combine(regressions, "exception-0123456789abcdef.txt"), "The crash report is not an input");
 
-        var corpus = FuzzProjectLayout.GetCorpusDirectory(_directory, "MagicBytes");
+        var corpus = FuzzProjectLayout.GetCorpusDirectory(_directory, "FuzzingTargets.MagicBytes");
         Directory.CreateDirectory(corpus);
         File.WriteAllText(Path.Combine(corpus, "sample"), "FUZ");
 
@@ -471,7 +471,7 @@ public sealed class FuzzerTests : IDisposable
         Assert.Contains(_log, line => line.Contains("INFO: Loading 2 seed input(s)", StringComparison.Ordinal));
 
         // The working directory of the project is the default output
-        Assert.Equal(FuzzProjectLayout.GetWorkingDirectory(_directory, "MagicBytes"), result.OutputDirectory);
+        Assert.Equal(FuzzProjectLayout.GetWorkingDirectory(_directory, "FuzzingTargets.MagicBytes"), result.OutputDirectory);
         Assert.Contains("*", File.ReadAllLines(Path.Combine(_directory, ".fuzz", ".gitignore")));
     }
 

@@ -9,7 +9,7 @@ namespace Meziantou.FuzzTesting.Xunit;
 
 /// <summary>
 /// A theory that runs the inputs of a fuzz target as test cases, one per input: the files of
-/// <c>Regressions/&lt;target&gt;/</c> and <c>Corpus/&lt;target&gt;/</c> (copied to the output by the package), and
+/// <c>Regressions/&lt;Type.Method&gt;/</c> and <c>Corpus/&lt;Type.Method&gt;/</c> (copied to the output by the package), and
 /// the <see cref="FuzzSeedAttribute"/> values. The test method takes a <see cref="FuzzRegressionCase"/> and calls
 /// <see cref="FuzzRegressionCase.Run"/>.
 /// </summary>
@@ -109,15 +109,11 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
 
     private void AddFiles(List<FuzzRegressionCase> cases, FuzzTargetDescriptor target, string source, string directory)
     {
-        // The folder of the target name, and the folder of the method when the target has another name: "dotnet fuzz
-        // promote" uses the one of the name given to --target
-        foreach (var folderName in FuzzProjectLayout.GetTargetFolderNames(target.Name, target.FullName))
+        // The folder of the target is "Type.Method", like the ones "dotnet fuzz run" and "dotnet fuzz promote" use
+        var baseDirectory = Path.Combine(Path.GetFullPath(directory, AppContext.BaseDirectory), FuzzProjectLayout.GetTargetFolderName(target.FullName));
+        foreach (var file in FuzzProjectLayout.EnumerateInputFiles(baseDirectory))
         {
-            var baseDirectory = Path.Combine(Path.GetFullPath(directory, AppContext.BaseDirectory), folderName);
-            foreach (var file in FuzzProjectLayout.EnumerateInputFiles(baseDirectory))
-            {
-                cases.Add(FuzzRegressionCase.ForFile(TargetType, TargetMethodName, target.Name, source, file, Path.GetRelativePath(baseDirectory, file).Replace(Path.DirectorySeparatorChar, '/'), OutOfProcess));
-            }
+            cases.Add(FuzzRegressionCase.ForFile(TargetType, TargetMethodName, target.Name, source, file, Path.GetRelativePath(baseDirectory, file).Replace(Path.DirectorySeparatorChar, '/'), OutOfProcess));
         }
     }
 }

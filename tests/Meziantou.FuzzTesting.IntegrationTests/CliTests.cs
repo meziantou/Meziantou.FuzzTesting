@@ -110,7 +110,7 @@ public sealed class CliTests : IDisposable
 
         var (exitCode, output, error) = await RunAsync("promote", "--project", project, "--target", "FuzzingTargets.MagicBytes", crash);
         Assert.True(exitCode == CliApplication.ExitSuccess, error);
-        var destination = Path.Combine(project, "Regressions", "MagicBytes", "exception-0123456789abcdef");
+        var destination = Path.Combine(project, "Regressions", "FuzzingTargets.MagicBytes", "exception-0123456789abcdef");
         Assert.Equal("FUZZ and more", File.ReadAllText(destination));
         Assert.Contains("Promoted: " + destination, output, StringComparison.Ordinal);
         Assert.Contains("dotnet fuzz repro --target FuzzingTargets.MagicBytes --dir", output, StringComparison.Ordinal);
@@ -119,6 +119,34 @@ public sealed class CliTests : IDisposable
         (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--dir", Path.GetDirectoryName(destination)!);
         Assert.Equal(CliApplication.ExitCrash, exitCode);
         Assert.Contains("Executed 1 input(s), 1 crash(es)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Promote_MethodName_FindsTheTypeOfTheTarget()
+    {
+        // Without --project, the regressions are in the current directory. The target is not used by other tests.
+        var crash = _directory.GetPath("exception-0123456789abcdef");
+        File.WriteAllText(crash, "x");
+        var regressions = Path.GetFullPath(Path.Combine("Regressions", "CrashTargets.IgnoredFormatException"));
+        try
+        {
+            var (exitCode, output, error) = await RunAsync("promote", "--assembly", _directory.SamplesPath, "--target", "IgnoredFormatException", crash);
+            Assert.True(exitCode == CliApplication.ExitSuccess, error);
+            Assert.Contains("Promoted: " + Path.Combine(regressions, "exception-0123456789abcdef"), output, StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(regressions, "exception-0123456789abcdef")));
+        }
+        finally
+        {
+            if (Directory.Exists(regressions))
+            {
+                Directory.Delete(regressions, recursive: true);
+            }
+        }
+
+        // The type can't be found for an unknown or ambiguous name
+        var (code, _, message) = await RunAsync("promote", "--assembly", _directory.SamplesPath, "--target", "DoesNotExist", crash);
+        Assert.Equal(CliApplication.ExitError, code);
+        Assert.Contains("Fuzz target 'DoesNotExist' not found, or ambiguous", message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -17,14 +17,48 @@ public sealed class FuzzProjectLayoutTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Parse", "Parse")]
-    [InlineData("Parser.Parse", "Parse")]
-    [InlineData("MyLib.Fuzzing.Parser.Parse", "Parse")]
-    [InlineData("MyLib.Fuzzing.Parser.Parse(ReadOnlySpan<byte>)", "Parse")]
-    [InlineData("Parse(System.String)", "Parse")]
+    [InlineData("Parser.Parse", "Parser.Parse")]
+    [InlineData("MyLib.Fuzzing.Parser.Parse", "Parser.Parse")]
+    [InlineData("MyLib.Fuzzing.Parser.Parse(ReadOnlySpan<byte>)", "Parser.Parse")]
+    [InlineData("MyLib.Fuzzing.Outer+Parser.Parse", "Parser.Parse")]
+    [InlineData(" MyLib.Parser.Parse ", "Parser.Parse")]
     public void GetTargetFolderName(string target, string expected)
     {
         Assert.Equal(expected, FuzzProjectLayout.GetTargetFolderName(target));
+        Assert.True(FuzzProjectLayout.TryGetTargetFolderName(target, out var folderName));
+        Assert.Equal(expected, folderName);
+    }
+
+    [Theory]
+    [InlineData("Parse")]
+    [InlineData("Parse(System.String)")]
+    [InlineData(".Parse")]
+    [InlineData("Parser.")]
+    public void TryGetTargetFolderName_TheTypeIsUnknown(string target)
+    {
+        // The method name, or the name of the target: the targets of the assembly must be listed
+        Assert.False(FuzzProjectLayout.TryGetTargetFolderName(target, out _));
+        Assert.Equal(target.Trim(), FuzzProjectLayout.GetTargetFolderName(target));
+    }
+
+    [Fact]
+    public void FindTarget()
+    {
+        Core.FuzzTargetInfo[] targets =
+        [
+            new() { Name = "Parse", FullName = "MyLib.JsonTargets.Parse" },
+            new() { Name = "Parse", FullName = "MyLib.XmlTargets.Parse" },
+            new() { Name = "header", FullName = "MyLib.HttpTargets.ParseHeader" },
+        ];
+
+        Assert.Same(targets[0], FuzzProjectLayout.FindTarget(targets, "JsonTargets.Parse"));
+        Assert.Same(targets[1], FuzzProjectLayout.FindTarget(targets, "MyLib.XmlTargets.Parse"));
+        Assert.Same(targets[2], FuzzProjectLayout.FindTarget(targets, "header"));
+        Assert.Same(targets[2], FuzzProjectLayout.FindTarget(targets, "HttpTargets.ParseHeader"));
+        Assert.Null(FuzzProjectLayout.FindTarget(targets, "Parse")); // Ambiguous
+        Assert.Null(FuzzProjectLayout.FindTarget(targets, "Missing"));
+        Assert.Null(FuzzProjectLayout.FindTarget(targets, targetName: null));
+        Assert.Same(targets[2], FuzzProjectLayout.FindTarget([targets[2]], targetName: null));
     }
 
     [Fact]
@@ -47,16 +81,6 @@ public sealed class FuzzProjectLayoutTests : IDisposable
 
         // The directory itself may be hidden
         Assert.Equal([Path.Combine(_directory, ".instrumented", "nested", "d")], FuzzProjectLayout.EnumerateInputFiles(Path.Combine(_directory, ".instrumented", "nested")));
-    }
-
-    [Theory]
-    [InlineData("Parse", "MyLib.Parser.Parse", new[] { "Parse" })]
-    [InlineData("json", "MyLib.Parser.ParseJson", new[] { "json", "ParseJson" })]
-    [InlineData("Json.Parse", "MyLib.Parser.ParseJson", new[] { "Parse", "ParseJson" })]
-    [InlineData("Parse", "MyLib.Outer+Parser.Parse", new[] { "Parse" })]
-    public void GetTargetFolderNames(string name, string fullName, string[] expected)
-    {
-        Assert.Equal(expected, FuzzProjectLayout.GetTargetFolderNames(name, fullName));
     }
 
     [Theory]

@@ -346,19 +346,31 @@ internal sealed class CliApplication
             if (string.IsNullOrEmpty(targetName))
                 throw new CliException("--target is required: the regressions are stored by target.");
 
-            var folderName = FuzzProjectLayout.GetTargetFolderName(targetName);
-            var directory = Path.GetFullPath(parseResult.GetValue(output) ?? FuzzProjectLayout.GetRegressionsDirectory(GetProjectDirectory(parseResult), folderName));
+            // The folder of the target is Type.Method: given by --target Type.Method or Namespace.Type.Method, otherwise
+            // (method name, name of the target) the target is looked up in the assembly
+            var outputDirectory = parseResult.GetValue(output);
+            var shouldMinimize = parseResult.GetValue(minimize);
+            string? folderName = null;
+            var needsAssembly = shouldMinimize || (outputDirectory is null && (parseResult.GetValue(_assembly) is not null || !FuzzProjectLayout.TryGetTargetFolderName(targetName, out folderName)));
+            var assemblyPath = needsAssembly ? await GetAssemblyAsync(parseResult, cancellationToken) : null;
+            if (outputDirectory is null && assemblyPath is not null)
+            {
+                var targets = FuzzTargetLister.List(assemblyPath);
+                var target = FuzzProjectLayout.FindTarget(targets, targetName) ?? throw new CliException($"Fuzz target '{targetName}' not found, or ambiguous. Available targets: {string.Join(", ", targets.Select(t => t.FullName))}.");
+                folderName = FuzzProjectLayout.GetTargetFolderName(target.FullName);
+            }
+
+            var directory = Path.GetFullPath(outputDirectory ?? FuzzProjectLayout.GetRegressionsDirectory(GetProjectDirectory(parseResult), folderName!));
             Directory.CreateDirectory(directory);
             var destination = Path.Combine(directory, Path.GetFileName(inputPath));
             if (string.Equals(Path.GetFullPath(inputPath), destination, StringComparison.OrdinalIgnoreCase))
                 throw new CliException("The input is already in the regressions directory.");
 
-            if (parseResult.GetValue(minimize))
+            if (shouldMinimize)
             {
-                var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
                 var options = new Engine.Tools.CrashMinimizerOptions
                 {
-                    TargetAssemblyPath = assemblyPath,
+                    TargetAssemblyPath = assemblyPath!,
                     TargetName = targetName,
                     InputPath = inputPath,
                     OutputPath = destination,

@@ -132,10 +132,10 @@ The fuzzer records the values read by the target (their offset, size and type). 
 
 Fuzzing starts from seed inputs. Valid inputs (e.g. sample files of a file format) help a lot: the fuzzer doesn't have to discover the structure first. The seeds are:
 
-- the files of `Corpus/<target>/` and `Regressions/<target>/` in the project (see [Project layout](cli.md#project-layout));
+- the files of `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` in the project (see [Project layout](cli.md#project-layout));
 - the `[FuzzSeed]` values of the target;
 - the files of the `--seeds` directories;
-- the working corpus of the previous runs (`.fuzz/<target>/corpus`).
+- the working corpus of the previous runs (`.fuzz/<Type.Method>/corpus`).
 
 ```csharp
 [FuzzTarget]
@@ -160,7 +160,7 @@ Comparisons are instrumented, so the constants the target compares with (`== "ad
 
 ## Running the inputs as unit tests
 
-Once a crash is fixed, keep its input as a regression test: `dotnet fuzz promote` copies it to `Regressions/<target>/`. The `Meziantou.FuzzTesting.Xunit` package runs these inputs, the files of `Corpus/<target>/` and the `[FuzzSeed]` values as test cases (xUnit v3), without the fuzzer and without instrumentation:
+Once a crash is fixed, keep its input as a regression test: `dotnet fuzz promote` copies it to `Regressions/<Type.Method>/`. The `Meziantou.FuzzTesting.Xunit` package runs these inputs, the files of `Corpus/<Type.Method>/` and the `[FuzzSeed]` values as test cases (xUnit v3), without the fuzzer and without instrumentation:
 
 ```csharp
 using Meziantou.FuzzTesting.Xunit;

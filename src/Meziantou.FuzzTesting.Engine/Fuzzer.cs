@@ -93,7 +93,8 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? FuzzProjectLayout.GetWorkingDirectory(options.ProjectDirectory ?? "", options.TargetName is null ? Path.GetFileNameWithoutExtension(targetPath) : FuzzProjectLayout.GetTargetFolderName(options.TargetName)));
+        // The default output is named after the target (Type.Method): the targets are listed to find it from any name
+        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? FuzzProjectLayout.GetWorkingDirectory(options.ProjectDirectory ?? "", FuzzProjectLayout.ResolveTargetFolderName(targetPath, options.TargetName)));
         _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
         _crashDirectory = Path.GetFullPath(options.CrashDirectory ?? Path.Combine(_outputDirectory, "crashes"));
         _statsPath = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? "fuzzer-stats.json" : string.Create(CultureInfo.InvariantCulture, $"fuzzer-stats-{options.WorkerIndex}.json"));
@@ -349,11 +350,9 @@ public sealed class Fuzzer : IDisposable
 
         // The committed inputs of the project: seeds and regressions (a regression that crashes again stops the run early)
         var projectDirectory = _options.ProjectDirectory ?? Environment.CurrentDirectory;
-        foreach (var folderName in FuzzProjectLayout.GetTargetFolderNames(TargetInfo.Name, TargetInfo.FullName))
-        {
-            files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
-            files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
-        }
+        var folderName = FuzzProjectLayout.GetTargetFolderName(TargetInfo.FullName);
+        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
+        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
 
         // Smallest first, so the smallest inputs own the features. The files are read one at a time: the seed
         // directories may be large.

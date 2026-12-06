@@ -589,6 +589,7 @@ public sealed class AgentProcess : IDisposable
 
     private static void KillProcess(Process process)
     {
+        // Called by the watchdog thread: an exception would kill the engine
         try
         {
             if (!process.HasExited)
@@ -596,11 +597,19 @@ public sealed class AgentProcess : IDisposable
                 process.Kill(entireProcessTree: true);
             }
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (AggregateException)
         {
+            // A process of the tree exited while the tree was killed (seen on Linux): make sure the agent is killed
+            try
+            {
+                process.Kill();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
         }
     }
 

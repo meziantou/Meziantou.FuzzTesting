@@ -141,7 +141,15 @@ internal static class ProjectBuilder
         }
         catch (OperationCanceledException)
         {
-            process.Kill(entireProcessTree: true);
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (Exception ex) when (ex is AggregateException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // A process of the tree already exited: the build is canceled anyway
+            }
+
             throw;
         }
 

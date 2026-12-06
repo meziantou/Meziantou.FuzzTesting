@@ -140,7 +140,15 @@ public sealed class AssemblyInstrumenter
 
                     try
                     {
-                        new MethodInstrumenter(method, references, module.Mvid).Instrument(map, options.InstrumentComparisons);
+                        var instrumenter = new MethodInstrumenter(method, references, module.Mvid);
+                        if (options.Symbolic)
+                        {
+                            new SymbolicInstrumenter(method, references, module.Mvid, instrumenter.CreatePoint).Instrument(map);
+                        }
+                        else
+                        {
+                            instrumenter.Instrument(map, options.InstrumentComparisons);
+                        }
                     }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {

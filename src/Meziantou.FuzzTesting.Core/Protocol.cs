@@ -37,6 +37,9 @@ public enum RunFlags
 
     /// <summary>Record the reads done on the <see cref="FuzzInput"/>.</summary>
     TrackReads = 2,
+
+    /// <summary>Record the symbolic trace (target instrumented for concolic execution).</summary>
+    Symbolic = 4,
 }
 
 /// <summary>How an execution ended, as reported by the agent.</summary>

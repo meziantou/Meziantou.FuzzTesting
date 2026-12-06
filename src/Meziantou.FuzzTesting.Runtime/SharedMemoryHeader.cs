@@ -4,7 +4,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 
 /// <summary>
 /// Header at the start of the shared memory between the engine and the agent.
-/// Layout: header | input (int length + bytes) | coverage map | cmp log | read log | block trace.
+/// Layout: header | input (int length + bytes) | coverage map | cmp log | read log | block trace | symbolic trace.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SharedMemoryHeader
@@ -13,7 +13,7 @@ public struct SharedMemoryHeader
     public const uint ExpectedMagic = 0x5A465A4D;
 
     /// <summary>Incremented on every incompatible change of the layout.</summary>
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     public uint Magic;
     public int Version;
@@ -37,6 +37,11 @@ public struct SharedMemoryHeader
     /// <summary>Size of the block trace bitmap in bytes (a power of 2), 0 if none.</summary>
     public int BlockTraceSize;
 
-    public int Reserved0;
-    public long Reserved1;
+    /// <summary>Offset of the symbolic trace (see <see cref="SymbolicTraceHeader"/>), 0 if none.</summary>
+    public int SymbolicOffset;
+
+    /// <summary>Size of the symbolic trace region in bytes, 0 if none.</summary>
+    public int SymbolicSize;
+
+    public long Reserved0;
 }

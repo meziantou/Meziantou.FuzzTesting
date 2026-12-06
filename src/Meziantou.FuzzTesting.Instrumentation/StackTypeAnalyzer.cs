@@ -177,10 +177,7 @@ internal static class StackTypeAnalyzer
                 break;
 
             case StackBehaviour.Pushi:
-                stack.Add(opCode.Code is Code.Ldind_I or Code.Ldelem_I or Code.Ldlen or Code.Ldftn or Code.Ldvirtftn or Code.Localloc
-                    or Code.Conv_I or Code.Conv_U or Code.Conv_Ovf_I or Code.Conv_Ovf_U or Code.Conv_Ovf_I_Un or Code.Conv_Ovf_U_Un or Code.Refanyval
-                    ? opCode.Code == Code.Refanyval ? StackType.Other : StackType.NativeInt
-                    : StackType.Int32);
+                stack.Add(GetPushiType(opCode.Code));
                 break;
 
             case StackBehaviour.Pushi8:
@@ -232,7 +229,21 @@ internal static class StackTypeAnalyzer
         return true;
     }
 
-    private static int GetPopCount(MethodDefinition method, Instruction instruction, int stackSize)
+    /// <summary>
+    /// The type pushed by an instruction declared as pushing a "native int" in the opcode table. The table predates
+    /// the distinction: object references (<c>isinst</c>), managed pointers (<c>ldloca</c>, <c>ldflda</c>, ...) and
+    /// handles (<c>ldtoken</c>) are also declared that way.
+    /// </summary>
+    private static StackType GetPushiType(Code code) => code switch
+    {
+        Code.Isinst or Code.Ldloca or Code.Ldloca_S or Code.Ldarga or Code.Ldarga_S or Code.Ldflda or Code.Ldsflda or Code.Ldelema or Code.Unbox
+            or Code.Ldtoken or Code.Refanyval or Code.Refanytype or Code.Arglist => StackType.Other,
+        Code.Ldind_I or Code.Ldelem_I or Code.Ldlen or Code.Ldftn or Code.Ldvirtftn or Code.Localloc
+            or Code.Conv_I or Code.Conv_U or Code.Conv_Ovf_I or Code.Conv_Ovf_U or Code.Conv_Ovf_I_Un or Code.Conv_Ovf_U_Un => StackType.NativeInt,
+        _ => StackType.Int32,
+    };
+
+    internal static int GetPopCount(MethodDefinition method, Instruction instruction, int stackSize)
     {
         var opCode = instruction.OpCode;
         switch (opCode.StackBehaviourPop)

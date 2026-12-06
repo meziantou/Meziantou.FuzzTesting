@@ -19,8 +19,14 @@ public sealed class InstrumentationOptions
     /// </summary>
     public bool TraceBlocks { get; set; }
 
+    /// <summary>
+    /// Instrument for concolic execution instead of coverage: integer operations and branches are tracked symbolically
+    /// (see <c>Meziantou.FuzzTesting.Runtime.Symbolic</c>). Much slower; used to explore the paths of selected inputs.
+    /// </summary>
+    public bool Symbolic { get; set; }
+
     /// <summary>Write a <c>.fuzzmap.json</c> file next to each instrumented assembly.</summary>
     public bool WriteMap { get; set; } = true;
 
-    internal string GetCacheKey() => string.Join('|', "v1", string.Join(',', Include), string.Join(',', Exclude), InstrumentComparisons, WriteMap, TraceBlocks);
+    internal string GetCacheKey() => string.Join('|', "v1", string.Join(',', Include), string.Join(',', Exclude), InstrumentComparisons, WriteMap, TraceBlocks, Symbolic);
 }

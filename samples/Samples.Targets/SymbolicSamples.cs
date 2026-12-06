@@ -1,0 +1,132 @@
+using Meziantou.FuzzTesting;
+
+namespace Samples.Targets;
+
+/// <summary>
+/// Methods for the concolic execution tests: each returns the number of nested conditions it passed. The conditions
+/// depend on the input through operations the symbolic instrumentation tracks (arithmetic, calls, fields, arrays, ...).
+/// </summary>
+public static class SymbolicSamples
+{
+    private static long s_value;
+
+    public static string[] AllMethodNames { get; } =
+    [
+        nameof(CoupledEquations), nameof(Calls), nameof(Fields), nameof(Statics), nameof(Switch), nameof(Arrays), nameof(Narrowing), nameof(Long),
+    ];
+
+    public static int CoupledEquations(int a, int b)
+    {
+        if (unchecked(a + b) == 0x2222221)
+        {
+            if (unchecked(a - b) == 0x2468AD)
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static int Calls(int a) => Scale(a) == 0x12345 ? 1 : 0;
+
+    public static int Fields(int a)
+    {
+        var holder = new Holder { Value = a };
+        holder.Value ^= 0x5555;
+        return holder.Value == 0x1234 ? 1 : 0;
+    }
+
+    public static int Statics(long a)
+    {
+        s_value = unchecked(a * 2);
+        return s_value == 0x1_0000_0002 ? 1 : 0;
+    }
+
+    public static int Switch(int a)
+    {
+        switch (unchecked(a - 1000))
+        {
+            case 0: return 1;
+            case 1: return 2;
+            case 2: return 3;
+            case 3: return 4;
+            default: return 0;
+        }
+    }
+
+    public static int Arrays(int a)
+    {
+        var values = new int[4];
+        values[2] = unchecked(a + 1);
+        return values[2] == 100 ? 1 : 0;
+    }
+
+    public static int Narrowing(int a)
+    {
+        var low = (byte)a;
+        var high = (short)(a >> 8);
+        if (low == 0xAB)
+        {
+            if (high == -2)
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static int Long(long a, long b)
+    {
+        if (unchecked((a << 4) + b) == 0x1234_5678_9ABC)
+        {
+            if (b == 12)
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static int Bytes(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Length < 4)
+            return -1;
+
+        if ((data[0] ^ data[1]) == 0x5A)
+        {
+            if (data[2] + data[3] == 0x1A3)
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static int Reads(FuzzInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var x = input.ReadInt32();
+        var y = input.ReadUInt16();
+        if (y == 0xBEEF)
+        {
+            if ((x ^ y) == 0x13371337)
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    private static int Scale(int value) => unchecked((value * 3) + 7);
+
+    private sealed class Holder
+    {
+        public int Value;
+    }
+}

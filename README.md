@@ -8,6 +8,7 @@ Coverage-guided fuzzing for .NET.
 - **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read).
 - **Comparison-guided fuzzing**: the operands of comparisons (`==`, `<`, `switch`, `string.Equals`, `StartsWith`, `SequenceEqual`…) feed a dictionary and are substituted into the input (input-to-state, like RedQueen).
 - A **constraint solver** (built-in, or Z3) flips the comparisons that mutations can't, such as `x * 3 + 7 == 0x12345678`.
+- Optional **concolic execution** (`--concolic`): a symbolic shadow of the IL evaluation stack records how integer values derive from the input, and the solver negates the branches of each path.
 - Tooling: crash minimization, corpus minimization, coverage reports, parallel workers, and a self-test of the crash detection on the current machine.
 
 ## Quick start
@@ -83,7 +84,7 @@ dotnet fuzz selftest
 
 - [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, tips.
 - [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `minimize`, `cmin`, `coverage`, `selftest`.
-- [How it works](docs/how-it-works.md): processes, instrumentation, feedback, mutations, comparisons, solver, crash detection.
+- [How it works](docs/how-it-works.md): processes, instrumentation, feedback, mutations, comparisons, solver, concolic execution, crash detection.
 
 ## Requirements
 

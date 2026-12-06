@@ -67,6 +67,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded), `BuiltIn` or `Z3`. |
+| `--concolic` | Also explore the corpus inputs with concolic execution: the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |
 | `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. |
 
 `Ctrl+C` stops fuzzing and writes the statistics.
@@ -81,7 +82,9 @@ fuzz-output/<target>/
     exception-1ad427114a7b521f.txt  The crash: kind, message, stack trace
   fuzzer-stats.json            Executions, coverage, corpus, crashes... (fuzzer-stats-<n>.json for the workers of -j)
   .instrumented/               The instrumented assemblies (reused when the target didn't change)
+  .concolic/                   The assemblies instrumented for concolic execution (with --concolic)
   .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j)
+  .work-concolic/              Shared memory and logs of the concolic agent (with --concolic)
 ```
 
 Crash kinds:
@@ -117,7 +120,7 @@ Crashes are deduplicated by kind and by the top frames of the stack trace: the h
 | `lim` | Current maximum length (it grows when the corpus stops growing). |
 | `exec/s`, `rss` | Speed and memory of the agent. |
 | `L` | Length of the input / maximum length. |
-| `MS` | Mutations that produced the input. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `SYNC` an input of another worker. |
+| `MS` | Mutations that produced the input. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `CONCOLIC` an input from concolic execution, `SYNC` an input of another worker. |
 
 ## `repro`
 

@@ -65,8 +65,8 @@ public sealed class Z3Solver : IConstraintSolver
 
         foreach (var constraint in problem.Constraints)
         {
-            var left = ToExpression(context, problem, variables, constraint.Left, constraint.Width);
-            var right = ToExpression(context, problem, variables, constraint.Right, constraint.Width);
+            var left = ToExpression(context, variables, constraint.GetLeft(problem));
+            var right = ToExpression(context, variables, constraint.GetRight(problem));
             solver.Assert(ToComparison(context, constraint.Operator, left, right));
         }
 
@@ -88,16 +88,50 @@ public sealed class Z3Solver : IConstraintSolver
         return new SolverResult(SolverStatus.Satisfiable, model);
     }
 
-    private static BitVecExpr ToExpression(Context context, SolverProblem problem, Dictionary<int, BitVecExpr> variables, LinearTerm term, int width)
+    private static BitVecExpr ToExpression(Context context, Dictionary<int, BitVecExpr> variables, SolverExpression expression)
     {
-        var constant = context.MkBV(term.Constant & BitVector.Mask(width), (uint)width);
-        if (term.IsConstant)
-            return constant;
+        switch (expression)
+        {
+            case VariableExpression variable:
+                return variables[variable.VariableId];
 
-        var variable = problem.GetVariable(term.VariableId!.Value);
-        var value = Resize(context, variables[variable.Id], variable.Width, width, term.SignExtend);
-        var product = context.MkBVMul(context.MkBV(term.Coefficient & BitVector.Mask(width), (uint)width), value);
-        return context.MkBVAdd(product, constant);
+            case ConstantExpression constant:
+                return context.MkBV(constant.Value & BitVector.Mask(constant.Width), (uint)constant.Width);
+
+            case UnaryExpression unary:
+                var operand = ToExpression(context, variables, unary.Operand);
+                return unary.Operator == UnaryOperator.Negate ? context.MkBVNeg(operand) : context.MkBVNot(operand);
+
+            case BinaryExpression binary:
+                var left = ToExpression(context, variables, binary.Left);
+                var right = ToExpression(context, variables, binary.Right);
+                return binary.Operator switch
+                {
+                    BinaryOperator.Add => context.MkBVAdd(left, right),
+                    BinaryOperator.Subtract => context.MkBVSub(left, right),
+                    BinaryOperator.Multiply => context.MkBVMul(left, right),
+                    BinaryOperator.DivideSigned => context.MkBVSDiv(left, right),
+                    BinaryOperator.DivideUnsigned => context.MkBVUDiv(left, right),
+                    BinaryOperator.RemainderSigned => context.MkBVSRem(left, right),
+                    BinaryOperator.RemainderUnsigned => context.MkBVURem(left, right),
+                    BinaryOperator.And => context.MkBVAND(left, right),
+                    BinaryOperator.Or => context.MkBVOR(left, right),
+                    BinaryOperator.Xor => context.MkBVXOR(left, right),
+                    BinaryOperator.ShiftLeft => context.MkBVSHL(left, right),
+                    BinaryOperator.ShiftRightSigned => context.MkBVASHR(left, right),
+                    _ => context.MkBVLSHR(left, right),
+                };
+
+            case ExtendExpression extend:
+                return Resize(context, ToExpression(context, variables, extend.Operand), extend.Operand.Width, extend.TargetWidth, extend.Signed);
+
+            case ConditionExpression condition:
+                var comparison = ToComparison(context, condition.Operator, ToExpression(context, variables, condition.Left), ToExpression(context, variables, condition.Right));
+                return (BitVecExpr)context.MkITE(comparison, context.MkBV(1, (uint)condition.Width), context.MkBV(0, (uint)condition.Width));
+
+            default:
+                throw new ArgumentException("Unsupported expression " + expression.GetType().Name, nameof(expression));
+        }
     }
 
     private static BitVecExpr Resize(Context context, BitVecExpr expr, int fromWidth, int toWidth, bool signExtend)

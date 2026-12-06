@@ -146,10 +146,23 @@ public static class BitVector
 
     public static bool IsSatisfied(SolverConstraint constraint, SolverProblem problem, IReadOnlyDictionary<int, ulong> assignment)
     {
-        var left = Evaluate(constraint.Left, constraint.Width, problem, assignment);
-        var right = Evaluate(constraint.Right, constraint.Width, problem, assignment);
-        return Compare(constraint.Operator, left, right, constraint.Width);
+        ArgumentNullException.ThrowIfNull(constraint);
+        return Compare(constraint.Operator, constraint.GetLeft(problem).Evaluate(assignment), constraint.GetRight(problem).Evaluate(assignment), constraint.Width);
     }
+
+    public static string GetSymbol(ComparisonOperator op) => op switch
+    {
+        ComparisonOperator.Equal => "==",
+        ComparisonOperator.NotEqual => "!=",
+        ComparisonOperator.LessThan => "<",
+        ComparisonOperator.LessThanOrEqual => "<=",
+        ComparisonOperator.GreaterThan => ">",
+        ComparisonOperator.GreaterThanOrEqual => ">=",
+        ComparisonOperator.LessThanUnsigned => "<u",
+        ComparisonOperator.LessThanOrEqualUnsigned => "<=u",
+        ComparisonOperator.GreaterThanUnsigned => ">u",
+        _ => ">=u",
+    };
 
     /// <summary>Returns <see langword="true"/> if the value is in the range of the variable.</summary>
     public static bool IsInRange(SolverVariable variable, ulong value)

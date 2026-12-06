@@ -102,7 +102,15 @@ internal sealed unsafe class AgentHost
             var start = Stopwatch.GetTimestamp();
             try
             {
-                invoker.InvokeAndWait(fuzzInput);
+                if ((flags & RunFlags.Symbolic) != 0)
+                {
+                    SymbolicExecution.Run(invoker, fuzzInput);
+                }
+                else
+                {
+                    invoker.InvokeAndWait(fuzzInput);
+                }
+
                 report.Outcome = ExecutionOutcome.Success;
             }
             catch (OutOfMemoryException ex)

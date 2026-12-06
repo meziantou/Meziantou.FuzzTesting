@@ -130,6 +130,7 @@ internal sealed class CliApplication
         var keepGoing = new Option<bool>("--keep-going") { Description = "Keep fuzzing after a crash (each unique crash is saved)." };
         var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
         var noSolver = new Option<bool>("--no-solver") { Description = "Don't solve the comparisons that mutations don't flip." };
+        var concolic = new Option<bool>("--concolic") { Description = "Also explore the paths of the corpus inputs with concolic execution (slower; requires the solver)." };
         var solver = new Option<SolverKind>("--solver") { Description = "Solver: Auto (built-in, then Z3 when available), BuiltIn or Z3. Set Z3_LIBRARY_PATH to use a libz3 not shipped for this platform.", DefaultValueFactory = _ => SolverKind.Auto };
         var jobs = new Option<int>("--jobs", "-j") { Description = "Number of workers fuzzing in parallel, sharing the corpus.", DefaultValueFactory = _ => 1 };
 
@@ -150,6 +151,7 @@ internal sealed class CliApplication
         command.Options.Add(keepGoing);
         command.Options.Add(noCmpLog);
         command.Options.Add(noSolver);
+        command.Options.Add(concolic);
         command.Options.Add(solver);
         command.Options.Add(jobs);
         AddLimitOptions(command);
@@ -191,6 +193,7 @@ internal sealed class CliApplication
                 StopOnFirstCrash = !parseResult.GetValue(keepGoing),
                 UseCmpLog = !parseResult.GetValue(noCmpLog),
                 UseSolver = !parseResult.GetValue(noSolver),
+                Concolic = parseResult.GetValue(concolic),
                 Solver = parseResult.GetValue(solver),
                 Jobs = parseResult.GetValue(jobs),
                 Log = _output.WriteLine,

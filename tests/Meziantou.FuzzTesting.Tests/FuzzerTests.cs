@@ -276,6 +276,71 @@ public sealed class FuzzerTests : IDisposable
 
     private const long ArithmeticBudget = 30_000;
 
+    private const long ConcolicBudget = 20_000;
+
+    private FuzzerOptions CreateConcolicOptions(bool concolic) => new()
+    {
+        TargetAssemblyPath = _targetPath,
+        TargetName = "FuzzingTargets.CoupledEquations",
+        OutputDirectory = Path.Combine(_directory, "output"),
+        MaxExecutions = ConcolicBudget,
+        MaxTime = TimeSpan.FromMinutes(3),
+        Seed = 1,
+        StopOnFirstCrash = true,
+        Concolic = concolic,
+        Log = line =>
+        {
+            lock (_log)
+            {
+                _log.Add(line);
+                TestContext.Current.TestOutputHelper?.WriteLine(line);
+            }
+        },
+    };
+
+    [Fact]
+    public void CoupledEquations_IsFound_WithConcolicExecution()
+    {
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the coupled equations solution", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ConcolicTraces >= 1, $"{result.Stats.ConcolicTraces} traces");
+        Assert.True(result.Stats.ConcolicSolved >= 1, $"{result.Stats.ConcolicSolved} solved");
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+        Assert.True(result.Stats.Executions < 5_000, $"Found in {result.Stats.Executions} executions");
+        Assert.Contains(_log, line => line.Contains("INFO: Concolic execution: enabled", StringComparison.Ordinal));
+        Assert.True(File.Exists(Path.Combine(_directory, "output", ".concolic", Path.GetFileName(_targetPath))));
+    }
+
+    [Fact]
+    public void CoupledEquations_IsNotFound_WithoutConcolicExecution()
+    {
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: false), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal(0, result.Stats.ConcolicTraces);
+        Assert.DoesNotContain(_log, line => line.Contains("Concolic", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Concolic_WithoutSolver_Warns()
+    {
+        var options = CreateConcolicOptions(concolic: true);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = 200,
+            Concolic = true,
+            UseSolver = false,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(0, result.Stats.ConcolicTraces);
+        Assert.Contains(_log, line => line.Contains("WARNING: concolic execution is disabled: it requires the solver", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void MissingTarget_Throws()
     {

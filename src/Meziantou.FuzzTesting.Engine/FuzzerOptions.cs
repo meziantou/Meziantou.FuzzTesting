@@ -67,6 +67,13 @@ public sealed class FuzzerOptions
     /// <summary>Maximum duration of one solver query.</summary>
     public TimeSpan SolverTimeout { get; init; } = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>
+    /// Explore the paths of the corpus inputs with concolic execution: the target is also instrumented to track how
+    /// integer values derive from the input, and the solver negates the branches of each path to reach new ones.
+    /// Slower than the other stages; requires <see cref="UseSolver"/> and <see cref="Instrument"/>.
+    /// </summary>
+    public bool Concolic { get; init; }
+
     /// <summary>Maximum number of mutations stacked on an input before it is replaced.</summary>
     public int MutationDepth { get; init; } = 5;
 
@@ -118,6 +125,7 @@ public sealed class FuzzerOptions
             UseSolver = UseSolver,
             Solver = Solver,
             SolverTimeout = SolverTimeout,
+            Concolic = Concolic,
             MutationDepth = MutationDepth,
             StatusInterval = StatusInterval,
             AgentPath = AgentPath,

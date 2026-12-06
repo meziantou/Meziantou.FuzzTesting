@@ -91,6 +91,18 @@ public sealed class FuzzerStats
 
     public long SolverSuccesses { get; set; }
 
+    /// <summary>Executions of the concolic agent (symbolic traces of corpus inputs).</summary>
+    public long ConcolicTraces { get; set; }
+
+    /// <summary>Branch outcomes the concolic stage tried to reach.</summary>
+    public long ConcolicTargets { get; set; }
+
+    /// <summary>Branch outcomes for which the solver found an input.</summary>
+    public long ConcolicSolved { get; set; }
+
+    /// <summary>Inputs from the concolic stage that were added to the corpus or crashed.</summary>
+    public long ConcolicNewInputs { get; set; }
+
     /// <summary>The number of workers (<see cref="FuzzerOptions.Jobs"/>).</summary>
     public int Workers { get; set; } = 1;
 }

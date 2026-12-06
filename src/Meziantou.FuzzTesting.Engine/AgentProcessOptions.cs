@@ -25,6 +25,12 @@ public sealed class AgentProcessOptions
     /// <summary>Size in bytes of the block trace bitmap (a power of 2), for targets instrumented with <c>TraceBlocks</c>. 0: disabled.</summary>
     public int BlockTraceSize { get; init; }
 
+    /// <summary>Capacity of the symbolic trace in nodes, for targets instrumented with <c>Symbolic</c>. 0: disabled.</summary>
+    public int SymbolicNodeCapacity { get; init; }
+
+    /// <summary>Capacity of the symbolic trace in branches.</summary>
+    public int SymbolicBranchCapacity { get; init; }
+
     /// <summary>Maximum duration of one execution. <see langword="null"/>: the target's setting, or 10 seconds.</summary>
     public TimeSpan? Timeout { get; init; }
 

@@ -146,6 +146,24 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_Concolic_FindsCoupledEquations()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.CoupledEquations", "--output", _directory.GetPath("output"), "--runs", "20000", "--seed", "1", "--concolic");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("INFO: Concolic execution: enabled", output, StringComparison.Ordinal);
+        Assert.Contains("Found the coupled equations solution", output, StringComparison.Ordinal);
+        Assert.Matches(@"INFO: Concolic: [1-9]\d* trace\(s\)", output);
+    }
+
+    [Fact]
+    public async Task Run_Concolic_NoSolver_Warns()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.CoupledEquations", "--output", _directory.GetPath("output"), "--runs", "100", "--concolic", "--no-solver");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("WARNING: concolic execution is disabled: it requires the solver", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Run_Z3NotAvailable_Fails()
     {
         Assert.SkipWhen(Meziantou.FuzzTesting.Solver.Z3Solver.IsAvailable(out _), "Z3 is available");

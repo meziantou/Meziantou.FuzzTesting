@@ -48,20 +48,103 @@ public readonly record struct LinearTerm(int? VariableId, ulong Coefficient, ulo
     public bool IsConstant => VariableId is null || Coefficient == 0;
 }
 
-/// <summary>A constraint that must hold: <c>Left Operator Right</c> on <see cref="Width"/>-bit values.</summary>
-public sealed record SolverConstraint(ComparisonOperator Operator, int Width, LinearTerm Left, LinearTerm Right)
+/// <summary>
+/// A constraint that must hold: <c>Left Operator Right</c> on <see cref="Width"/>-bit values. The operands are
+/// either linear terms (<see cref="Left"/>, <see cref="Right"/>) or expressions (<see cref="LeftExpression"/>,
+/// <see cref="RightExpression"/>); <see cref="GetLeft"/> and <see cref="GetRight"/> return them as expressions.
+/// </summary>
+public sealed class SolverConstraint
 {
+    public SolverConstraint(ComparisonOperator @operator, int width, LinearTerm left, LinearTerm right)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(width, 64);
+        Operator = @operator;
+        Width = width;
+        Left = left;
+        Right = right;
+    }
+
+    public SolverConstraint(ComparisonOperator @operator, SolverExpression left, SolverExpression right)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        if (left.Width != right.Width)
+            throw new ArgumentException($"The operands must have the same width ({left.Width} and {right.Width})", nameof(right));
+
+        Operator = @operator;
+        Width = left.Width;
+        LeftExpression = left;
+        RightExpression = right;
+    }
+
+    public ComparisonOperator Operator { get; }
+
+    public int Width { get; }
+
+    /// <summary>The left operand, for a linear constraint.</summary>
+    public LinearTerm Left { get; }
+
+    /// <summary>The right operand, for a linear constraint.</summary>
+    public LinearTerm Right { get; }
+
+    /// <summary>The left operand, for a constraint built from expressions.</summary>
+    public SolverExpression? LeftExpression { get; }
+
+    /// <summary>The right operand, for a constraint built from expressions.</summary>
+    public SolverExpression? RightExpression { get; }
+
     public IEnumerable<int> Variables
     {
         get
         {
+            if (LeftExpression is not null)
+            {
+                var variables = new SortedSet<int>();
+                LeftExpression.CollectVariables(variables);
+                RightExpression!.CollectVariables(variables);
+                return variables;
+            }
+
+            var result = new List<int>(2);
             if (!Left.IsConstant)
-                yield return Left.VariableId!.Value;
+                result.Add(Left.VariableId!.Value);
 
             if (!Right.IsConstant && Right.VariableId != Left.VariableId)
-                yield return Right.VariableId!.Value;
+                result.Add(Right.VariableId!.Value);
+
+            return result;
         }
     }
+
+    public SolverExpression GetLeft(SolverProblem problem) => LeftExpression ?? ToExpression(Left, problem);
+
+    public SolverExpression GetRight(SolverProblem problem) => RightExpression ?? ToExpression(Right, problem);
+
+    /// <summary>The constraint that holds when this one does not.</summary>
+    public SolverConstraint Negate() => LeftExpression is not null
+        ? new SolverConstraint(BitVector.Negate(Operator), LeftExpression, RightExpression!)
+        : new SolverConstraint(BitVector.Negate(Operator), Width, Left, Right);
+
+    public override string ToString() => LeftExpression is not null
+        ? LeftExpression + " " + BitVector.GetSymbol(Operator) + " " + RightExpression
+        : Format(Left) + " " + BitVector.GetSymbol(Operator) + " " + Format(Right) + " (" + Width.ToString(System.Globalization.CultureInfo.InvariantCulture) + " bits)";
+
+    private SolverExpression ToExpression(LinearTerm term, SolverProblem problem)
+    {
+        var constant = SolverExpression.Constant(term.Constant, Width);
+        if (term.IsConstant)
+            return constant;
+
+        var variable = problem.GetVariable(term.VariableId!.Value);
+        var value = SolverExpression.Variable(variable.Id, variable.Width).Resize(Width, term.SignExtend);
+        var product = (term.Coefficient & BitVector.Mask(Width)) == 1 ? value : SolverExpression.Constant(term.Coefficient, Width) * value;
+        return (term.Constant & BitVector.Mask(Width)) == 0 ? product : product + constant;
+    }
+
+    private static string Format(LinearTerm term) => term.IsConstant
+        ? "0x" + term.Constant.ToString("X", System.Globalization.CultureInfo.InvariantCulture)
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{term.Coefficient}*{(term.SignExtend ? "sext" : "zext")}(v{term.VariableId}) + 0x{term.Constant:X}");
 }
 
 public sealed class SolverProblem

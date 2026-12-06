@@ -25,6 +25,9 @@ public sealed class Fuzzer : IDisposable
     private const long SolverCheckInterval = 1_000;
     private const string InputToStateStage = "I2S";
     private const string SolverStage = "SOLVE";
+    private const string ConcolicStage = "CONCOLIC";
+    private const int SymbolicNodeCapacity = 256 * 1024;
+    private const int SymbolicBranchCapacity = 16 * 1024;
 
     private readonly FuzzerOptions _options;
     private readonly Action<string> _log;
@@ -60,6 +63,12 @@ public sealed class Fuzzer : IDisposable
     private readonly BranchSolver? _branchSolver;
     private PendingSolve? _pendingSolve;
     private long _nextSolverCheck;
+    private ConcolicExplorer? _concolicExplorer;
+    private readonly AgentProcessOptions? _concolicAgentOptions;
+    private AgentProcess? _concolicAgent;
+    private readonly Queue<CorpusEntry> _concolicQueue = new();
+    private PendingConcolic? _pendingConcolic;
+    private readonly string? _concolicWarning;
     private readonly HashSet<string> _knownCorpusFiles = new(StringComparer.Ordinal);
     private TimeSpan _lastCorpusSync;
     private long _stageNewInputs;
@@ -75,10 +84,13 @@ public sealed class Fuzzer : IDisposable
         if (!File.Exists(targetPath))
             throw new FileNotFoundException("The target assembly does not exist", targetPath);
 
-        if (options.UseSolver && options.UseCmpLog)
+        if (options.UseSolver && (options.UseCmpLog || options.Concolic))
         {
             _solver = ConstraintSolvers.Create(options.Solver, out _solverWarning);
-            _branchSolver = new BranchSolver();
+            if (options.UseCmpLog)
+            {
+                _branchSolver = new BranchSolver();
+            }
         }
 
         _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? Path.Combine("fuzz-output", options.TargetName ?? Path.GetFileNameWithoutExtension(targetPath)));
@@ -87,6 +99,7 @@ public sealed class Fuzzer : IDisposable
         _statsPath = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? "fuzzer-stats.json" : string.Create(CultureInfo.InvariantCulture, $"fuzzer-stats-{options.WorkerIndex}.json"));
         Directory.CreateDirectory(_outputDirectory);
 
+        var originalTargetPath = targetPath;
         if (options.Instrument)
         {
             targetPath = InstrumentTarget(targetPath);
@@ -108,6 +121,23 @@ public sealed class Fuzzer : IDisposable
         foreach (var (key, value) in options.EnvironmentVariables)
         {
             agentOptions.EnvironmentVariables[key] = value;
+        }
+
+        if (options.Concolic)
+        {
+            if (_solver is null)
+            {
+                _concolicWarning = "concolic execution is disabled: it requires the solver";
+            }
+            else if (!options.Instrument)
+            {
+                _concolicWarning = "concolic execution is disabled: it requires the fuzzer to instrument the target";
+            }
+            else
+            {
+                _concolicAgentOptions = CreateConcolicAgentOptions(originalTargetPath, agentOptions);
+                _concolicExplorer = new ConcolicExplorer();
+            }
         }
 
         _agent = AgentProcess.Start(agentOptions);
@@ -189,6 +219,14 @@ public sealed class Fuzzer : IDisposable
         }
 
         _log("INFO: Solver: " + (_solver?.Name ?? "disabled"));
+        if (_concolicWarning is not null)
+        {
+            _log("WARNING: " + _concolicWarning);
+        }
+        else if (_concolicExplorer is not null)
+        {
+            _log("INFO: Concolic execution: enabled");
+        }
 
         LoadSeeds();
         _currentMaxLength = Math.Clamp(Math.Max(4, _corpus.MaxEntrySize), 1, _maxLength);
@@ -220,6 +258,11 @@ public sealed class Fuzzer : IDisposable
         }
 
         PrintStatus("DONE");
+        if (_concolicExplorer is not null)
+        {
+            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic: {_stats.ConcolicTraces} trace(s), {_stats.ConcolicTargets} branch(es) targeted, {_stats.ConcolicSolved} solved, {_stats.ConcolicNewInputs} new input(s)"));
+        }
+
         var stopReason = _stopReason ?? FuzzerStopReason.Canceled;
         _log("INFO: Stopped: " + stopReason + ", " + _crashes.Crashes.Count.ToString(CultureInfo.InvariantCulture) + " unique crash(es)");
         WriteStats();
@@ -234,7 +277,11 @@ public sealed class Fuzzer : IDisposable
         };
     }
 
-    public void Dispose() => _agent.Dispose();
+    public void Dispose()
+    {
+        _agent.Dispose();
+        _concolicAgent?.Dispose();
+    }
 
     private string InstrumentTarget(string targetPath) => TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".instrumented"), _options.Instrumentation, _log);
 
@@ -308,6 +355,9 @@ public sealed class Fuzzer : IDisposable
             RunInputToState(pending.Entry, pending.Comparisons);
             return;
         }
+
+        if (_concolicExplorer is not null && RunConcolic())
+            return;
 
         if (_branchSolver is not null && RunSolver())
             return;
@@ -411,6 +461,10 @@ public sealed class Fuzzer : IDisposable
 
         var reads = _agent.Memory.ReadLog;
         entry.ReadLog = reads.IsEmpty ? null : reads.ToArray();
+        if (_concolicExplorer is not null)
+        {
+            _concolicQueue.Enqueue(entry);
+        }
         if (_options.UseCmpLog)
         {
             var comparisons = ReadCmpLog();
@@ -634,6 +688,181 @@ public sealed class Fuzzer : IDisposable
     }
 
     private sealed record PendingSolve(ComparisonSite Site, CorpusEntry Entry, Task<SolverResult> Task);
+
+    private sealed record PendingConcolic(CorpusEntry Entry, Task<ConcolicResult> Task);
+
+    private sealed record ConcolicResult(List<byte[]> Candidates, int Solved);
+
+    private AgentProcessOptions CreateConcolicAgentOptions(string targetPath, AgentProcessOptions agentOptions)
+    {
+        var instrumentation = new InstrumentationOptions
+        {
+            InstrumentComparisons = _options.Instrumentation.InstrumentComparisons,
+            WriteMap = false,
+            Symbolic = true,
+        };
+
+        foreach (var include in _options.Instrumentation.Include)
+        {
+            instrumentation.Include.Add(include);
+        }
+
+        foreach (var exclude in _options.Instrumentation.Exclude)
+        {
+            instrumentation.Exclude.Add(exclude);
+        }
+
+        var symbolicTargetPath = TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".concolic"), instrumentation, _log);
+        var result = new AgentProcessOptions
+        {
+            TargetAssemblyPath = symbolicTargetPath,
+            TargetName = agentOptions.TargetName,
+            AgentPath = agentOptions.AgentPath,
+            WorkDirectory = agentOptions.WorkDirectory + "-concolic",
+            MaxInputLength = agentOptions.MaxInputLength,
+            Timeout = agentOptions.Timeout,
+            MemoryLimitMB = agentOptions.MemoryLimitMB,
+            MallocLimitMB = agentOptions.MallocLimitMB,
+            StackSizeKB = agentOptions.StackSizeKB,
+            SymbolicNodeCapacity = SymbolicNodeCapacity,
+            SymbolicBranchCapacity = SymbolicBranchCapacity,
+            Log = agentOptions.Log,
+        };
+
+        foreach (var (key, value) in agentOptions.EnvironmentVariables)
+        {
+            result.EnvironmentVariables[key] = value;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Runs the inputs found by the pending concolic query, or traces the next corpus entry and starts solving its
+    /// branches in the background. Returns <see langword="false"/> when there is nothing to do.
+    /// </summary>
+    private bool RunConcolic()
+    {
+        if (_pendingConcolic is { } pending)
+        {
+            if (!pending.Task.IsCompleted)
+                return false;
+
+            _pendingConcolic = null;
+            ApplyConcolicResult(pending);
+            return true;
+        }
+
+        if (!_concolicQueue.TryDequeue(out var entry))
+            return false;
+
+        StartConcolic(entry);
+        return true;
+    }
+
+    private void StartConcolic(CorpusEntry entry)
+    {
+        AgentProcess agent;
+        try
+        {
+            agent = _concolicAgent ??= AgentProcess.Start(_concolicAgentOptions!);
+        }
+        catch (Exception ex) when (ex is FuzzerException or IOException or InvalidOperationException or TimeoutException)
+        {
+            _log("WARNING: concolic execution is disabled: the agent cannot start: " + ex.Message);
+            _concolicExplorer = null;
+            _concolicQueue.Clear();
+            return;
+        }
+
+        _stage = ConcolicStage;
+        try
+        {
+            var result = agent.Run(entry.Data, RunFlags.Symbolic | RunFlags.TrackReads);
+            _stats.ConcolicTraces++;
+            if (result.IsCrash)
+                return;
+
+            var trace = ConcolicTrace.Read(agent.Memory);
+            if (trace is null)
+                return;
+
+            var reads = agent.Memory.ReadLog.ToArray();
+            var targets = _concolicExplorer!.GetTargets(trace, entry.Data, reads);
+            if (targets.Count == 0)
+                return;
+
+            _stats.ConcolicTargets += targets.Count;
+            var solver = _solver!;
+            var timeout = _options.SolverTimeout;
+            var maxLength = _maxLength;
+            var data = entry.Data;
+            var cancellationToken = _cancellationToken;
+            var task = Task.Run(() =>
+            {
+                var candidates = new List<byte[]>();
+                var solved = 0;
+                foreach (var target in targets)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        break;
+
+                    var solution = solver.Solve(target.Problem, timeout, cancellationToken);
+                    if (solution is not { Status: SolverStatus.Satisfiable, Model: { } model })
+                        continue;
+
+                    solved++;
+                    var candidate = ConcolicExplorer.ApplyModel(data, reads, target, model);
+                    if (candidate is not null && candidate.Length <= maxLength && !candidates.Exists(c => c.AsSpan().SequenceEqual(candidate)))
+                    {
+                        candidates.Add(candidate);
+                    }
+                }
+
+                return new ConcolicResult(candidates, solved);
+            }, CancellationToken.None);
+
+            _pendingConcolic = new PendingConcolic(entry, task);
+        }
+        finally
+        {
+            _stage = null;
+        }
+    }
+
+    private void ApplyConcolicResult(PendingConcolic pending)
+    {
+        ConcolicResult result;
+        try
+        {
+            result = pending.Task.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            _log("WARNING: the solver failed: " + ex.Message);
+            return;
+        }
+
+        _stats.ConcolicSolved += result.Solved;
+        _stage = ConcolicStage;
+        try
+        {
+            foreach (var candidate in result.Candidates)
+            {
+                if (ShouldStop())
+                    break;
+
+                if (RunAndProcess(candidate, pending.Entry, isSeed: false) != false)
+                {
+                    _stats.ConcolicNewInputs++;
+                }
+            }
+        }
+        finally
+        {
+            _stage = null;
+        }
+    }
 
     private void HandleCrash(ReadOnlySpan<byte> data, CrashInfo crash)
     {

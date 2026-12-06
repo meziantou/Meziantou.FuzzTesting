@@ -5,14 +5,19 @@ using Meziantou.FuzzTesting.Instrumentation;
 namespace Meziantou.FuzzTesting.Tests;
 
 /// <summary>Instruments Samples.Targets once and loads it in a separate load context.</summary>
-public sealed class InstrumentedSamples : IDisposable
+public class InstrumentedSamples : IDisposable
 {
     public InstrumentedSamples()
+        : this(options: null)
+    {
+    }
+
+    protected InstrumentedSamples(InstrumentationOptions? options)
     {
         Directory = System.IO.Directory.CreateTempSubdirectory("fuzz-instrumentation-").FullName;
         var source = typeof(Samples.Targets.InstrumentationSamples).Assembly.Location;
         var output = Path.Combine(Directory, Path.GetFileName(source));
-        Result = new AssemblyInstrumenter().InstrumentAssembly(source, output);
+        Result = new AssemblyInstrumenter().InstrumentAssembly(source, output, options);
         LoadContext = new IsolatedLoadContext(Directory);
         Assembly = LoadContext.LoadFromAssemblyPath(output);
         MapPath = Path.ChangeExtension(output, null) + InstrumentationMap.FileExtension;
@@ -33,6 +38,7 @@ public sealed class InstrumentedSamples : IDisposable
 
     public void Dispose()
     {
+        GC.SuppressFinalize(this);
         LoadContext.Unload();
         try
         {
@@ -58,5 +64,14 @@ public sealed class InstrumentedSamples : IDisposable
             var path = Path.Combine(directory, assemblyName.Name + ".dll");
             return File.Exists(path) ? LoadFromAssemblyPath(path) : null;
         }
+    }
+}
+
+/// <summary>Samples.Targets instrumented for concolic execution.</summary>
+public sealed class SymbolicInstrumentedSamples : InstrumentedSamples
+{
+    public SymbolicInstrumentedSamples()
+        : base(new InstrumentationOptions { Symbolic = true })
+    {
     }
 }

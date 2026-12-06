@@ -86,6 +86,11 @@ public static unsafe class FuzzRuntime
         {
             AttachBlockTrace(pointer + header->BlockTraceOffset, header->BlockTraceSize);
         }
+
+        if (header->SymbolicSize > 0)
+        {
+            Symbolic.Attach((SymbolicTraceHeader*)(pointer + header->SymbolicOffset));
+        }
     }
 
     /// <summary>Uses the given memory for the block trace bitmap (see <see cref="Coverage.HitTraced"/>).</summary>
@@ -112,6 +117,7 @@ public static unsafe class FuzzRuntime
         IsAttached = false;
         BlockTrace = DummyBlockTrace;
         BlockTraceBitMask = 0;
+        Symbolic.Detach();
 
         if (s_view is not null)
         {

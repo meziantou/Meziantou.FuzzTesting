@@ -78,6 +78,20 @@ public static class FuzzingTargets
         }
     }
 
+    /// <summary>
+    /// Each comparison depends on both values: the comparison-guided solver can't model them (it fits one field at a
+    /// time), concolic execution tracks the expressions and solves them.
+    /// </summary>
+    [FuzzTarget]
+    public static void CoupledEquations(int a, int b)
+    {
+        if (unchecked(a + b) == 0x2222221)
+        {
+            if (unchecked(a - b) == 0x2468AD)
+                throw new InvalidOperationException("Found the coupled equations solution");
+        }
+    }
+
     /// <summary>A switch on a value read from the input.</summary>
     [FuzzTarget]
     public static void Switch(FuzzInput input)

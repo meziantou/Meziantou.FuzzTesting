@@ -112,6 +112,10 @@ internal static class ParallelFuzzer
             InputToStateNewInputs = stats.Sum(s => s.InputToStateNewInputs),
             SolverAttempts = stats.Sum(s => s.SolverAttempts),
             SolverSuccesses = stats.Sum(s => s.SolverSuccesses),
+            ConcolicTraces = stats.Sum(s => s.ConcolicTraces),
+            ConcolicTargets = stats.Sum(s => s.ConcolicTargets),
+            ConcolicSolved = stats.Sum(s => s.ConcolicSolved),
+            ConcolicNewInputs = stats.Sum(s => s.ConcolicNewInputs),
             Workers = results.Length,
         };
 

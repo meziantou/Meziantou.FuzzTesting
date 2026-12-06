@@ -82,7 +82,17 @@ The comparison log contains, for each comparison executed, its site, its kind, i
 
 The solver runs on a background task, so it doesn't slow down the mutations. Opaque operands (hashes, values from a table) are not solved: the other strategies may find them.
 
-Full concolic execution (a symbolic shadow of the IL evaluation stack, to build the path conditions of any branch) is planned but not implemented.
+## Concolic execution
+
+The solver above models one field per operand. With `--concolic`, the fuzzer also runs **concolic execution**: concrete execution of an input, plus a symbolic record of how integer values derive from it. Conditions on several fields (`a + b == 0x2222221 && a - b == 0x2468AD`), or on values computed across method calls, fields and arrays, can then be solved.
+
+**Instrumentation.** The target is instrumented a second time, into `.concolic/`, in a separate mode (no coverage, no comparison log). Each frame gets a **shadow**: one slot per argument, local and evaluation stack position (known statically from a stack type analysis). A slot holds an expression node, or 0 when the value is concrete. The integer instructions (`add`, `mul`, `xor`, shifts, conversions, comparisons, `ldelem`/`stelem`…) are replaced by calls that compute the concrete result and create the node. Each branch on a value that depends on the input (`brtrue`, `beq`, `blt`…, `switch`) records the node and the outcome. Calls pass the argument nodes to the callee and get the return node back; class fields, static fields and arrays have shadows too. The values read from the `FuzzInput` (and the typed parameters) are the variables: an integer read, or a byte of a byte array read. Everything else (floats, strings, spans, framework code) is concrete.
+
+**Trace.** The nodes and branches are written into a region of the shared memory of a second agent, started on first use. Each new corpus input is traced once.
+
+**Exploration** (generational search, like SAGE): for each branch of the trace whose other outcome was never seen, a problem is built: the negated branch, plus the branches before it that share variables with it (the path prefix, at most 64). Each branch outcome is targeted at most three times. The problems are solved on a background task (built-in solver, then Z3), and the solutions are written into the input: bytes in place, integer fields re-encoded with the read log. The new inputs are run (`CONCOLIC`), and those with new coverage are added to the corpus, then traced in turn.
+
+Concolic execution is much slower per execution than fuzzing, but it runs once per corpus input. The other stages keep running while the solver works.
 
 ## Crash detection
 

@@ -39,6 +39,11 @@ internal sealed class RuntimeReferences
         InstrumentedAttributeConstructor = new MethodReference(".ctor", module.TypeSystem.Void, attributeType) { HasThis = true };
     }
 
+    private SymbolicReferences? _symbolic;
+
+    /// <summary>The hooks used for concolic execution.</summary>
+    public SymbolicReferences Symbolic => _symbolic ??= new SymbolicReferences(_module, _runtimeAssembly);
+
     public MethodReference CoverageHit { get; }
 
     public MethodReference Compare4 { get; }

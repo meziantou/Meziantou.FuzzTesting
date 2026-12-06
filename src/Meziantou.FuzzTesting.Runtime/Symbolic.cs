@@ -1,0 +1,1109 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Meziantou.FuzzTesting.Runtime;
+
+/// <summary>
+/// Hooks called by code instrumented for concolic execution. Alongside the concrete execution, they keep a shadow of
+/// the evaluation stack, the arguments and the locals of each method: the symbolic expression of each value computed
+/// from the input (0 for a value that doesn't depend on it). Branches on such values are recorded with their
+/// expression in the symbolic trace, so the engine can solve the path condition with one branch negated.
+/// </summary>
+/// <remarks>
+/// Slots are addressed relative to the frame of the current method: the arguments, then the locals, then the
+/// evaluation stack (the instrumenter knows the depth of the stack at each instruction). The hooks that replace an
+/// IL instruction compute its concrete result with the same semantics (including exceptions).
+/// Recording only happens on the thread that called <see cref="BeginExecution"/>; elsewhere the hooks only compute the
+/// concrete values.
+/// </remarks>
+public static unsafe class Symbolic
+{
+    private const int MaxFrames = 1_000_000;
+
+    private static readonly SymbolicTraceHeader* DummyTrace = CreateDummyTrace();
+    private static SymbolicTraceHeader* s_trace = DummyTrace;
+
+    [ThreadStatic]
+    private static State? t_state;
+
+    /// <summary>The region the expressions and branches are written to.</summary>
+    public static SymbolicTraceHeader* Trace => s_trace;
+
+    /// <summary><see langword="true"/> when the current thread records the symbolic trace.</summary>
+    public static bool IsRecording => t_state is not null;
+
+    /// <summary>Uses the given region (initialized with <see cref="SymbolicTraceHeader.Initialize"/>) for the trace.</summary>
+    public static void Attach(SymbolicTraceHeader* trace) => s_trace = trace is null ? DummyTrace : trace;
+
+    public static void Detach() => s_trace = DummyTrace;
+
+    /// <summary>Clears the trace and starts recording on the current thread.</summary>
+    /// <param name="readCount">Returns the number of reads done on the input so far, to find the read a <c>FuzzInput</c> method just did.</param>
+    public static void BeginExecution(Func<int>? readCount = null)
+    {
+        SymbolicTraceHeader.Reset(s_trace);
+        var state = new State { ReadCount = readCount };
+        state.LastReadCount = readCount?.Invoke() ?? 0;
+        t_state = state;
+    }
+
+    /// <summary>Stops recording on the current thread.</summary>
+    public static void EndExecution() => t_state = null;
+
+    /// <summary>A stable key for a method, used to match the arguments prepared by a caller with the method entered.</summary>
+    public static int GetMethodKey(string name, int argumentCount)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        var hash = 2166136261u;
+        foreach (var c in name)
+        {
+            hash = (hash ^ c) * 16777619u;
+        }
+
+        hash = (hash ^ (uint)argumentCount) * 16777619u;
+        return (int)(hash | 1); // Never 0: 0 means "no key"
+    }
+
+    /// <summary>Creates the expression of a value read from the input.</summary>
+    /// <param name="readIndex">Index of the read in the read log.</param>
+    /// <param name="width">Width of the value in bits.</param>
+    /// <param name="signed">Whether the value is extended with its sign to <paramref name="stackWidth"/>.</param>
+    /// <param name="stackWidth">Width of the value on the evaluation stack (32 or 64).</param>
+    public static int CreateInputValue(int readIndex, int width, bool signed, int stackWidth)
+    {
+        if (t_state is null || readIndex < 0)
+            return 0;
+
+        var variable = NewNode(SymbolicOp.Variable, width, left: -1, right: 0, value: readIndex);
+        return Resize(variable, stackWidth, signed);
+    }
+
+    /// <summary>Marks the bytes of an array as the bytes of a read of the input (<c>array[k]</c> is byte <c>k</c> of the read).</summary>
+    public static void RegisterInputBytes(byte[] array, int readIndex)
+    {
+        ArgumentNullException.ThrowIfNull(array);
+        var state = t_state;
+        if (state is null || readIndex < 0)
+            return;
+
+        var shadow = new int[array.Length];
+        Array.Fill(shadow, -(readIndex + 1)); // Variables created on first load
+        state.Arrays[array] = shadow;
+    }
+
+    /// <summary>Sets the expressions of the arguments of the next method entered with <paramref name="methodKey"/> (e.g. the fuzz target).</summary>
+    public static void SetArguments(ReadOnlySpan<int> nodes, int methodKey)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Prepare(nodes, methodKey);
+    }
+
+    // ---- Frames ----
+
+    /// <summary>Called at the start of an instrumented method. Returns the frame id to pass to <see cref="Restore"/>.</summary>
+    public static int Enter(int argumentCount, int frameSize, int methodKey)
+    {
+        var state = t_state;
+        if (state is null || state.FrameCount >= MaxFrames)
+            return 0;
+
+        var frameBase = state.FrameTop;
+        var frameTop = frameBase + frameSize;
+        state.EnsureSlots(frameTop);
+        Array.Clear(state.Slots, frameBase, frameSize);
+
+        if (state.PendingKey == methodKey && state.PendingDepth == state.FrameCount)
+        {
+            // Constructors: the caller (newobj) doesn't pass 'this'
+            var shift = argumentCount - state.PendingCount;
+            if (shift is 0 or 1)
+            {
+                state.PendingArguments.AsSpan(0, state.PendingCount).CopyTo(state.Slots.AsSpan(frameBase + shift));
+            }
+        }
+
+        state.PendingKey = 0;
+        state.PushFrame(frameBase, frameTop, methodKey);
+        return state.FrameCount;
+    }
+
+    /// <summary>Called at the start of exception handlers: removes the frames of the methods the exception went through.</summary>
+    public static void Restore(int frame)
+    {
+        var state = t_state;
+        if (state is null || frame <= 0)
+            return;
+
+        while (state.FrameCount > frame)
+        {
+            state.PopFrame();
+        }
+    }
+
+    /// <summary>Called before <c>ret</c> in a method returning an integer: the value to return is in <paramref name="slot"/>.</summary>
+    public static void Return(int slot)
+    {
+        var state = t_state;
+        if (state is null || state.FrameCount == 0)
+            return;
+
+        state.ReturnNode = state.Get(slot);
+        state.ReturnKey = state.CurrentKey;
+        state.ReturnDepth = state.FrameCount;
+        state.PopFrame();
+    }
+
+    /// <summary>Called before <c>ret</c> in other methods.</summary>
+    public static void Leave()
+    {
+        var state = t_state;
+        if (state is null || state.FrameCount == 0)
+            return;
+
+        state.ReturnKey = 0;
+        state.PopFrame();
+    }
+
+    /// <summary>Called before a call: the arguments are in the slots starting at <paramref name="firstSlot"/>.</summary>
+    public static void PrepareCall(int firstSlot, int count, int methodKey)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.EnsurePending(count);
+        for (var i = 0; i < count; i++)
+        {
+            state.PendingArguments[i] = state.Get(firstSlot + i);
+        }
+
+        state.PendingCount = count;
+        state.PendingKey = methodKey;
+        state.PendingDepth = state.FrameCount;
+        state.ReturnKey = 0;
+    }
+
+    /// <summary>
+    /// Called after a call: restores the frame of the caller (the callee may have thrown through a method that isn't
+    /// instrumented) and stores the expression of the returned value in <paramref name="slot"/> (-1: no value).
+    /// </summary>
+    public static void AfterCall(int slot, int methodKey, int frame)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        Restore(frame);
+        var node = state.ReturnKey == methodKey && state.ReturnDepth == state.FrameCount + 1 ? state.ReturnNode : 0;
+        state.ReturnKey = 0;
+        state.PendingKey = 0;
+        if (slot >= 0)
+        {
+            state.Set(slot, node);
+        }
+    }
+
+    /// <summary>Called after a call to a <c>FuzzInput</c> method returning an integer.</summary>
+    public static void InputRead(int slot, int width, int signed, int stackWidth)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var readIndex = state.TakeNewRead();
+        state.Set(slot, readIndex < 0 ? 0 : CreateInputValue(readIndex, width, signed != 0, stackWidth));
+    }
+
+    /// <summary>Called after a call to a <c>FuzzInput</c> method returning a byte array, with the array.</summary>
+    public static void InputBytes(object? array)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var readIndex = state.TakeNewRead();
+        if (readIndex >= 0 && array is byte[] bytes)
+        {
+            RegisterInputBytes(bytes, readIndex);
+        }
+    }
+
+    // ---- Data movement ----
+
+    public static void Copy(int from, int to)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(to, state.Get(from));
+    }
+
+    public static void Clear(int slot)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(slot, 0);
+    }
+
+    /// <summary>Called before <c>ldfld</c> (after <c>dup</c> of the instance): the loaded value goes to <paramref name="slot"/>.</summary>
+    public static void LoadField(object? instance, int fieldKey, int slot)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(slot, instance is not null && state.Fields.TryGetValue(new FieldKey(instance, fieldKey), out var node) ? node : 0);
+    }
+
+    /// <summary>Called before <c>stfld</c> with the instance: the stored value is in <paramref name="slot"/>.</summary>
+    public static void StoreField(object? instance, int fieldKey, int slot)
+    {
+        var state = t_state;
+        if (state is null || instance is null)
+            return;
+
+        SetField(state, new FieldKey(instance, fieldKey), state.Get(slot));
+    }
+
+    /// <summary>Called after <c>ldsfld</c>.</summary>
+    public static void LoadStaticField(int fieldKey, int slot)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(slot, state.Fields.TryGetValue(new FieldKey(null, fieldKey), out var node) ? node : 0);
+    }
+
+    /// <summary>Called before <c>stsfld</c>: the stored value is in <paramref name="slot"/>.</summary>
+    public static void StoreStaticField(int fieldKey, int slot)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        SetField(state, new FieldKey(null, fieldKey), state.Get(slot));
+    }
+
+    // ---- Arithmetic ----
+
+    public static int Binary32(int a, int b, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.Add => a + b,
+            SymbolicInstruction.AddOvf => checked(a + b),
+            SymbolicInstruction.AddOvfUn => (int)checked((uint)a + (uint)b),
+            SymbolicInstruction.Sub => a - b,
+            SymbolicInstruction.SubOvf => checked(a - b),
+            SymbolicInstruction.SubOvfUn => (int)checked((uint)a - (uint)b),
+            SymbolicInstruction.Mul => a * b,
+            SymbolicInstruction.MulOvf => checked(a * b),
+            SymbolicInstruction.MulOvfUn => (int)checked((uint)a * (uint)b),
+            SymbolicInstruction.Div => a / b,
+            SymbolicInstruction.DivUn => (int)((uint)a / (uint)b),
+            SymbolicInstruction.Rem => a % b,
+            SymbolicInstruction.RemUn => (int)((uint)a % (uint)b),
+            SymbolicInstruction.And => a & b,
+            SymbolicInstruction.Or => a | b,
+            SymbolicInstruction.Xor => a ^ b,
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordBinary(slot, instruction, a, b, 32);
+        return result;
+    }
+
+    public static long Binary64(long a, long b, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.Add => a + b,
+            SymbolicInstruction.AddOvf => checked(a + b),
+            SymbolicInstruction.AddOvfUn => (long)checked((ulong)a + (ulong)b),
+            SymbolicInstruction.Sub => a - b,
+            SymbolicInstruction.SubOvf => checked(a - b),
+            SymbolicInstruction.SubOvfUn => (long)checked((ulong)a - (ulong)b),
+            SymbolicInstruction.Mul => a * b,
+            SymbolicInstruction.MulOvf => checked(a * b),
+            SymbolicInstruction.MulOvfUn => (long)checked((ulong)a * (ulong)b),
+            SymbolicInstruction.Div => a / b,
+            SymbolicInstruction.DivUn => (long)((ulong)a / (ulong)b),
+            SymbolicInstruction.Rem => a % b,
+            SymbolicInstruction.RemUn => (long)((ulong)a % (ulong)b),
+            SymbolicInstruction.And => a & b,
+            SymbolicInstruction.Or => a | b,
+            SymbolicInstruction.Xor => a ^ b,
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordBinary(slot, instruction, a, b, 64);
+        return result;
+    }
+
+    public static int Shift32(int a, int amount, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.Shl => a << amount,
+            SymbolicInstruction.Shr => a >> amount,
+            SymbolicInstruction.ShrUn => (int)((uint)a >> amount),
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordShift(slot, instruction, a, amount, 32);
+        return result;
+    }
+
+    public static long Shift64(long a, int amount, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.Shl => a << amount,
+            SymbolicInstruction.Shr => a >> amount,
+            SymbolicInstruction.ShrUn => (long)((ulong)a >> amount),
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordShift(slot, instruction, a, amount, 64);
+        return result;
+    }
+
+    public static int Unary32(int a, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction == SymbolicInstruction.Neg ? -a : ~a;
+        RecordUnary(slot, instruction);
+        return result;
+    }
+
+    public static long Unary64(long a, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction == SymbolicInstruction.Neg ? -a : ~a;
+        RecordUnary(slot, instruction);
+        return result;
+    }
+
+    // ---- Comparisons and branches ----
+
+    /// <summary>Replaces <c>ceq</c>, <c>cgt</c>, <c>clt</c> (and <c>.un</c>).</summary>
+    public static int Compare32(int a, int b, int slot, int instruction)
+    {
+        var comparison = GetComparison(instruction);
+        var result = Evaluate(comparison, a, b, 32) ? 1 : 0;
+        RecordCompare(slot, comparison, a, b, 32);
+        return result;
+    }
+
+    public static int Compare64(long a, long b, int slot, int instruction)
+    {
+        var comparison = GetComparison(instruction);
+        var result = Evaluate(comparison, a, b, 64) ? 1 : 0;
+        RecordCompare(slot, comparison, a, b, 64);
+        return result;
+    }
+
+    /// <summary>Replaces a two-operand conditional branch: returns 1 if the branch is taken.</summary>
+    public static int CompareBranch32(int a, int b, int slot, int instruction, int site)
+    {
+        var comparison = GetComparison(instruction);
+        var taken = Evaluate(comparison, a, b, 32);
+        RecordCompareBranch(slot, comparison, a, b, 32, site, taken);
+        return taken ? 1 : 0;
+    }
+
+    public static int CompareBranch64(long a, long b, int slot, int instruction, int site)
+    {
+        var comparison = GetComparison(instruction);
+        var taken = Evaluate(comparison, a, b, 64);
+        RecordCompareBranch(slot, comparison, a, b, 64, site, taken);
+        return taken ? 1 : 0;
+    }
+
+    /// <summary>Called before <c>brtrue</c>/<c>brfalse</c> with the value tested.</summary>
+    public static void Branch32(int value, int slot, int site) => RecordBranch(slot, site, value != 0);
+
+    public static void Branch64(long value, int slot, int site) => RecordBranch(slot, site, value != 0);
+
+    /// <summary>Called before <c>switch</c> with the value tested.</summary>
+    public static void Switch32(int value, int slot, int site, int caseCount)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = state.Get(slot);
+        if (node != 0)
+        {
+            AddBranch(site, node, (uint)value < (uint)caseCount ? value : -1, caseCount, SymbolicBranchKind.Switch);
+        }
+    }
+
+    // ---- Conversions ----
+
+    public static int Conv32To32(int a, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.ConvI1 => (sbyte)a,
+            SymbolicInstruction.ConvU1 => (byte)a,
+            SymbolicInstruction.ConvI2 => (short)a,
+            SymbolicInstruction.ConvU2 => (ushort)a,
+            SymbolicInstruction.ConvI4 or SymbolicInstruction.ConvU4 or SymbolicInstruction.ConvOvfI4 => a,
+            SymbolicInstruction.ConvOvfI1 => checked((sbyte)a),
+            SymbolicInstruction.ConvOvfU1 => checked((byte)a),
+            SymbolicInstruction.ConvOvfI2 => checked((short)a),
+            SymbolicInstruction.ConvOvfU2 => checked((ushort)a),
+            SymbolicInstruction.ConvOvfU4 => (int)checked((uint)a),
+            SymbolicInstruction.ConvOvfI1Un => checked((sbyte)(uint)a),
+            SymbolicInstruction.ConvOvfU1Un => checked((byte)(uint)a),
+            SymbolicInstruction.ConvOvfI2Un => checked((short)(uint)a),
+            SymbolicInstruction.ConvOvfU2Un => checked((ushort)(uint)a),
+            SymbolicInstruction.ConvOvfI4Un => checked((int)(uint)a),
+            SymbolicInstruction.ConvOvfU4Un => a,
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordConversion(slot, instruction, 32);
+        return result;
+    }
+
+    public static long Conv32To64(int a, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.ConvI8 or SymbolicInstruction.ConvOvfI8 => a,
+            SymbolicInstruction.ConvU8 or SymbolicInstruction.ConvOvfI8Un or SymbolicInstruction.ConvOvfU8Un => (long)(uint)a,
+            SymbolicInstruction.ConvOvfU8 => (long)checked((ulong)a),
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordConversion(slot, instruction, 32);
+        return result;
+    }
+
+    public static int Conv64To32(long a, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.ConvI1 => (sbyte)a,
+            SymbolicInstruction.ConvU1 => (byte)a,
+            SymbolicInstruction.ConvI2 => (short)a,
+            SymbolicInstruction.ConvU2 => (ushort)a,
+            SymbolicInstruction.ConvI4 or SymbolicInstruction.ConvU4 => (int)a,
+            SymbolicInstruction.ConvOvfI1 => checked((sbyte)a),
+            SymbolicInstruction.ConvOvfU1 => checked((byte)a),
+            SymbolicInstruction.ConvOvfI2 => checked((short)a),
+            SymbolicInstruction.ConvOvfU2 => checked((ushort)a),
+            SymbolicInstruction.ConvOvfI4 => checked((int)a),
+            SymbolicInstruction.ConvOvfU4 => (int)checked((uint)a),
+            SymbolicInstruction.ConvOvfI1Un => checked((sbyte)(ulong)a),
+            SymbolicInstruction.ConvOvfU1Un => checked((byte)(ulong)a),
+            SymbolicInstruction.ConvOvfI2Un => checked((short)(ulong)a),
+            SymbolicInstruction.ConvOvfU2Un => checked((ushort)(ulong)a),
+            SymbolicInstruction.ConvOvfI4Un => checked((int)(ulong)a),
+            SymbolicInstruction.ConvOvfU4Un => (int)checked((uint)(ulong)a),
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordConversion(slot, instruction, 64);
+        return result;
+    }
+
+    public static long Conv64To64(long a, int slot, int instruction)
+    {
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.ConvI8 or SymbolicInstruction.ConvU8 or SymbolicInstruction.ConvOvfI8 or SymbolicInstruction.ConvOvfU8Un => a,
+            SymbolicInstruction.ConvOvfU8 => (long)checked((ulong)a),
+            SymbolicInstruction.ConvOvfI8Un => checked((long)(ulong)a),
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordConversion(slot, instruction, 64);
+        return result;
+    }
+
+    // ---- Arrays ----
+
+    /// <summary>Replaces <c>ldelem.i1</c> to <c>ldelem.u4</c>: the array is in <paramref name="slot"/>, the element goes there.</summary>
+    public static int LoadElement32(object? array, int index, int slot, int instruction)
+    {
+        ref var element = ref GetElement(array, index, GetElementSize(instruction));
+        var result = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.LdelemI1 => (sbyte)element,
+            SymbolicInstruction.LdelemU1 => element,
+            SymbolicInstruction.LdelemI2 => Unsafe.ReadUnaligned<short>(ref element),
+            SymbolicInstruction.LdelemU2 => Unsafe.ReadUnaligned<ushort>(ref element),
+            SymbolicInstruction.LdelemI4 or SymbolicInstruction.LdelemU4 => Unsafe.ReadUnaligned<int>(ref element),
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        RecordLoadElement(array!, index, slot, instruction, 32);
+        return result;
+    }
+
+    /// <summary>Replaces <c>ldelem.i8</c>.</summary>
+    public static long LoadElement64(object? array, int index, int slot, int instruction)
+    {
+        ref var element = ref GetElement(array, index, 8);
+        var result = Unsafe.ReadUnaligned<long>(ref element);
+        RecordLoadElement(array!, index, slot, instruction, 64);
+        return result;
+    }
+
+    /// <summary>Replaces <c>stelem.i1</c> to <c>stelem.i4</c>: the stored value is in <paramref name="slot"/>.</summary>
+    public static void StoreElement32(object? array, int index, int value, int slot, int instruction)
+    {
+        var size = GetElementSize(instruction);
+        ref var element = ref GetElement(array, index, size);
+        switch (size)
+        {
+            case 1:
+                element = (byte)value;
+                break;
+            case 2:
+                Unsafe.WriteUnaligned(ref element, (short)value);
+                break;
+            default:
+                Unsafe.WriteUnaligned(ref element, value);
+                break;
+        }
+
+        RecordStoreElement(array!, index, slot, size * 8);
+    }
+
+    /// <summary>Replaces <c>stelem.i8</c>.</summary>
+    public static void StoreElement64(object? array, int index, long value, int slot, int instruction)
+    {
+        ref var element = ref GetElement(array, index, 8);
+        Unsafe.WriteUnaligned(ref element, value);
+        RecordStoreElement(array!, index, slot, 64);
+    }
+
+    // ---- Recording ----
+
+    private static void RecordBinary(int slot, int instruction, long a, long b, int width)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var left = state.Get(slot);
+        var right = state.Get(slot + 1);
+        if (left == 0 && right == 0)
+        {
+            state.Set(slot, 0);
+            return;
+        }
+
+        var op = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.Add or SymbolicInstruction.AddOvf or SymbolicInstruction.AddOvfUn => SymbolicOp.Add,
+            SymbolicInstruction.Sub or SymbolicInstruction.SubOvf or SymbolicInstruction.SubOvfUn => SymbolicOp.Sub,
+            SymbolicInstruction.Mul or SymbolicInstruction.MulOvf or SymbolicInstruction.MulOvfUn => SymbolicOp.Mul,
+            SymbolicInstruction.Div => SymbolicOp.DivSigned,
+            SymbolicInstruction.DivUn => SymbolicOp.DivUnsigned,
+            SymbolicInstruction.Rem => SymbolicOp.RemSigned,
+            SymbolicInstruction.RemUn => SymbolicOp.RemUnsigned,
+            SymbolicInstruction.And => SymbolicOp.And,
+            SymbolicInstruction.Or => SymbolicOp.Or,
+            _ => SymbolicOp.Xor,
+        };
+
+        state.Set(slot, MakeBinary(op, width, left != 0 ? left : Constant(a, width), right != 0 ? right : Constant(b, width), a, b, left == 0, right == 0));
+    }
+
+    private static void RecordShift(int slot, int instruction, long a, int amount, int width)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var left = state.Get(slot);
+        var right = state.Get(slot + 1);
+        if (left == 0 && right == 0)
+        {
+            state.Set(slot, 0);
+            return;
+        }
+
+        var op = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.Shl => SymbolicOp.ShiftLeft,
+            SymbolicInstruction.Shr => SymbolicOp.ShiftRightSigned,
+            _ => SymbolicOp.ShiftRightUnsigned,
+        };
+
+        // The amount is an int32: same width as the value for the expression
+        var amountNode = right != 0 ? Resize(right, width, signed: false) : Constant(amount, width);
+        state.Set(slot, MakeBinary(op, width, left != 0 ? left : Constant(a, width), amountNode, a, amount, left == 0, right == 0));
+    }
+
+    private static void RecordUnary(int slot, int instruction)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var operand = state.Get(slot);
+        if (operand != 0)
+        {
+            state.Set(slot, NewNode((SymbolicInstruction)instruction == SymbolicInstruction.Neg ? SymbolicOp.Neg : SymbolicOp.Not, NodeWidth(operand), operand, 0, 0));
+        }
+    }
+
+    private static void RecordCompare(int slot, SymbolicComparison comparison, long a, long b, int width)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(slot, MakeCompare(state, slot, comparison, a, b, width));
+    }
+
+    private static void RecordCompareBranch(int slot, SymbolicComparison comparison, long a, long b, int width, int site, bool taken)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = MakeCompare(state, slot, comparison, a, b, width);
+        if (node != 0)
+        {
+            AddBranch(site, node, taken ? 1 : 0, 0, SymbolicBranchKind.Condition);
+        }
+    }
+
+    private static void RecordBranch(int slot, int site, bool outcome)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = state.Get(slot);
+        if (node != 0)
+        {
+            AddBranch(site, node, outcome ? 1 : 0, 0, SymbolicBranchKind.Condition);
+        }
+    }
+
+    private static int MakeCompare(State state, int slot, SymbolicComparison comparison, long a, long b, int width)
+    {
+        var left = state.Get(slot);
+        var right = state.Get(slot + 1);
+        if (left == 0 && right == 0)
+            return 0;
+
+        // (x == y) == 0 is !(x == y), (x == y) != 0 is x == y: keep conditions as comparisons
+        if (right == 0 && b == 0 && comparison is SymbolicComparison.Equal or SymbolicComparison.NotEqual && IsCompare(left))
+            return comparison == SymbolicComparison.NotEqual ? left : Negate(left);
+
+        return NewNode(SymbolicOp.Compare, 32, left != 0 ? left : Constant(a, width), right != 0 ? right : Constant(b, width), 0, comparison);
+    }
+
+    private static void RecordConversion(int slot, int instruction, int sourceWidth)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = state.Get(slot);
+        if (node == 0)
+            return;
+
+        var (width, signed, stackWidth) = (SymbolicInstruction)instruction switch
+        {
+            SymbolicInstruction.ConvI1 or SymbolicInstruction.ConvOvfI1 or SymbolicInstruction.ConvOvfI1Un => (8, true, 32),
+            SymbolicInstruction.ConvU1 or SymbolicInstruction.ConvOvfU1 or SymbolicInstruction.ConvOvfU1Un => (8, false, 32),
+            SymbolicInstruction.ConvI2 or SymbolicInstruction.ConvOvfI2 or SymbolicInstruction.ConvOvfI2Un => (16, true, 32),
+            SymbolicInstruction.ConvU2 or SymbolicInstruction.ConvOvfU2 or SymbolicInstruction.ConvOvfU2Un => (16, false, 32),
+            SymbolicInstruction.ConvI4 or SymbolicInstruction.ConvU4 or SymbolicInstruction.ConvOvfI4 or SymbolicInstruction.ConvOvfU4
+                or SymbolicInstruction.ConvOvfI4Un or SymbolicInstruction.ConvOvfU4Un => (32, false, 32),
+
+            // From int32, conv.i8 sign-extends and conv.u8 zero-extends
+            SymbolicInstruction.ConvI8 or SymbolicInstruction.ConvOvfI8 or SymbolicInstruction.ConvOvfU8 => (sourceWidth, true, 64),
+            _ => (sourceWidth, false, 64),
+        };
+
+        var truncated = Resize(node, Math.Min(width, sourceWidth), signed: false);
+        state.Set(slot, Resize(truncated, stackWidth, signed));
+    }
+
+    private static void RecordLoadElement(object array, int index, int slot, int instruction, int stackWidth)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = 0;
+        if (state.Arrays.TryGetValue(array, out var shadow) && (uint)index < (uint)shadow.Length)
+        {
+            node = shadow[index];
+            if (node < 0)
+            {
+                // A byte of the input, not used yet
+                node = NewNode(SymbolicOp.Variable, 8, left: index, right: 0, value: -node - 1);
+                shadow[index] = node;
+            }
+        }
+
+        var signed = (SymbolicInstruction)instruction is SymbolicInstruction.LdelemI1 or SymbolicInstruction.LdelemI2 or SymbolicInstruction.LdelemI4 or SymbolicInstruction.LdelemI8;
+        state.Set(slot, node == 0 ? 0 : Resize(node, stackWidth, signed));
+    }
+
+    private static void RecordStoreElement(object array, int index, int slot, int elementWidth)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = state.Get(slot);
+        if (!state.Arrays.TryGetValue(array, out var shadow))
+        {
+            if (node == 0)
+                return;
+
+            shadow = new int[((Array)array).Length];
+            state.Arrays[array] = shadow;
+        }
+
+        if ((uint)index < (uint)shadow.Length)
+        {
+            shadow[index] = node == 0 ? 0 : Resize(node, elementWidth, signed: false);
+        }
+    }
+
+    private static void SetField(State state, FieldKey key, int node)
+    {
+        if (node == 0)
+        {
+            state.Fields.Remove(key);
+        }
+        else
+        {
+            state.Fields[key] = node;
+        }
+    }
+
+    private static void AddBranch(int site, int node, int outcome, int caseCount, SymbolicBranchKind kind)
+    {
+        var trace = s_trace;
+        if (trace->BranchCount >= trace->BranchCapacity)
+        {
+            trace->Overflow = 1;
+            return;
+        }
+
+        ref var branch = ref SymbolicTraceHeader.Branches(trace)[trace->BranchCount];
+        branch = default;
+        branch.Site = site;
+        branch.Node = node;
+        branch.Outcome = outcome;
+        branch.CaseCount = caseCount;
+        branch.Kind = kind;
+        trace->BranchCount++;
+    }
+
+    // ---- Nodes ----
+
+    private static int MakeBinary(SymbolicOp op, int width, int left, int right, long a, long b, bool leftIsConstant, bool rightIsConstant)
+    {
+        var mask = width == 64 ? ulong.MaxValue : (1UL << width) - 1;
+
+        // Identities, so expressions stay small
+        if (rightIsConstant)
+        {
+            var value = (ulong)b & mask;
+            switch (op)
+            {
+                case SymbolicOp.Add or SymbolicOp.Sub or SymbolicOp.Or or SymbolicOp.Xor or SymbolicOp.ShiftLeft or SymbolicOp.ShiftRightSigned or SymbolicOp.ShiftRightUnsigned when value == 0:
+                case SymbolicOp.Mul or SymbolicOp.DivSigned or SymbolicOp.DivUnsigned when value == 1:
+                case SymbolicOp.And when value == mask:
+                    return left;
+            }
+        }
+
+        if (leftIsConstant)
+        {
+            var value = (ulong)a & mask;
+            switch (op)
+            {
+                case SymbolicOp.Add or SymbolicOp.Or or SymbolicOp.Xor when value == 0:
+                case SymbolicOp.Mul when value == 1:
+                case SymbolicOp.And when value == mask:
+                    return right;
+            }
+        }
+
+        return NewNode(op, width, left, right, 0);
+    }
+
+    private static int Constant(long value, int width) => NewNode(SymbolicOp.Constant, width, 0, 0, width == 64 ? value : (long)((ulong)value & ((1UL << width) - 1)));
+
+    /// <summary>Truncates or extends a node to <paramref name="width"/> bits.</summary>
+    private static int Resize(int node, int width, bool signed)
+    {
+        if (node == 0)
+            return 0;
+
+        var current = NodeWidth(node);
+        if (current == width)
+            return node;
+
+        ref var n = ref Node(node);
+        if (width < current)
+        {
+            // Truncating an extension back to the original width gives the original
+            if (n.Op is SymbolicOp.ZeroExtend or SymbolicOp.SignExtend or SymbolicOp.Truncate && NodeWidth(n.Left) == width)
+                return n.Left;
+
+            return NewNode(SymbolicOp.Truncate, width, node, 0, 0);
+        }
+
+        return NewNode(signed ? SymbolicOp.SignExtend : SymbolicOp.ZeroExtend, width, node, 0, 0);
+    }
+
+    private static bool IsCompare(int node) => node > 0 && Node(node).Op == SymbolicOp.Compare;
+
+    private static int Negate(int compare)
+    {
+        ref var n = ref Node(compare);
+        var negated = n.Comparison switch
+        {
+            SymbolicComparison.Equal => SymbolicComparison.NotEqual,
+            SymbolicComparison.NotEqual => SymbolicComparison.Equal,
+            SymbolicComparison.LessThan => SymbolicComparison.GreaterThanOrEqual,
+            SymbolicComparison.LessThanOrEqual => SymbolicComparison.GreaterThan,
+            SymbolicComparison.GreaterThan => SymbolicComparison.LessThanOrEqual,
+            SymbolicComparison.GreaterThanOrEqual => SymbolicComparison.LessThan,
+            SymbolicComparison.LessThanUnsigned => SymbolicComparison.GreaterThanOrEqualUnsigned,
+            SymbolicComparison.LessThanOrEqualUnsigned => SymbolicComparison.GreaterThanUnsigned,
+            SymbolicComparison.GreaterThanUnsigned => SymbolicComparison.LessThanOrEqualUnsigned,
+            _ => SymbolicComparison.LessThanUnsigned,
+        };
+
+        return NewNode(SymbolicOp.Compare, 32, n.Left, n.Right, 0, negated);
+    }
+
+    private static int NodeWidth(int node) => node > 0 && node < s_trace->NodeCount ? Node(node).Width : 0;
+
+    private static ref SymbolicNode Node(int node) => ref SymbolicTraceHeader.Nodes(s_trace)[node];
+
+    private static int NewNode(SymbolicOp op, int width, int left, int right, long value, SymbolicComparison comparison = default)
+    {
+        var trace = s_trace;
+        var index = trace->NodeCount;
+        if (index >= trace->NodeCapacity)
+        {
+            trace->Overflow = 1;
+            return 0;
+        }
+
+        ref var node = ref SymbolicTraceHeader.Nodes(trace)[index];
+        node = default;
+        node.Op = op;
+        node.Width = (byte)width;
+        node.Comparison = comparison;
+        node.Left = left;
+        node.Right = right;
+        node.Value = value;
+        trace->NodeCount = index + 1;
+        return index;
+    }
+
+    // ---- Helpers ----
+
+    private static SymbolicComparison GetComparison(int instruction) => (SymbolicInstruction)instruction switch
+    {
+        SymbolicInstruction.Ceq or SymbolicInstruction.Beq => SymbolicComparison.Equal,
+        SymbolicInstruction.BneUn => SymbolicComparison.NotEqual,
+        SymbolicInstruction.Cgt or SymbolicInstruction.Bgt => SymbolicComparison.GreaterThan,
+        SymbolicInstruction.CgtUn or SymbolicInstruction.BgtUn => SymbolicComparison.GreaterThanUnsigned,
+        SymbolicInstruction.Clt or SymbolicInstruction.Blt => SymbolicComparison.LessThan,
+        SymbolicInstruction.CltUn or SymbolicInstruction.BltUn => SymbolicComparison.LessThanUnsigned,
+        SymbolicInstruction.Ble => SymbolicComparison.LessThanOrEqual,
+        SymbolicInstruction.BleUn => SymbolicComparison.LessThanOrEqualUnsigned,
+        SymbolicInstruction.Bge => SymbolicComparison.GreaterThanOrEqual,
+        SymbolicInstruction.BgeUn => SymbolicComparison.GreaterThanOrEqualUnsigned,
+        _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+    };
+
+    private static bool Evaluate(SymbolicComparison comparison, long a, long b, int width)
+    {
+        if (width == 32)
+        {
+            a = (int)a;
+            b = (int)b;
+        }
+
+        var ua = width == 32 ? (uint)a : (ulong)a;
+        var ub = width == 32 ? (uint)b : (ulong)b;
+        return comparison switch
+        {
+            SymbolicComparison.Equal => a == b,
+            SymbolicComparison.NotEqual => a != b,
+            SymbolicComparison.LessThan => a < b,
+            SymbolicComparison.LessThanOrEqual => a <= b,
+            SymbolicComparison.GreaterThan => a > b,
+            SymbolicComparison.GreaterThanOrEqual => a >= b,
+            SymbolicComparison.LessThanUnsigned => ua < ub,
+            SymbolicComparison.LessThanOrEqualUnsigned => ua <= ub,
+            SymbolicComparison.GreaterThanUnsigned => ua > ub,
+            _ => ua >= ub,
+        };
+    }
+
+    private static int GetElementSize(int instruction) => (SymbolicInstruction)instruction switch
+    {
+        SymbolicInstruction.LdelemI1 or SymbolicInstruction.LdelemU1 or SymbolicInstruction.StelemI1 => 1,
+        SymbolicInstruction.LdelemI2 or SymbolicInstruction.LdelemU2 or SymbolicInstruction.StelemI2 => 2,
+        SymbolicInstruction.LdelemI8 or SymbolicInstruction.StelemI8 => 8,
+        _ => 4,
+    };
+
+    private static ref byte GetElement(object? array, int index, int elementSize)
+    {
+        if (array is null)
+            throw new NullReferenceException();
+
+        var a = Unsafe.As<Array>(array);
+        if ((uint)index >= (uint)a.Length)
+            throw new IndexOutOfRangeException();
+
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(a), (nint)index * elementSize);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static SymbolicTraceHeader* CreateDummyTrace()
+    {
+        var region = (byte*)NativeMemory.AllocZeroed((nuint)SymbolicTraceHeader.GetRegionSize(1, 0));
+        SymbolicTraceHeader.Initialize(region, 1, 0);
+        return (SymbolicTraceHeader*)region;
+    }
+
+    private readonly struct FieldKey(object? instance, int key) : IEquatable<FieldKey>
+    {
+        private readonly object? _instance = instance;
+        private readonly int _key = key;
+
+        public bool Equals(FieldKey other) => ReferenceEquals(_instance, other._instance) && _key == other._key;
+
+        public override bool Equals(object? obj) => obj is FieldKey other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(_instance is null ? 0 : RuntimeHelpers.GetHashCode(_instance), _key);
+    }
+
+    private sealed class State
+    {
+        private Frame[] _frames = new Frame[64];
+
+        public int[] Slots = new int[1024];
+        public int FrameCount;
+        public int FrameBase;
+        public int FrameTop;
+
+        public int[] PendingArguments = new int[16];
+        public int PendingCount;
+        public int PendingKey;
+        public int PendingDepth = -1;
+
+        public int ReturnNode;
+        public int ReturnKey;
+        public int ReturnDepth;
+
+        public Func<int>? ReadCount;
+        public int LastReadCount;
+
+        public readonly Dictionary<object, int[]> Arrays = new(ReferenceEqualityComparer.Instance);
+        public readonly Dictionary<FieldKey, int> Fields = [];
+
+        public int CurrentKey => FrameCount > 0 ? _frames[FrameCount - 1].Key : 0;
+
+        public int Get(int slot)
+        {
+            var index = FrameBase + slot;
+            return (uint)slot < (uint)(FrameTop - FrameBase) ? Slots[index] : 0;
+        }
+
+        public void Set(int slot, int node)
+        {
+            if ((uint)slot < (uint)(FrameTop - FrameBase))
+            {
+                Slots[FrameBase + slot] = node;
+            }
+        }
+
+        public void EnsureSlots(int size)
+        {
+            if (size > Slots.Length)
+            {
+                Array.Resize(ref Slots, Math.Max(size, Slots.Length * 2));
+            }
+        }
+
+        public void EnsurePending(int count)
+        {
+            if (count > PendingArguments.Length)
+            {
+                Array.Resize(ref PendingArguments, Math.Max(count, PendingArguments.Length * 2));
+            }
+        }
+
+        public void Prepare(ReadOnlySpan<int> nodes, int methodKey)
+        {
+            EnsurePending(nodes.Length);
+            nodes.CopyTo(PendingArguments);
+            PendingCount = nodes.Length;
+            PendingKey = methodKey;
+            PendingDepth = FrameCount;
+        }
+
+        public void PushFrame(int frameBase, int frameTop, int key)
+        {
+            if (FrameCount == _frames.Length)
+            {
+                Array.Resize(ref _frames, _frames.Length * 2);
+            }
+
+            _frames[FrameCount++] = new Frame(frameBase, frameTop, key);
+            FrameBase = frameBase;
+            FrameTop = frameTop;
+        }
+
+        public void PopFrame()
+        {
+            FrameCount--;
+            if (FrameCount > 0)
+            {
+                var frame = _frames[FrameCount - 1];
+                FrameBase = frame.Base;
+                FrameTop = frame.Top;
+            }
+            else
+            {
+                FrameBase = 0;
+                FrameTop = 0;
+            }
+        }
+
+        /// <summary>Returns the index of the read just done on the input, or -1 if there was none.</summary>
+        public int TakeNewRead()
+        {
+            var count = ReadCount?.Invoke() ?? 0;
+            if (count <= LastReadCount)
+                return -1;
+
+            LastReadCount = count;
+            return count - 1;
+        }
+    }
+
+    private readonly record struct Frame(int Base, int Top, int Key);
+}

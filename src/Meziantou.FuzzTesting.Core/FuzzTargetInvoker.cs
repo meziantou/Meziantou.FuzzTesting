@@ -1,5 +1,7 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.ExceptionServices;
 
 namespace Meziantou.FuzzTesting.Core;
 
@@ -12,11 +14,13 @@ namespace Meziantou.FuzzTesting.Core;
 public sealed class FuzzTargetInvoker
 {
     private readonly Func<FuzzInput, object?> _invoke;
+    private readonly object?[] _decoders;
 
-    private FuzzTargetInvoker(FuzzTargetDescriptor target, Func<FuzzInput, object?> invoke)
+    private FuzzTargetInvoker(FuzzTargetDescriptor target, Func<FuzzInput, object?> invoke, object?[] decoders)
     {
         Target = target;
         _invoke = invoke;
+        _decoders = decoders;
     }
 
     public FuzzTargetDescriptor Target { get; }
@@ -42,7 +46,7 @@ public sealed class FuzzTargetInvoker
             throw new FuzzTargetException($"The FuzzInput parameter of fuzz target '{target.FullName}' must be the last parameter.");
 
         var factory = new FuzzValueDecoders(method.Module.Assembly);
-        var decoders = new object[parameters.Length];
+        var decoders = new object?[parameters.Length];
         for (var i = 0; i < parameters.Length; i++)
         {
             var parameter = parameters[i];
@@ -65,7 +69,7 @@ public sealed class FuzzTargetInvoker
                 continue;
             }
 
-            var decoderType = decoders[i].GetType();
+            var decoderType = decoders[i]!.GetType();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldc_I4, i);
             il.Emit(OpCodes.Ldelem_Ref);
@@ -78,7 +82,7 @@ public sealed class FuzzTargetInvoker
         EmitReturn(il, method.ReturnType);
 
         var invoke = (Func<FuzzInput, object?>)dynamicMethod.CreateDelegate(typeof(Func<FuzzInput, object?>), decoders);
-        return new FuzzTargetInvoker(target, invoke);
+        return new FuzzTargetInvoker(target, invoke, decoders);
     }
 
     /// <summary>Calls the target. Returns the value returned by the target (a <see cref="Task"/> for async targets, including <see cref="ValueTask"/> ones).</summary>
@@ -94,6 +98,69 @@ public sealed class FuzzTargetInvoker
         if (Invoke(input) is Task task)
         {
             task.GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>
+    /// Decodes the parameters from the input, like <see cref="Invoke"/> does, without calling the target. For each
+    /// parameter, <paramref name="reads"/> gets the range of the reads (in <see cref="FuzzInput.Reads"/>) done to decode it.
+    /// Returns <see langword="false"/> when a parameter can't be stored in an array (spans).
+    /// </summary>
+    public bool TryDecodeArguments(FuzzInput input, [NotNullWhen(true)] out object?[]? arguments, [NotNullWhen(true)] out Range[]? reads)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var parameters = Target.Method.GetParameters();
+        if (parameters.Any(p => p.ParameterType.IsByRefLike))
+        {
+            arguments = null;
+            reads = null;
+            return false;
+        }
+
+        arguments = new object?[parameters.Length];
+        reads = new Range[parameters.Length];
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var start = input.Reads.Length;
+            if (_decoders[i] is Delegate decoder)
+            {
+                try
+                {
+                    arguments[i] = decoder.DynamicInvoke(input);
+                }
+                catch (TargetInvocationException ex) when (ex.InnerException is not null)
+                {
+                    ExceptionDispatchInfo.Throw(ex.InnerException);
+                }
+            }
+            else
+            {
+                arguments[i] = input;
+            }
+
+            reads[i] = new Range(start, input.Reads.Length);
+        }
+
+        return true;
+    }
+
+    /// <summary>Calls the target with arguments from <see cref="TryDecodeArguments"/> and waits for it to complete if it is asynchronous. Exceptions are not wrapped.</summary>
+    public void InvokeAndWait(object?[] arguments)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        var result = Target.Method.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, arguments, culture: null);
+        switch (result)
+        {
+            case Task task:
+                task.GetAwaiter().GetResult();
+                break;
+            case ValueTask valueTask:
+                valueTask.GetAwaiter().GetResult();
+                break;
+            case not null when result.GetType().IsGenericType && result.GetType().GetGenericTypeDefinition() == typeof(ValueTask<>):
+                var asTask = (Task)result.GetType().GetMethod(nameof(ValueTask.AsTask), Type.EmptyTypes)!.Invoke(result, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null)!;
+                asTask.GetAwaiter().GetResult();
+                break;
         }
     }
 

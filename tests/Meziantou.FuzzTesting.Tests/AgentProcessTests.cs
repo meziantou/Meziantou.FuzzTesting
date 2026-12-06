@@ -192,7 +192,7 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         using var monitor = new PeakMemoryMonitor(agent);
         var result = agent.Run([1]);
         Assert.Equal(CrashKind.OutOfMemory, result.Crash!.Kind);
-        AssertPeakMemory(monitor, 256);
+        AssertPeakMemory(agent, monitor, 256);
 
         // The agent exits after an out of memory: the next execution runs in a new process
         Assert.Equal(CrashKind.OutOfMemory, agent.Run([2]).Crash!.Kind);
@@ -205,7 +205,7 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         using var agent = Start(nameof(CrashTargets.UnmanagedOutOfMemory), memoryLimitMB: 256);
         using var monitor = new PeakMemoryMonitor(agent);
         var result = agent.Run([1]);
-        AssertPeakMemory(monitor, 256);
+        AssertPeakMemory(agent, monitor, 256);
         Assert.Equal(CrashKind.OutOfMemory, result.Crash!.Kind);
     }
 
@@ -283,11 +283,15 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         Assert.Contains("not found", ex.Message, StringComparison.Ordinal);
     }
 
-    private static void AssertPeakMemory(PeakMemoryMonitor monitor, int limitMB)
+    private static void AssertPeakMemory(AgentProcess agent, PeakMemoryMonitor monitor, int limitMB)
     {
-        // Polling can miss the very last allocation; allow a margin
+        // With a hard limit (Job Object, cgroup), the process can't go over the limit; the monitor may still see a few MB more.
+        // Without one (e.g. cgroup not writable), only the polling stops the process: it is best effort, and a busy
+        // machine delays the polling thread.
+        var hasHardLimit = agent.MemoryLimitDescription.Contains("Job Object", StringComparison.Ordinal) || agent.MemoryLimitDescription.Contains("cgroup", StringComparison.Ordinal);
+        var marginMB = hasHardLimit ? 64 : 512;
         var peakMB = monitor.PeakWorkingSet / (1024 * 1024);
-        Assert.True(peakMB < limitMB + 64, $"Peak working set {peakMB} MB, limit {limitMB} MB");
+        Assert.True(peakMB < limitMB + marginMB, $"Peak working set {peakMB} MB, limit {limitMB} MB ({agent.MemoryLimitDescription})");
     }
 
     /// <summary>Samples the working set of the agent during a test.</summary>

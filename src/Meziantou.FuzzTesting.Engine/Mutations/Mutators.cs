@@ -417,7 +417,8 @@ public sealed class TypedFieldMutator : IMutator
                         return -1;
 
                     context.LastDictionaryWord = word;
-                    var encoded = EncodeVariableLength(word, terminate: read.Offset + read.Length < size);
+                    // Terminate the string when other values follow, and sometimes at the end so values can be appended
+                    var encoded = EncodeVariableLength(word, terminate: read.Offset + read.Length < size || context.NextBool());
                     return Mutators.Replace(data, size, maxSize, read.Offset, read.Length, encoded);
                 }
 

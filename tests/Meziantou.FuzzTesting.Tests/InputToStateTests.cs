@@ -1,0 +1,181 @@
+using System.Text;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
+using Meziantou.FuzzTesting.Engine.Mutations;
+using Meziantou.FuzzTesting.Runtime;
+
+namespace Meziantou.FuzzTesting.Tests;
+
+public sealed unsafe class InputToStateTests
+{
+    private static CmpLogEntry Integer(long operand1, long operand2, int size = 4, CmpKind kind = CmpKind.Equal)
+    {
+        var entry = new CmpLogEntry { Kind = kind, IntegerSize = (byte)size };
+        *(long*)entry.Operand1 = operand1;
+        *(long*)entry.Operand2 = operand2;
+        entry.Length1 = (byte)size;
+        entry.Length2 = (byte)size;
+        return entry;
+    }
+
+    private static CmpLogEntry Bytes(byte[] operand1, byte[] operand2, CmpKind kind = CmpKind.MemoryEquals, bool isString = false)
+    {
+        var entry = new CmpLogEntry { Kind = kind, Flags = isString ? CmpLogFlags.String : CmpLogFlags.None };
+        operand1.CopyTo(new Span<byte>(entry.Operand1, CmpLogEntry.MaxOperandLength));
+        operand2.CopyTo(new Span<byte>(entry.Operand2, CmpLogEntry.MaxOperandLength));
+        entry.Length1 = (byte)operand1.Length;
+        entry.Length2 = (byte)operand2.Length;
+        return entry;
+    }
+
+    private static CmpLogEntry String(string operand1, string operand2, CmpKind kind = CmpKind.StringEquals)
+        => Bytes(Encoding.UTF8.GetBytes(operand1), Encoding.UTF8.GetBytes(operand2), kind, isString: true);
+
+    private static List<byte[]> Candidates(byte[] input, CmpLogEntry[] comparisons, FuzzInputRead[]? reads = null, int maxSize = 4096, int maxCandidates = 1000)
+        => InputToState.GetCandidates(input, comparisons, reads, maxSize, maxCandidates);
+
+    [Fact]
+    public void Integer_LittleEndian_IsReplaced()
+    {
+        byte[] input = [1, 2, 0x39, 0x05, 0, 0, 9];
+        var candidates = Candidates(input, [Integer(1337, 4242)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 1, 2, 0x92, 0x10, 0, 0, 9 }));
+    }
+
+    [Fact]
+    public void Integer_BigEndian_IsReplaced()
+    {
+        byte[] input = [0, 0, 0x05, 0x39];
+        var candidates = Candidates(input, [Integer(1337, 4242)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 0, 0, 0x10, 0x92 }));
+    }
+
+    [Fact]
+    public void Integer_ReadPastTheEnd_IsWrittenAtReadOffset()
+    {
+        // ReadInt32 on an empty input returns 0
+        var candidates = Candidates([], [Integer(0, unchecked((int)0xDEADBEEF))], [new FuzzInputRead(0, 0, FuzzInputReadKind.Int32)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 0xEF, 0xBE, 0xAD, 0xDE }));
+    }
+
+    [Fact]
+    public void Integer_ReadLog_WritesTheReadSize()
+    {
+        // c is a long compared with -42
+        byte[] input = [1, 0, 0, 0, 0, 0, 0, 0];
+        var candidates = Candidates(input, [Integer(1, -42, size: 8)], [new FuzzInputRead(0, 8, FuzzInputReadKind.Int64)]);
+        Assert.Contains(candidates, c => BitConverter.ToInt64(c) == -42);
+    }
+
+    [Fact]
+    public void Byte_ComparedAsInt32_IsReplaced()
+    {
+        var candidates = Candidates("AXC"u8.ToArray(), [Integer('X', 'F')]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("AFC"u8));
+    }
+
+    [Fact]
+    public void AsciiDecimal_IsReplaced()
+    {
+        var candidates = Candidates("id=123;"u8.ToArray(), [Integer(123, 4567)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("id=4567;"u8));
+    }
+
+    [Fact]
+    public void OrderedComparison_AlsoTriesNeighbors()
+    {
+        byte[] input = [10];
+        var candidates = Candidates(input, [Integer(10, 50, kind: CmpKind.GreaterThan)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 50 }));
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 51 }));
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 49 }));
+    }
+
+    [Fact]
+    public void EqualOperands_AreSkipped()
+    {
+        Assert.Empty(Candidates([5], [Integer(5, 5)]));
+        Assert.Empty(Candidates("abc"u8.ToArray(), [String("abc", "abc")]));
+    }
+
+    [Fact]
+    public void IntegerInRange_IsEncodedAsOffsetFromMinimum()
+    {
+        // ReadInt32InRange(10, 20) read 3 => 13
+        var candidates = Candidates([3], [Integer(13, 17)], [new FuzzInputRead(0, 1, FuzzInputReadKind.IntegerInRange, 10, 20)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 7 }));
+    }
+
+    [Fact]
+    public void String_IsReplaced_WithAndWithoutTerminator()
+    {
+        var candidates = Candidates("xuserx"u8.ToArray(), [String("user", "admin")]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("xadminx"u8));
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("xadmin\\\0x"u8));
+    }
+
+    [Fact]
+    public void EmptyOperand_IsInsertedAfterTerminator()
+    {
+        var reads = new[] { new FuzzInputRead(0, 5, FuzzInputReadKind.String), new FuzzInputRead(5, 0, FuzzInputReadKind.RemainingString) };
+        var candidates = Candidates("admin"u8.ToArray(), [String("", "cmd:", CmpKind.StringStartsWith)], reads);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("admin\\\0cmd:"u8));
+
+        var input = new FuzzInput(candidates.First(c => c.AsSpan().SequenceEqual("admin\\\0cmd:"u8)));
+        Assert.Equal("admin", input.ReadString(16));
+        Assert.Equal("cmd:", input.ReadRemainingString());
+    }
+
+    [Fact]
+    public void Memory_IsReplaced()
+    {
+        var candidates = Candidates([1, 2, 3, 4, 5], [Bytes([2, 3], [9, 9, 9])]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 1, 9, 9, 9, 4, 5 }));
+    }
+
+    [Fact]
+    public void Switch_TriesOtherCases()
+    {
+        var entry = Integer(2, 4, kind: CmpKind.Switch);
+        var candidates = Candidates([7, 2], [entry]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 7, 0 }));
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 7, 1 }));
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 7, 3 }));
+        Assert.DoesNotContain(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 7, 2 }));
+    }
+
+    [Fact]
+    public void Candidates_AreUnique_AndRespectLimits()
+    {
+        var input = new byte[64];
+        var comparisons = Enumerable.Range(1, 200).Select(i => Integer(0, i * 1000, kind: CmpKind.LessThan)).ToArray();
+        var candidates = Candidates(input, comparisons, maxCandidates: 50);
+        Assert.Equal(50, candidates.Count);
+        Assert.Equal(candidates.Count, candidates.Select(Convert.ToBase64String).Distinct().Count());
+        Assert.DoesNotContain(candidates, c => c.AsSpan().SequenceEqual(input));
+
+        var small = Candidates("abc"u8.ToArray(), [String("abc", new string('x', 30))], maxSize: 10);
+        Assert.All(small, c => Assert.True(c.Length <= 10));
+    }
+
+    [Fact]
+    public void CmpDictionary_AddsOperands()
+    {
+        var dictionary = new WordDictionary(100);
+        CmpDictionaryBuilder.Add(dictionary, [Integer(0x46, 0), Integer(1337, 0), String("a", "admin"), Integer(5, 6, kind: CmpKind.Switch)]);
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual(new byte[] { 0x46 }));
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual(new byte[] { 0x39, 0x05 }));
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual(new byte[] { 0x05, 0x39 }));
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual("admin"u8));
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual("a"u8));
+        Assert.DoesNotContain(dictionary.Words, w => w.Length == 1 && w[0] == 0);
+        Assert.DoesNotContain(dictionary.Words, w => w.Length == 1 && w[0] is 5 or 6);
+    }
+
+    [Fact]
+    public void CmpDictionary_NegativeValues_UseFullSize()
+    {
+        var dictionary = new WordDictionary(100);
+        CmpDictionaryBuilder.Add(dictionary, [Integer(-42, 0, size: 8)]);
+        Assert.Contains(dictionary.Words, w => w.Length == 8 && BitConverter.ToInt64(w) == -42);
+    }
+}

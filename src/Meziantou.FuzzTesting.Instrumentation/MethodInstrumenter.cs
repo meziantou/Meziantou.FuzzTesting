@@ -37,7 +37,7 @@ internal sealed class MethodInstrumenter
 
         if (instrumentComparisons)
         {
-            var comparisons = new ComparisonInstrumenter(_method, _references, _mvid, _methodName);
+            var comparisons = new ComparisonInstrumenter(_method, _references, _mvid, CreatePoint);
             comparisons.Instrument(map);
         }
 

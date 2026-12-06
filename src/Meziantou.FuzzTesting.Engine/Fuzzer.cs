@@ -6,6 +6,7 @@ using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Meziantou.FuzzTesting.Engine.Mutations;
 using Meziantou.FuzzTesting.Instrumentation;
+using Meziantou.FuzzTesting.Runtime;
 
 namespace Meziantou.FuzzTesting.Engine;
 
@@ -17,6 +18,8 @@ public sealed class Fuzzer : IDisposable
 {
     private const int LenControl = 100;
     private const int ReduceInterval = 50_000;
+    private const int CmpLogSampleInterval = 64;
+    private const int MaxInputToStateCandidates = 1024;
 
     private readonly FuzzerOptions _options;
     private readonly Action<string> _log;
@@ -45,6 +48,9 @@ public sealed class Fuzzer : IDisposable
     private long _peakMemoryMB;
     private FuzzerStopReason? _stopReason;
     private CancellationToken _cancellationToken;
+    private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
+    private string? _stage;
+    private long _stageNewInputs;
 
     private Fuzzer(FuzzerOptions options)
     {
@@ -282,6 +288,12 @@ public sealed class Fuzzer : IDisposable
 
     private void FuzzOne()
     {
+        if (_inputToStateQueue.TryDequeue(out var pending))
+        {
+            RunInputToState(pending.Entry, pending.Comparisons);
+            return;
+        }
+
         var parent = _corpus.Choose(_random);
         var size = Math.Min(parent.Data.Length, _maxLength);
         parent.Data.AsSpan(0, size).CopyTo(_buffer);
@@ -307,12 +319,19 @@ public sealed class Fuzzer : IDisposable
     /// </summary>
     private bool? RunAndProcess(ReadOnlySpan<byte> data, CorpusEntry? parent, bool isSeed)
     {
-        var result = _agent.Run(data);
+        // Sample the comparisons of some executions to fill the cmp dictionary
+        var sampleCmpLog = _options.UseCmpLog && !isSeed && _executions % CmpLogSampleInterval == 0;
+        var result = _agent.Run(data, sampleCmpLog ? RunFlags.CmpLog : RunFlags.None);
         _executions++;
         if (result.IsCrash)
         {
             HandleCrash(data, result.Crash!);
             return null;
+        }
+
+        if (sampleCmpLog)
+        {
+            CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, ReadCmpLog());
         }
 
         var features = _feedback.GetFeatures(_agent.Memory.Coverage);
@@ -336,10 +355,15 @@ public sealed class Fuzzer : IDisposable
             }
 
             var word = _dispatcher.Context.LastDictionaryWord;
-            if (word is not null && !isSeed)
+            if (word is not null && !isSeed && _stage is null)
             {
                 _dispatcher.Context.PersistentAutoDictionary.Add(word);
             }
+        }
+
+        if (_stage is not null)
+        {
+            _stageNewInputs++;
         }
 
         OnNewEntry(entry);
@@ -353,13 +377,48 @@ public sealed class Fuzzer : IDisposable
 
     private void OnNewEntry(CorpusEntry entry)
     {
-        // Record the structure of the input, used by the structure-aware mutators
-        var result = _agent.Run(entry.Data, RunFlags.TrackReads);
+        // Record the structure of the input (used by the structure-aware mutators) and its comparisons
+        var flags = RunFlags.TrackReads | (_options.UseCmpLog ? RunFlags.CmpLog : RunFlags.None);
+        var result = _agent.Run(entry.Data, flags);
         _executions++;
-        if (!result.IsCrash)
+        if (result.IsCrash)
+            return;
+
+        var reads = _agent.Memory.ReadLog;
+        entry.ReadLog = reads.IsEmpty ? null : reads.ToArray();
+        if (_options.UseCmpLog)
         {
-            var reads = _agent.Memory.ReadLog;
-            entry.ReadLog = reads.IsEmpty ? null : reads.ToArray();
+            var comparisons = ReadCmpLog();
+            entry.CmpLogCollected = true;
+            if (comparisons.Count > 0)
+            {
+                CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, comparisons);
+                _inputToStateQueue.Enqueue((entry, comparisons));
+            }
+        }
+    }
+
+    private unsafe List<CmpLogEntry> ReadCmpLog() => CmpLogHeader.ReadEntries(_agent.Memory.CmpLog);
+
+    /// <summary>Replaces the operands of comparisons that come from the input by the other operand.</summary>
+    private void RunInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
+    {
+        var candidates = InputToState.GetCandidates(entry.Data, comparisons, entry.ReadLog, _maxLength, MaxInputToStateCandidates);
+        _stage = "I2S";
+        try
+        {
+            foreach (var candidate in candidates)
+            {
+                if (ShouldStop())
+                    break;
+
+                _stats.InputToStateExecutions++;
+                RunAndProcess(candidate, entry, isSeed: false);
+            }
+        }
+        finally
+        {
+            _stage = null;
         }
     }
 
@@ -462,7 +521,9 @@ public sealed class Fuzzer : IDisposable
         if (length >= 0)
         {
             sb.Append(CultureInfo.InvariantCulture, $" L: {length}/{_maxLength}");
-            if (_dispatcher.Sequence.Count > 0)
+            if (_stage is not null)
+                sb.Append(" MS: ").Append(_stage);
+            else if (_dispatcher.Sequence.Count > 0)
                 sb.Append(CultureInfo.InvariantCulture, $" MS: {_dispatcher.Sequence.Count} {_dispatcher.FormatSequence()}");
         }
 
@@ -496,6 +557,7 @@ public sealed class Fuzzer : IDisposable
         _stats.ManualDictionarySize = _dispatcher.Context.ManualDictionary.Count;
         _stats.CmpDictionarySize = _dispatcher.Context.CmpDictionary.Count;
         _stats.PersistentAutoDictionarySize = _dispatcher.Context.PersistentAutoDictionary.Count;
+        _stats.InputToStateNewInputs = _stageNewInputs;
     }
 
     private void WriteStats()

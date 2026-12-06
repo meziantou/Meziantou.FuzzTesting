@@ -83,6 +83,10 @@ public sealed class FuzzerStats
 
     public int PersistentAutoDictionarySize { get; set; }
 
+    public long InputToStateExecutions { get; set; }
+
+    public long InputToStateNewInputs { get; set; }
+
     public long SolverAttempts { get; set; }
 
     public long SolverSuccesses { get; set; }

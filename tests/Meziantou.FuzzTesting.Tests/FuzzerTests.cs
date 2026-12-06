@@ -174,6 +174,55 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void NestedInts_IsFound_WithInputToState()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.NestedInts", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the magic integers", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.InputToStateNewInputs >= 2);
+        Assert.Contains(_log, line => line.Contains("MS: I2S", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NestedInts_IsNotFound_WithoutCmpLog()
+    {
+        var options = CreateOptions("FuzzingTargets.NestedInts", maxExecutions: 50_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            UseCmpLog = false,
+            Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentComparisons = false },
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal(0, result.Stats.CmpDictionarySize);
+    }
+
+    [Fact]
+    public void StringParser_IsFound_WithStringComparisons()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.StringParser", maxExecutions: 200_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        var crash = Assert.Single(result.Crashes);
+        Assert.Equal("Found the admin command", crash.Crash.Message);
+        Assert.True(result.Stats.CmpDictionarySize > 0);
+    }
+
+    [Fact]
+    public void MagicBytes_IsFoundFaster_WithCmpLog()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 20_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+    }
+
+    [Fact]
     public void MissingTarget_Throws()
     {
         var options = new FuzzerOptions { TargetAssemblyPath = Path.Combine(_directory, "missing.dll") };

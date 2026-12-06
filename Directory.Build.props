@@ -17,5 +17,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Meziantou.FuzzTesting.Tests" />
+    <InternalsVisibleTo Include="Meziantou.FuzzTesting.IntegrationTests" />
   </ItemGroup>
 </Project>

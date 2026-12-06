@@ -133,6 +133,12 @@ public sealed class FuzzTargetInfo
 
     public string RuntimeVersion { get; set; } = "";
 
+    /// <summary>The parameter types of the method, e.g. <c>(int, string)</c>.</summary>
+    public string Parameters { get; set; } = "";
+
+    /// <summary>Why the target can't be fuzzed (unsupported parameter...), when listing targets.</summary>
+    public string? Error { get; set; }
+
     public static FuzzTargetInfo Create(FuzzTargetDescriptor target)
     {
         var attribute = target.Attribute;
@@ -140,6 +146,7 @@ public sealed class FuzzTargetInfo
         {
             Name = target.Name,
             FullName = target.FullName,
+            Parameters = "(" + string.Join(", ", target.Method.GetParameters().Select(p => FormatType(p.ParameterType))) + ")",
             MaxLength = attribute.MaxLength,
             TimeoutMs = attribute.TimeoutMs,
             MemoryLimitMB = attribute.MemoryLimitMB,
@@ -150,9 +157,55 @@ public sealed class FuzzTargetInfo
             RuntimeVersion = Environment.Version.ToString(),
         };
     }
+
+    public static string SerializeList(IEnumerable<FuzzTargetInfo> targets) => JsonSerializer.Serialize(targets.ToArray(), ProtocolJsonContext.Default.FuzzTargetInfoArray);
+
+    public static FuzzTargetInfo[] DeserializeList(string json) => JsonSerializer.Deserialize(json, ProtocolJsonContext.Default.FuzzTargetInfoArray) ?? [];
+
+    private static string FormatType(Type type)
+    {
+        if (type.IsByRef)
+            return FormatType(type.GetElementType()!);
+
+        if (type.IsArray)
+            return FormatType(type.GetElementType()!) + "[]";
+
+        if (Nullable.GetUnderlyingType(type) is { } underlying)
+            return FormatType(underlying) + "?";
+
+        if (type.IsEnum)
+            return type.Name;
+
+        if (type.IsGenericType)
+        {
+            var name = type.Name;
+            var index = name.IndexOf('`', StringComparison.Ordinal);
+            return (index < 0 ? name : name[..index]) + "<" + string.Join(", ", type.GetGenericArguments().Select(FormatType)) + ">";
+        }
+
+        return Type.GetTypeCode(type) switch
+        {
+            TypeCode.Boolean => "bool",
+            TypeCode.Byte => "byte",
+            TypeCode.SByte => "sbyte",
+            TypeCode.Int16 => "short",
+            TypeCode.UInt16 => "ushort",
+            TypeCode.Int32 => "int",
+            TypeCode.UInt32 => "uint",
+            TypeCode.Int64 => "long",
+            TypeCode.UInt64 => "ulong",
+            TypeCode.Char => "char",
+            TypeCode.Single => "float",
+            TypeCode.Double => "double",
+            TypeCode.Decimal => "decimal",
+            TypeCode.String => "string",
+            _ => type.Name,
+        };
+    }
 }
 
 [JsonSerializable(typeof(FuzzTargetInfo))]
+[JsonSerializable(typeof(FuzzTargetInfo[]))]
 internal sealed partial class ProtocolJsonContext : JsonSerializerContext
 {
 }

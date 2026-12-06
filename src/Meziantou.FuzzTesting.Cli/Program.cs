@@ -2,9 +2,5 @@ namespace Meziantou.FuzzTesting.Cli;
 
 internal static class Program
 {
-    public static int Main(string[] args)
-    {
-        _ = args;
-        return 0;
-    }
+    public static Task<int> Main(string[] args) => CliApplication.RunConsoleAsync(args);
 }

@@ -1,0 +1,160 @@
+using Meziantou.FuzzTesting.Cli;
+
+namespace Meziantou.FuzzTesting.IntegrationTests;
+
+public sealed class CliTests : IDisposable
+{
+    private readonly TestDirectory _directory = new();
+
+    public void Dispose() => _directory.Dispose();
+
+    private static async Task<(int ExitCode, string Output, string Error)> RunAsync(params string[] args)
+    {
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = await new CliApplication(output, error).RunAsync(args, TestContext.Current.CancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine(output.ToString());
+        TestContext.Current.TestOutputHelper?.WriteLine(error.ToString());
+        return (exitCode, output.ToString(), error.ToString());
+    }
+
+    [Fact]
+    public async Task List_Assembly()
+    {
+        var (exitCode, output, _) = await RunAsync("list", "--assembly", _directory.SamplesPath);
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("Samples.Targets.FuzzingTargets.MagicBytes(ReadOnlySpan<byte>)", output, StringComparison.Ordinal);
+        Assert.Contains("Samples.Targets.FuzzingTargets.NestedInts(int, int, long)", output, StringComparison.Ordinal);
+        Assert.Contains("Samples.Targets.CrashTargets.Ok(FuzzInput)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_FindsCrash_ThenRepro()
+    {
+        var outputDirectory = _directory.GetPath("output");
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", outputDirectory, "--runs", "2000000", "--seed", "1");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("NEW", output, StringComparison.Ordinal);
+        Assert.Contains("Reproduce with: dotnet fuzz repro --assembly", output, StringComparison.Ordinal);
+
+        var crash = Assert.Single(Directory.GetFiles(Path.Combine(outputDirectory, "crashes"), "exception-*"), f => !f.EndsWith(".txt", StringComparison.Ordinal));
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", crash);
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("Found FUZZ", output, StringComparison.Ordinal);
+        Assert.Contains("1 crash(es)", output, StringComparison.Ordinal);
+
+        // The corpus doesn't crash
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", Path.Combine(outputDirectory, "corpus"));
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("0 crash(es)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_MaxRuns_NoCrash()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", _directory.GetPath("output"), "--runs", "500", "--max-len", "64", "--timeout", "2s", "--memory-limit", "1GB", "--malloc-limit", "128MB", "--stack-size", "512KB");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("DONE", output, StringComparison.Ordinal);
+        Assert.Contains("Max length: 64, timeout: 2000ms, memory limit: 1024MB", output, StringComparison.Ordinal);
+        Assert.Contains("malloc limit: 128MB, stack: 512KB", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_KeepGoing_SavesCrashesAndContinues()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "ThrowIfStartsWithX", "--output", _directory.GetPath("output"), "--runs", "20000", "--keep-going");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("Stopped: MaxExecutions", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_Project_BuildsAndFuzzes()
+    {
+        var project = Path.Combine(TestDirectory.RepositoryRoot, "samples", "Samples.Targets");
+        var (exitCode, output, error) = await RunAsync("run", "--project", project, "--framework", "net" + Environment.Version.Major + ".0", "--target", "CrashTargets.Ok", "--output", _directory.GetPath("output"), "--runs", "100");
+        Assert.True(exitCode == CliApplication.ExitSuccess, error);
+        Assert.Contains("INFO: Building", output, StringComparison.Ordinal);
+        Assert.Contains("Samples.Targets.CrashTargets.Ok", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_UnknownTarget_Fails()
+    {
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "DoesNotExist", "--output", _directory.GetPath("output"));
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("'DoesNotExist' not found", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_SeveralTargetsWithoutName_Fails()
+    {
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--output", _directory.GetPath("output"));
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("several fuzz targets", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_ProjectAndAssembly_Fails()
+    {
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--project", ".");
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("can't be used together", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_MissingAssembly_Fails()
+    {
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.GetPath("missing.dll"));
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("not found", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_NoProjectInDirectory_Fails()
+    {
+        var (exitCode, _, error) = await RunAsync("list", "--project", _directory.Path);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("No project file found", error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("run", "--timeout", "abc")]
+    [InlineData("run", "--memory-limit", "12XB")]
+    [InlineData("run", "--unknown")]
+    [InlineData("unknown-command")]
+    [InlineData("repro")]
+    public async Task InvalidArguments_ReturnError(params string[] args)
+    {
+        var (exitCode, _, error) = await RunAsync(args);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("error:", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Repro_MissingInput_Fails()
+    {
+        var (exitCode, _, error) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", _directory.GetPath("missing"));
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("not found", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Repro_ProcessCrash_PrintsStack()
+    {
+        var input = _directory.GetPath("input");
+        File.WriteAllBytes(input, [1]);
+        var (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.StackOverflow", input);
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("===stackoverflow===", output, StringComparison.Ordinal);
+        Assert.Contains("Recurse", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Help_Succeeds()
+    {
+        var (exitCode, output, _) = await RunAsync("--help");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("run", output, StringComparison.Ordinal);
+        Assert.Contains("repro", output, StringComparison.Ordinal);
+    }
+}

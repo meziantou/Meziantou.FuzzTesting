@@ -1,0 +1,352 @@
+using System.CommandLine;
+using System.Globalization;
+using Meziantou.FuzzTesting.Core;
+using Meziantou.FuzzTesting.Engine;
+using Meziantou.FuzzTesting.Instrumentation;
+
+namespace Meziantou.FuzzTesting.Cli;
+
+/// <summary>The <c>dotnet fuzz</c> commands.</summary>
+internal sealed class CliApplication
+{
+    public const int ExitSuccess = 0;
+    public const int ExitCrash = 1;
+    public const int ExitError = 2;
+
+    private readonly TextWriter _output;
+    private readonly TextWriter _error;
+
+    private readonly Option<string?> _project = new("--project", "-p") { Description = "The project containing the fuzz targets (default: the project in the current directory)." };
+    private readonly Option<string?> _assembly = new("--assembly", "-a") { Description = "A built assembly containing the fuzz targets, instead of a project." };
+    private readonly Option<string> _configuration = new("--configuration", "-c") { Description = "The build configuration.", DefaultValueFactory = _ => "Release" };
+    private readonly Option<string?> _framework = new("--framework", "-f") { Description = "The target framework to build (default: the first one of the project)." };
+    private readonly Option<bool> _noBuild = new("--no-build") { Description = "Don't build the project." };
+    private readonly Option<string?> _target = new("--target", "-t") { Description = "The fuzz target: method name, Type.Method or full name. Optional when there is one target." };
+    private readonly Option<TimeSpan?> _timeout = new("--timeout") { Description = "Maximum duration of one execution (e.g. 500ms, 10s).", CustomParser = ValueParsers.ParseDuration };
+    private readonly Option<int?> _memoryLimit = new("--memory-limit") { Description = "Memory limit of the agent process (e.g. 2GB, 512MB).", CustomParser = ValueParsers.ParseSizeMB };
+    private readonly Option<int?> _mallocLimit = new("--malloc-limit") { Description = "Maximum memory allocated by one execution (e.g. 512MB).", CustomParser = ValueParsers.ParseSizeMB };
+    private readonly Option<int?> _stackSize = new("--stack-size") { Description = "Stack size of the thread running the target (e.g. 256KB, 1MB).", CustomParser = ValueParsers.ParseSizeKB };
+
+    public CliApplication(TextWriter output, TextWriter error)
+    {
+        _output = TextWriter.Synchronized(output);
+        _error = TextWriter.Synchronized(error);
+    }
+
+    public static Task<int> RunConsoleAsync(string[] args) => new CliApplication(Console.Out, Console.Error).RunAsync(args, CancellationToken.None);
+
+    public async Task<int> RunAsync(string[] args, CancellationToken cancellationToken)
+    {
+        var root = new RootCommand("Coverage-guided fuzzing for .NET")
+        {
+            CreateListCommand(),
+            CreateRunCommand(),
+            CreateReproCommand(),
+        };
+
+        var parseResult = root.Parse(args);
+        if (parseResult.Errors.Count > 0)
+        {
+            foreach (var error in parseResult.Errors)
+            {
+                _error.WriteLine("error: " + error.Message);
+            }
+
+            _error.WriteLine("Use --help to see the available commands and options.");
+            return ExitError;
+        }
+
+        var configuration = new InvocationConfiguration { Output = _output, Error = _error };
+        return await parseResult.InvokeAsync(configuration, cancellationToken);
+    }
+
+    private void AddTargetSourceOptions(Command command)
+    {
+        command.Options.Add(_project);
+        command.Options.Add(_assembly);
+        command.Options.Add(_configuration);
+        command.Options.Add(_framework);
+        command.Options.Add(_noBuild);
+    }
+
+    private void AddLimitOptions(Command command)
+    {
+        command.Options.Add(_timeout);
+        command.Options.Add(_memoryLimit);
+        command.Options.Add(_mallocLimit);
+        command.Options.Add(_stackSize);
+    }
+
+    private Command CreateListCommand()
+    {
+        var command = new Command("list", "List the fuzz targets.");
+        AddTargetSourceOptions(command);
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            var targets = FuzzTargetLister.List(assemblyPath);
+            if (targets.Count == 0)
+            {
+                _output.WriteLine("No fuzz target found in " + assemblyPath);
+                return ExitSuccess;
+            }
+
+            foreach (var target in targets)
+            {
+                var line = target.FullName + target.Parameters;
+                if (target.Name != target.FullName[(target.FullName.LastIndexOf('.') + 1)..])
+                    line = target.Name + ": " + line;
+
+                if (target.Error is not null)
+                    line += "  [invalid: " + target.Error + "]";
+
+                _output.WriteLine(line);
+            }
+
+            return targets.Any(t => t.Error is not null) ? ExitError : ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private Command CreateRunCommand()
+    {
+        var output = new Option<string?>("--output", "-o") { Description = "Directory of the corpus, crashes and statistics (default: fuzz-output/<target>)." };
+        var corpus = new Option<string?>("--corpus") { Description = "Corpus directory (default: <output>/corpus). Existing inputs are used as seeds." };
+        var crashes = new Option<string?>("--crashes") { Description = "Directory where crashes are saved (default: <output>/crashes)." };
+        var seeds = new Option<string[]>("--seeds") { Description = "Directories of initial inputs (not modified).", AllowMultipleArgumentsPerToken = true };
+        var dictionaries = new Option<string[]>("--dict") { Description = "Dictionary files (AFL/libFuzzer format).", AllowMultipleArgumentsPerToken = true };
+        var maxLength = new Option<int?>("--max-len") { Description = "Maximum input length (default: the target's MaxLength, or 4096)." };
+        var maxTime = new Option<TimeSpan?>("--max-time") { Description = "Stop after this duration (e.g. 30s, 10m, 2h).", CustomParser = ValueParsers.ParseDuration };
+        var runs = new Option<long?>("--runs") { Description = "Stop after this number of executions." };
+        var seed = new Option<int?>("--seed") { Description = "Seed of the random generator." };
+        var include = new Option<string[]>("--include") { Description = "Assemblies to instrument (glob on the assembly name). Default: all but the framework.", AllowMultipleArgumentsPerToken = true };
+        var exclude = new Option<string[]>("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
+        var keepGoing = new Option<bool>("--keep-going") { Description = "Keep fuzzing after a crash (each unique crash is saved)." };
+        var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
+        var noSolver = new Option<bool>("--no-solver") { Description = "Don't use the Z3 solver." };
+
+        var command = new Command("run", "Fuzz a target.");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        command.Options.Add(output);
+        command.Options.Add(corpus);
+        command.Options.Add(crashes);
+        command.Options.Add(seeds);
+        command.Options.Add(dictionaries);
+        command.Options.Add(maxLength);
+        command.Options.Add(maxTime);
+        command.Options.Add(runs);
+        command.Options.Add(seed);
+        command.Options.Add(include);
+        command.Options.Add(exclude);
+        command.Options.Add(keepGoing);
+        command.Options.Add(noCmpLog);
+        command.Options.Add(noSolver);
+        AddLimitOptions(command);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            var targetName = parseResult.GetValue(_target);
+            var instrumentation = new InstrumentationOptions { InstrumentComparisons = !parseResult.GetValue(noCmpLog) };
+            foreach (var value in parseResult.GetValue(include) ?? [])
+            {
+                instrumentation.Include.Add(value);
+            }
+
+            foreach (var value in parseResult.GetValue(exclude) ?? [])
+            {
+                instrumentation.Exclude.Add(value);
+            }
+
+            var options = new FuzzerOptions
+            {
+                TargetAssemblyPath = assemblyPath,
+                TargetName = targetName,
+                OutputDirectory = parseResult.GetValue(output),
+                CorpusDirectory = parseResult.GetValue(corpus),
+                CrashDirectory = parseResult.GetValue(crashes),
+                Instrumentation = instrumentation,
+                MaxLength = parseResult.GetValue(maxLength),
+                MaxTime = parseResult.GetValue(maxTime),
+                MaxExecutions = parseResult.GetValue(runs),
+                Seed = parseResult.GetValue(seed),
+                Timeout = parseResult.GetValue(_timeout),
+                MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                StackSizeKB = parseResult.GetValue(_stackSize),
+                StopOnFirstCrash = !parseResult.GetValue(keepGoing),
+                UseCmpLog = !parseResult.GetValue(noCmpLog),
+                UseSolver = !parseResult.GetValue(noSolver),
+                Log = _output.WriteLine,
+            };
+
+            foreach (var value in parseResult.GetValue(seeds) ?? [])
+            {
+                options.SeedDirectories.Add(value);
+            }
+
+            foreach (var value in parseResult.GetValue(dictionaries) ?? [])
+            {
+                options.DictionaryFiles.Add(value);
+            }
+
+            var result = await Task.Run(() => Fuzzer.Run(options, cancellationToken), CancellationToken.None);
+            foreach (var crash in result.Crashes)
+            {
+                _output.WriteLine("Crash: " + crash.InputPath);
+            }
+
+            if (result.HasCrashes)
+            {
+                _output.WriteLine("Reproduce with: dotnet fuzz repro " + GetReproArguments(parseResult, assemblyPath) + " \"" + result.Crashes[0].InputPath + "\"");
+                return ExitCrash;
+            }
+
+            return ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private Command CreateReproCommand()
+    {
+        var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories to run.", Arity = ArgumentArity.OneOrMore };
+        var command = new Command("repro", "Run inputs (e.g. a crash) and print the result.");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        AddLimitOptions(command);
+        command.Arguments.Add(inputs);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var files = new List<string>();
+            foreach (var input in parseResult.GetValue(inputs) ?? [])
+            {
+                if (Directory.Exists(input))
+                {
+                    files.AddRange(Directory.EnumerateFiles(input).Where(f => !f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal));
+                }
+                else if (File.Exists(input))
+                {
+                    files.Add(input);
+                }
+                else
+                {
+                    throw new CliException($"Input '{input}' not found.");
+                }
+            }
+
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            using var agent = AgentProcess.Start(new AgentProcessOptions
+            {
+                TargetAssemblyPath = assemblyPath,
+                TargetName = parseResult.GetValue(_target),
+                Timeout = parseResult.GetValue(_timeout),
+                MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                StackSizeKB = parseResult.GetValue(_stackSize),
+                MaxInputLength = Math.Max(1024 * 1024, files.Count == 0 ? 0 : (int)files.Max(f => new FileInfo(f).Length)),
+            });
+
+            _output.WriteLine("INFO: Target: " + agent.TargetInfo.FullName);
+            var crashCount = 0;
+            foreach (var file in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var data = File.ReadAllBytes(file);
+                var result = agent.Run(data);
+                var duration = result.Duration.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture);
+                if (!result.IsCrash)
+                {
+                    _output.WriteLine($"OK: {file} ({data.Length} bytes, {duration}ms{(result.IgnoredException ? ", ignored exception" : "")})");
+                    continue;
+                }
+
+                crashCount++;
+                var crash = result.Crash!;
+                _output.WriteLine($"CRASH: {file} ({data.Length} bytes, {duration}ms)");
+                _output.WriteLine($"==={crash.Kind.ToFileName()}=== {crash.ExceptionType} {crash.Message}".TrimEnd());
+                if (!string.IsNullOrEmpty(crash.StackTrace))
+                {
+                    _output.WriteLine(crash.StackTrace);
+                }
+                else if (!string.IsNullOrEmpty(crash.Output))
+                {
+                    _output.WriteLine(crash.Output);
+                }
+
+                _output.WriteLine("Hash: " + crash.Hash);
+            }
+
+            _output.WriteLine($"Executed {files.Count} input(s), {crashCount} crash(es)");
+            return crashCount > 0 ? ExitCrash : ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    private string GetReproArguments(ParseResult parseResult, string assemblyPath)
+    {
+        var arguments = new List<string>();
+        if (parseResult.GetValue(_assembly) is not null)
+        {
+            arguments.Add("--assembly \"" + assemblyPath + "\"");
+        }
+        else
+        {
+            arguments.Add("--project \"" + ProjectBuilder.ResolveProjectFile(parseResult.GetValue(_project) ?? Environment.CurrentDirectory) + "\"");
+            if (parseResult.GetValue(_framework) is { } framework)
+                arguments.Add("--framework " + framework);
+        }
+
+        if (parseResult.GetValue(_target) is { } target)
+            arguments.Add("--target " + target);
+
+        return string.Join(' ', arguments);
+    }
+
+    private async Task<string> GetAssemblyAsync(ParseResult parseResult, CancellationToken cancellationToken)
+    {
+        var assembly = parseResult.GetValue(_assembly);
+        var project = parseResult.GetValue(_project);
+        if (assembly is not null)
+        {
+            if (project is not null)
+                throw new CliException("--project and --assembly can't be used together.");
+
+            var path = Path.GetFullPath(assembly);
+            if (!File.Exists(path))
+                throw new CliException($"Assembly '{path}' not found.");
+
+            return path;
+        }
+
+        return await ProjectBuilder.BuildAsync(
+            project ?? Environment.CurrentDirectory,
+            parseResult.GetValue(_configuration) ?? "Release",
+            parseResult.GetValue(_framework),
+            build: !parseResult.GetValue(_noBuild),
+            _output,
+            cancellationToken);
+    }
+
+    private async Task<int> ExecuteAsync(Func<Task<int>> action)
+    {
+        try
+        {
+            return await action();
+        }
+        catch (Exception ex) when (ex is CliException or FuzzTargetException or FileNotFoundException or FormatException)
+        {
+            _error.WriteLine("error: " + ex.Message);
+            return ExitError;
+        }
+        catch (OperationCanceledException)
+        {
+            _error.WriteLine("Canceled");
+            return ExitError;
+        }
+    }
+}

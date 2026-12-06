@@ -18,6 +18,10 @@ public sealed class AgentProcess : IDisposable
     private const int MaxOutputTailLength = 256 * 1024;
     private static readonly TimeSpan SlowMemoryPollInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan FastMemoryPollInterval = TimeSpan.FromMilliseconds(2);
+
+    // The runtime prints "Stack overflow." then the stack and exits. With small thread stacks it sometimes hangs after
+    // the first line: the agent is killed when it doesn't exit within this delay.
+    private static readonly TimeSpan StackOverflowExitDelay = TimeSpan.FromSeconds(3);
     private const int MemoryCheckInterval = 500;
 
     private readonly AgentProcessOptions _options;
@@ -38,6 +42,7 @@ public sealed class AgentProcess : IDisposable
     private ProcessMemoryLimit? _memoryLimit;
     private LaunchSettings? _launchSettings;
     private long _deadline;
+    private long _stackOverflowTimestamp;
     private volatile KillReason _killReason;
     private volatile bool _disposed;
     private long _executionsSinceStart;
@@ -72,6 +77,7 @@ public sealed class AgentProcess : IDisposable
         None,
         Timeout,
         Memory,
+        StackOverflow,
         Requested,
     }
 
@@ -242,6 +248,7 @@ public sealed class AgentProcess : IDisposable
     {
         _launchSettings = settings;
         _killReason = KillReason.None;
+        Volatile.Write(ref _stackOverflowTimestamp, 0);
         _executionsSinceStart = 0;
         ClearOutput();
 
@@ -399,14 +406,15 @@ public sealed class AgentProcess : IDisposable
         var output = GetOutput();
         StopProcess(graceful: false);
 
+        // Before the timeout: the agent may hang after a stack overflow, until the timeout or the watchdog kills it
+        if (reason == KillReason.StackOverflow || output.Contains("Stack overflow.", StringComparison.Ordinal))
+            return CrashAnalyzer.FromStackOverflow(exitCode, output);
+
         if (reason == KillReason.Timeout)
             return CrashAnalyzer.Timeout(Timeout, output);
 
         if (reason == KillReason.Memory)
             return CrashAnalyzer.OutOfMemory($"The agent used more than the memory limit ({MemoryLimitMB} MB)", output);
-
-        if (output.Contains("Stack overflow.", StringComparison.Ordinal))
-            return CrashAnalyzer.FromStackOverflow(exitCode, output);
 
         if (crashReport is not null)
         {
@@ -494,6 +502,15 @@ public sealed class AgentProcess : IDisposable
                 continue;
             }
 
+            var stackOverflow = Volatile.Read(ref _stackOverflowTimestamp);
+            if (stackOverflow != 0 && Stopwatch.GetElapsedTime(stackOverflow, now) > StackOverflowExitDelay)
+            {
+                Volatile.Write(ref _stackOverflowTimestamp, 0);
+                _killReason = KillReason.StackOverflow;
+                KillProcess(process);
+                continue;
+            }
+
             if (MemoryLimitMB > 0 && Stopwatch.GetElapsedTime(lastMemoryCheck, now) >= _memoryPollInterval)
             {
                 lastMemoryCheck = now;
@@ -534,6 +551,11 @@ public sealed class AgentProcess : IDisposable
     {
         if (line is null)
             return;
+
+        if (line.StartsWith("Stack overflow.", StringComparison.Ordinal))
+        {
+            Volatile.Write(ref _stackOverflowTimestamp, Stopwatch.GetTimestamp());
+        }
 
         lock (_outputLock)
         {

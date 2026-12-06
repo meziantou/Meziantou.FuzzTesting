@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>Runs the seeds and the regression inputs of fuzz targets as xUnit v3 tests.</Description>
+    <PackageTags>$(PackageTags);xunit</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.extensibility.core" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Engine\Meziantou.FuzzTesting.Engine.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Copy the Corpus and Regressions folders to the output of the test project -->
+    <None Include="buildTransitive\*" Pack="true" PackagePath="build\;buildTransitive\" />
+  </ItemGroup>
+</Project>

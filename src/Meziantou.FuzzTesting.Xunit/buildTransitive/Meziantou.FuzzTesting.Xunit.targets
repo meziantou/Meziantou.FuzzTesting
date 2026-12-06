@@ -1,0 +1,11 @@
+<Project>
+  <!--
+    The inputs run by [FuzzRegressionTheory] are copied to "Regressions/" and "Corpus/" of the output, where the
+    attribute looks for them by default, even when the source directories are outside the project.
+  -->
+  <ItemGroup Condition="'$(FuzzCopyInputsToOutput)' == 'true'">
+    <None Remove="$(FuzzRegressionsDirectory)\**;$(FuzzCorpusDirectory)\**" />
+    <None Include="$(FuzzRegressionsDirectory)\**" Link="Regressions\%(RecursiveDir)%(Filename)%(Extension)" TargetPath="Regressions\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(FuzzCorpusDirectory)\**" Link="Corpus\%(RecursiveDir)%(Filename)%(Extension)" TargetPath="Corpus\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

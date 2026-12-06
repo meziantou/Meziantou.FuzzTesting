@@ -1,0 +1,6 @@
+<Project>
+  <!-- The agent process: copied to the "agent" folder of the output, where the engine looks for it -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)..\agent\*" Link="agent\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+</Project>

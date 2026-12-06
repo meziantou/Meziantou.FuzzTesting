@@ -130,7 +130,21 @@ The fuzzer records the values read by the target (their offset, size and type). 
 
 ## Seeds and dictionaries
 
-Fuzzing starts from the corpus directory (`fuzz-output/<target>/corpus` by default) and the seed directories (`--seeds`). Valid inputs (e.g. sample files of a file format) help a lot: the fuzzer doesn't have to discover the structure first.
+Fuzzing starts from seed inputs. Valid inputs (e.g. sample files of a file format) help a lot: the fuzzer doesn't have to discover the structure first. The seeds are:
+
+- the files of `Corpus/<target>/` and `Regressions/<target>/` in the project (see [Project layout](cli.md#project-layout));
+- the `[FuzzSeed]` values of the target;
+- the files of the `--seeds` directories;
+- the working corpus of the previous runs (`.fuzz/<target>/corpus`).
+
+```csharp
+[FuzzTarget]
+[FuzzSeed("""{"name":"value","items":[1,2,3]}""")]           // text, encoded as UTF-8
+[FuzzSeed(0x7B, 0x7D, Name = "empty object")]                // bytes
+public static void Parse(string json) { ... }
+```
+
+The seed is the input bytes, so for typed parameters it uses their encoding (see [Typed parameters](#typed-parameters)): a text seed fits a target with a single `string` parameter.
 
 A dictionary (`--dict`) lists keywords of the format, in the AFL/libFuzzer format:
 
@@ -143,6 +157,35 @@ null="null"
 ```
 
 Comparisons are instrumented, so the constants the target compares with (`== "admin"`, `switch`, `StartsWith`) are found without a dictionary in most cases.
+
+## Running the inputs as unit tests
+
+Once a crash is fixed, keep its input as a regression test: `dotnet fuzz promote` copies it to `Regressions/<target>/`. The `Meziantou.FuzzTesting.Xunit` package runs these inputs, the files of `Corpus/<target>/` and the `[FuzzSeed]` values as test cases (xUnit v3), without the fuzzer and without instrumentation:
+
+```csharp
+using Meziantou.FuzzTesting.Xunit;
+
+public class JsonFuzzTests
+{
+    [FuzzRegressionTheory(typeof(JsonFuzzTargets), nameof(JsonFuzzTargets.Parse))]
+    public void Regressions(FuzzRegressionCase c) => c.Run();
+}
+```
+
+- Each input is one test case, named `Parse/exception-1ad427114a7b521f`, `Parse/Corpus/sample.json` or `Parse/[FuzzSeed] empty object`.
+- `Run` calls the target with the input, and fails with a `FuzzRegressionException` when it crashes. The `IgnoredExceptions` of the target are not failures.
+- Inputs whose crash kills the process (`stackoverflow-…`, `oom-…`, `failfast-…`) or is detected by the agent (`timeout-…`, `large-alloc-…`) run in an agent process, with the limits of the target: a stack overflow fails its test case instead of crashing the test host. The other inputs run in the test process, so you can debug them.
+- The package copies `Regressions/` and `Corpus/` of the test project to its output. The targets can be in the test project or in a project it references, but the folders are those of the test project: run `dotnet fuzz` with `--project` set to the test project, or set the MSBuild properties below to share them.
+
+| MSBuild property | Description |
+| --- | --- |
+| `FuzzRegressionsDirectory` | The directory of the regressions, relative to the project. Default: `Regressions`. It is copied to `Regressions/` of the output. |
+| `FuzzCorpusDirectory` | The directory of the seed inputs, relative to the project. Default: `Corpus`. It is copied to `Corpus/` of the output. |
+| `FuzzCopyInputsToOutput` | Copy the inputs to the output. Default: `true`. |
+
+The attribute has the matching properties (`RegressionsDirectory`, `CorpusDirectory`, relative to the output), plus `IncludeCorpus`, `IncludeSeeds` and `OutOfProcess` (run every input in an agent process).
+
+Outside of xUnit, `dotnet fuzz repro --target Parse --dir Regressions/Parse` runs the regressions, and its exit code is 1 when one of them crashes.
 
 ## What is instrumented
 

@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <IsPackable>true</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The agent assemblies are in "agent/", not "lib/": they are not references -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+    <Description>The fuzzing engine of Meziantou.FuzzTesting: agent processes, corpus, mutations, solver, crash detection. Ships the agent.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Meziantou.FuzzTesting.Core\Meziantou.FuzzTesting.Core.csproj" />
@@ -25,6 +29,23 @@
     <ItemGroup>
       <_FuzzAgentFiles Include="$(_FuzzAgentDirectory)*.dll;$(_FuzzAgentDirectory)*.json;$(_FuzzAgentDirectory)*.pdb" />
       <None Include="@(_FuzzAgentFiles)" Link="agent\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Package: the agent files in "agent/", and the targets that copy them to the output of the projects using the package -->
+  <ItemGroup>
+    <None Include="buildTransitive\*" Pack="true" PackagePath="build\;buildTransitive\" />
+  </ItemGroup>
+
+  <Target Name="PackAgentFiles" BeforeTargets="_GetPackageFiles">
+    <MSBuild Projects="..\Meziantou.FuzzTesting.Agent\Meziantou.FuzzTesting.Agent.csproj" Targets="GetTargetPath" Properties="TargetFramework=net10.0;Configuration=$(Configuration)">
+      <Output TaskParameter="TargetOutputs" ItemName="_FuzzAgentPackTargetPath" />
+    </MSBuild>
+    <PropertyGroup>
+      <_FuzzAgentPackDirectory>@(_FuzzAgentPackTargetPath->'%(RootDir)%(Directory)')</_FuzzAgentPackDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <None Include="$(_FuzzAgentPackDirectory)*.dll;$(_FuzzAgentPackDirectory)*.json" Pack="true" PackagePath="agent\" Visible="false" />
     </ItemGroup>
   </Target>
 </Project>

@@ -9,11 +9,13 @@
     <Project Path="src/Meziantou.FuzzTesting.Runtime/Meziantou.FuzzTesting.Runtime.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.SelfTest/Meziantou.FuzzTesting.SelfTest.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Solver/Meziantou.FuzzTesting.Solver.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Xunit/Meziantou.FuzzTesting.Xunit.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Meziantou.FuzzTesting.Benchmarks/Meziantou.FuzzTesting.Benchmarks.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.IntegrationTests/Meziantou.FuzzTesting.IntegrationTests.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.Tests/Meziantou.FuzzTesting.Tests.csproj" />
+    <Project Path="tests/Meziantou.FuzzTesting.Xunit.Tests/Meziantou.FuzzTesting.Xunit.Tests.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Samples.Targets/Samples.Targets.csproj" />

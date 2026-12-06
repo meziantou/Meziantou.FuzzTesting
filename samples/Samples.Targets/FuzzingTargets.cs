@@ -78,6 +78,15 @@ public static class FuzzingTargets
         }
     }
 
+    /// <summary>The bug is reached by the [FuzzSeed] value: the fuzzer loads it as a seed.</summary>
+    [FuzzTarget]
+    [FuzzSeed("SEED:7f3a91")]
+    public static void Seeded(string text)
+    {
+        if (text == "SEED:7f3a91")
+            throw new InvalidOperationException("Found the seed");
+    }
+
     /// <summary>
     /// Each comparison depends on both values: the comparison-guided solver can't model them (it fits one field at a
     /// time), concolic execution tracks the expressions and solves them.

@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>IL rewriter (Mono.Cecil) adding the coverage, comparison and concolic hooks of Meziantou.FuzzTesting.</Description>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Mono.Cecil" />
   </ItemGroup>

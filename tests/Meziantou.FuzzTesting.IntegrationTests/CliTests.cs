@@ -101,6 +101,90 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Promote_CopiesTheCrashIntoTheRegressionsOfTheProject()
+    {
+        var project = _directory.GetPath("project");
+        Directory.CreateDirectory(project);
+        var crash = _directory.GetPath("exception-0123456789abcdef");
+        File.WriteAllText(crash, "FUZZ and more");
+
+        var (exitCode, output, error) = await RunAsync("promote", "--project", project, "--target", "FuzzingTargets.MagicBytes", crash);
+        Assert.True(exitCode == CliApplication.ExitSuccess, error);
+        var destination = Path.Combine(project, "Regressions", "MagicBytes", "exception-0123456789abcdef");
+        Assert.Equal("FUZZ and more", File.ReadAllText(destination));
+        Assert.Contains("Promoted: " + destination, output, StringComparison.Ordinal);
+        Assert.Contains("dotnet fuzz repro --target FuzzingTargets.MagicBytes --dir", output, StringComparison.Ordinal);
+
+        // The regression fails until the bug is fixed
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--dir", Path.GetDirectoryName(destination)!);
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("Executed 1 input(s), 1 crash(es)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Promote_Minimize()
+    {
+        var crash = _directory.GetPath("exception-0123456789abcdef");
+        File.WriteAllText(crash, "X with extra bytes");
+        var regressions = _directory.GetPath("regressions");
+
+        var (exitCode, output, error) = await RunAsync("promote", "--assembly", _directory.SamplesPath, "--target", "ThrowIfStartsWithX", "--minimize", "-o", regressions, crash);
+        Assert.True(exitCode == CliApplication.ExitSuccess, error);
+        Assert.Contains("Minimized input: 1 bytes", output, StringComparison.Ordinal);
+        Assert.Equal("X", File.ReadAllText(Path.Combine(regressions, "exception-0123456789abcdef")));
+    }
+
+    [Fact]
+    public async Task Promote_Errors()
+    {
+        var crash = _directory.GetPath("exception-0123456789abcdef");
+        File.WriteAllText(crash, "FUZZ");
+
+        var (exitCode, _, error) = await RunAsync("promote", "-o", _directory.GetPath("regressions"), crash);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("--target is required", error, StringComparison.Ordinal);
+
+        (exitCode, _, error) = await RunAsync("promote", "--target", "MagicBytes", _directory.GetPath("missing"));
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("not found", error, StringComparison.Ordinal);
+
+        (exitCode, _, error) = await RunAsync("promote", "--target", "MagicBytes", "-o", _directory.Path, crash);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("already in the regressions directory", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Repro_Directory()
+    {
+        var regressions = _directory.GetPath("Regressions", "MagicBytes");
+        Directory.CreateDirectory(regressions);
+        File.WriteAllText(Path.Combine(regressions, "exception-1"), "FUZ");
+        File.WriteAllText(Path.Combine(regressions, "exception-2"), "abcd");
+        File.WriteAllText(Path.Combine(regressions, "exception-1.txt"), "FUZZ: the description of the crash is not an input");
+        Directory.CreateDirectory(Path.Combine(regressions, "nested"));
+        File.WriteAllText(Path.Combine(regressions, "nested", "input"), "xyz");
+
+        var (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--dir", regressions);
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("Executed 3 input(s), 0 crash(es)", output, StringComparison.Ordinal);
+
+        // Reintroduce a crashing input
+        File.WriteAllText(Path.Combine(regressions, "exception-3"), "FUZZ");
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--dir", regressions);
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("CRASH: " + Path.Combine(regressions, "exception-3"), output, StringComparison.Ordinal);
+        Assert.Contains("Executed 4 input(s), 1 crash(es)", output, StringComparison.Ordinal);
+
+        (exitCode, _, var error) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes");
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("Specify the inputs to run", error, StringComparison.Ordinal);
+
+        (exitCode, _, error) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--dir", _directory.GetPath("missing"));
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("not found", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Run_MaxRuns_NoCrash()
     {
         var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", _directory.GetPath("output"), "--runs", "500", "--max-len", "64", "--timeout", "2s", "--memory-limit", "1GB", "--malloc-limit", "128MB", "--stack-size", "512KB");

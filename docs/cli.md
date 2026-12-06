@@ -53,10 +53,10 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 
 | Option | Description |
 | --- | --- |
-| `--output`, `-o` | Directory of the corpus, crashes and statistics. Default: `fuzz-output/<target>`. |
+| `--output`, `-o` | Directory of the corpus, crashes and statistics. Default: `<project>/.fuzz/<target>` (the current directory without `--project`). |
 | `--corpus` | Corpus directory. Default: `<output>/corpus`. Its inputs are loaded at startup, and the new interesting inputs are added to it. |
 | `--crashes` | Directory where the crashes are saved. Default: `<output>/crashes`. |
-| `--seeds` | Directories of initial inputs. They are not modified. |
+| `--seeds` | Directories of initial inputs, in addition to `Corpus/<target>` and `Regressions/<target>` of the project (see [Project layout](#project-layout)). They are not modified. |
 | `--dict` | Dictionary files (AFL/libFuzzer format). |
 | `--max-len` | Maximum input length. Default: the target's `MaxLength`, or 4096. |
 | `--max-time` | Stop after this duration (`30s`, `10m`, `2h`). |
@@ -75,7 +75,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 ### Output
 
 ```
-fuzz-output/<target>/
+.fuzz/<target>/
   corpus/                      Interesting inputs (named by their SHA-1)
   crashes/
     exception-1ad427114a7b521f      The input
@@ -127,18 +127,50 @@ Crashes are deduplicated by kind and by the top frames of the stack trace: the h
 Runs inputs and prints the result: the crash with its stack trace, or OK. Use it to check a fix, or under a debugger with `--no-build`.
 
 ```shell
-dotnet fuzz repro -t ParseHeader fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
-dotnet fuzz repro -t ParseHeader fuzz-output/ParseHeader/crashes   # all the files of the directory
+dotnet fuzz repro -t ParseHeader .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz repro -t ParseHeader .fuzz/ParseHeader/crashes   # all the files of the directory
+dotnet fuzz repro -t ParseHeader --dir Regressions/ParseHeader  # the regressions of the target
 ```
 
-The exit code is 1 when an input crashes.
+The files of the directories (and their subdirectories) are run in order, except the crash reports (`*.txt`) and the hidden files. The exit code is 1 when an input crashes, so `repro --dir` can check the regressions in a script.
+
+## `promote`
+
+Copies a crash into the regressions of the target (`<project>/Regressions/<target>/`), to keep it as a test once the bug is fixed. The name of the file is kept: its prefix is the crash kind, which tells the [xUnit integration](writing-fuzz-targets.md#running-the-inputs-as-unit-tests) whether to run it in an agent process.
+
+```shell
+dotnet fuzz promote -t ParseHeader .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz promote -t ParseHeader --minimize .fuzz/ParseHeader/crashes/stackoverflow-0c9e1f3a5d7b2468
+```
+
+| Option | Description |
+| --- | --- |
+| `--target`, `-t` | Required: the regressions are stored by target. |
+| `--output`, `-o` | The directory of the regressions. Default: `<project>/Regressions/<target>`. |
+| `--minimize` | Minimize the input first (see `minimize`). The project is built, unless `--assembly` is given. |
+| `--runs` | Maximum number of executions to minimize. Default: 10000. |
+
+## Project layout
+
+A fuzzing project uses three folders per target, named after the method of the target:
+
+```
+MyLib.Fuzzing/
+  Corpus/ParseHeader/        Seed inputs: valid samples of the format. Committed.
+  Regressions/ParseHeader/   Inputs of fixed crashes (dotnet fuzz promote). Committed.
+  .fuzz/ParseHeader/         The working directory of `run`: corpus, crashes, statistics. Not committed.
+```
+
+- `run` loads `Corpus/<target>/` and `Regressions/<target>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before.
+- `run` writes a `.gitignore` into `.fuzz/`, so the working files are never committed.
+- With `Meziantou.FuzzTesting.Xunit`, `Corpus/` and `Regressions/` are copied to the output of the test project, and each input is a test case.
 
 ## `minimize`
 
 Shrinks a crashing input while it gives the same crash (same kind and hash): it removes chunks of bytes, then replaces bytes with simpler ones (`0`, `'0'`, space).
 
 ```shell
-dotnet fuzz minimize -t ParseHeader fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz minimize -t ParseHeader .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
 ```
 
 | Option | Description |
@@ -152,7 +184,7 @@ dotnet fuzz minimize -t ParseHeader fuzz-output/ParseHeader/crashes/exception-1a
 Selects a minimal set of inputs with the same coverage as all the inputs, like libFuzzer's `-merge=1`. Use it to shrink a corpus that grew over a long time, or to merge corpora. Inputs that crash are skipped.
 
 ```shell
-dotnet fuzz cmin -t ParseHeader fuzz-output/ParseHeader/corpus other-corpus -o merged-corpus
+dotnet fuzz cmin -t ParseHeader .fuzz/ParseHeader/corpus other-corpus -o merged-corpus
 ```
 
 The output directory is required and must not be one of the inputs.
@@ -162,7 +194,7 @@ The output directory is required and must not be one of the inputs.
 Runs inputs (e.g. the corpus) and reports the code they cover: `coverage.txt` (blocks covered per method) and `coverage.html` (the source files, with the covered, partially covered and not covered lines). The source lines come from the PDB files.
 
 ```shell
-dotnet fuzz coverage -t ParseHeader fuzz-output/ParseHeader/corpus -o fuzz-coverage
+dotnet fuzz coverage -t ParseHeader .fuzz/ParseHeader/corpus -o fuzz-coverage
 ```
 
 ## `selftest`

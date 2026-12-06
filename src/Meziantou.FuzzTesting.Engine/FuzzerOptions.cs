@@ -12,7 +12,14 @@ public sealed class FuzzerOptions
 
     public string? TargetName { get; init; }
 
-    /// <summary>Directory for the corpus, crashes, statistics and instrumented assemblies. Defaults to <c>fuzz-output/&lt;target&gt;</c>.</summary>
+    /// <summary>
+    /// Directory of the fuzzing project (see <see cref="FuzzProjectLayout"/>). The inputs of its
+    /// <c>Corpus/&lt;target&gt;</c> and <c>Regressions/&lt;target&gt;</c> folders are loaded as seeds. Defaults to the
+    /// current directory.
+    /// </summary>
+    public string? ProjectDirectory { get; init; }
+
+    /// <summary>Directory for the corpus, crashes, statistics and instrumented assemblies. Defaults to <c>&lt;project&gt;/.fuzz/&lt;target&gt;</c>.</summary>
     public string? OutputDirectory { get; init; }
 
     /// <summary>Directory of the corpus. Defaults to <c>&lt;output&gt;/corpus</c>. Existing files are used as seeds.</summary>
@@ -108,6 +115,7 @@ public sealed class FuzzerOptions
             TargetAssemblyPath = TargetAssemblyPath,
             TargetName = TargetName,
             OutputDirectory = OutputDirectory,
+            ProjectDirectory = ProjectDirectory,
             CorpusDirectory = CorpusDirectory,
             CrashDirectory = CrashDirectory,
             Instrument = Instrument,

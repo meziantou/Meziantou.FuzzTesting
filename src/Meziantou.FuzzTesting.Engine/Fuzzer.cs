@@ -93,11 +93,15 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? Path.Combine("fuzz-output", options.TargetName ?? Path.GetFileNameWithoutExtension(targetPath)));
+        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? FuzzProjectLayout.GetWorkingDirectory(options.ProjectDirectory ?? "", options.TargetName is null ? Path.GetFileNameWithoutExtension(targetPath) : FuzzProjectLayout.GetTargetFolderName(options.TargetName)));
         _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
         _crashDirectory = Path.GetFullPath(options.CrashDirectory ?? Path.Combine(_outputDirectory, "crashes"));
         _statsPath = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? "fuzzer-stats.json" : string.Create(CultureInfo.InvariantCulture, $"fuzzer-stats-{options.WorkerIndex}.json"));
         Directory.CreateDirectory(_outputDirectory);
+        if (options.OutputDirectory is null)
+        {
+            FuzzProjectLayout.IgnoreWorkingDirectory(Path.GetDirectoryName(_outputDirectory)!);
+        }
 
         var originalTargetPath = targetPath;
         if (options.Instrument)
@@ -294,20 +298,27 @@ public sealed class Fuzzer : IDisposable
             AddFiles(directory);
         }
 
+        // The committed inputs of the project: seeds and regressions (a regression that crashes again stops the run early)
+        var projectDirectory = _options.ProjectDirectory ?? Environment.CurrentDirectory;
+        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, TargetInfo.Name)));
+        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, TargetInfo.Name)));
+
         // Smallest first, so the smallest inputs own the features
         var seeds = files
-            .Select(path => new FileInfo(path))
-            .OrderBy(file => file.Length)
-            .ThenBy(file => file.Name, StringComparer.Ordinal)
+            .Distinct(StringComparer.Ordinal)
+            .Select(path => (Name: Path.GetFileName(path), Data: File.ReadAllBytes(path)))
+            .Concat(TargetInfo.Seeds.Select((data, index) => (Name: "[FuzzSeed] " + index.ToString(CultureInfo.InvariantCulture), Data: data)))
+            .OrderBy(seed => seed.Data.Length)
+            .ThenBy(seed => seed.Name, StringComparer.Ordinal)
             .ToList();
 
         _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Loading {seeds.Count} seed input(s)"));
-        foreach (var file in seeds)
+        foreach (var seed in seeds)
         {
             if (ShouldStop())
                 break;
 
-            var data = File.ReadAllBytes(file.FullName);
+            var data = seed.Data;
             if (data.Length > _maxLength)
             {
                 data = data[.._maxLength];

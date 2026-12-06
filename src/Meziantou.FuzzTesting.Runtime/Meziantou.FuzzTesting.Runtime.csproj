@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <IsPackable>true</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>Coverage and comparison hooks called by code instrumented by Meziantou.FuzzTesting.</Description>
   </PropertyGroup>

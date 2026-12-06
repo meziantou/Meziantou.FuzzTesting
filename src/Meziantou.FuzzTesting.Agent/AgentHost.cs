@@ -54,13 +54,12 @@ internal sealed unsafe class AgentHost
             var attribute = invoker.Target.Attribute;
             var stackSizeKB = _arguments.StackSizeKB > 0 ? _arguments.StackSizeKB : attribute.StackSizeKB > 0 ? attribute.StackSizeKB : DefaultStackSizeKB;
             var mallocLimitMB = _arguments.MallocLimitMB != 0 ? _arguments.MallocLimitMB : attribute.MallocLimitMB;
-            var ignoredExceptions = attribute.IgnoredExceptions ?? [];
 
             _protocol.WriteReady(FuzzTargetInfo.Create(invoker.Target));
 
             // Run the target on a thread with a known stack size: stack overflows happen at a known depth
             var exitCode = 0;
-            var thread = new Thread(() => exitCode = RunLoop(invoker, memory, ignoredExceptions, mallocLimitMB > 0 ? mallocLimitMB * 1024 * 1024 : long.MaxValue), maxStackSize: stackSizeKB * 1024)
+            var thread = new Thread(() => exitCode = RunLoop(invoker, memory, mallocLimitMB > 0 ? mallocLimitMB * 1024 * 1024 : long.MaxValue), maxStackSize: stackSizeKB * 1024)
             {
                 Name = "Fuzz target",
             };
@@ -71,7 +70,7 @@ internal sealed unsafe class AgentHost
         }
     }
 
-    private int RunLoop(FuzzTargetInvoker invoker, SharedMemory memory, Type[] ignoredExceptions, long mallocLimitBytes)
+    private int RunLoop(FuzzTargetInvoker invoker, SharedMemory memory, long mallocLimitBytes)
     {
         var protocol = _protocol!;
         var buffer = new byte[memory.InputCapacity];
@@ -120,7 +119,7 @@ internal sealed unsafe class AgentHost
             }
             catch (Exception ex)
             {
-                report.Outcome = IsIgnored(ex, ignoredExceptions) ? ExecutionOutcome.IgnoredException : ExecutionOutcome.Exception;
+                report.Outcome = invoker.Target.IsIgnoredException(ex) ? ExecutionOutcome.IgnoredException : ExecutionOutcome.Exception;
                 SetException(report, ex);
             }
 
@@ -144,17 +143,6 @@ internal sealed unsafe class AgentHost
                 return 3;
             }
         }
-    }
-
-    private static bool IsIgnored(Exception exception, Type[] ignoredExceptions)
-    {
-        foreach (var type in ignoredExceptions)
-        {
-            if (type.IsInstanceOfType(exception))
-                return true;
-        }
-
-        return false;
     }
 
     private static void SetException(ExecutionReport report, Exception exception)

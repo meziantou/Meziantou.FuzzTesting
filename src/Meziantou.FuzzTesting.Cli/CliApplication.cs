@@ -45,6 +45,7 @@ internal sealed class CliApplication
             CreateListCommand(),
             CreateRunCommand(),
             CreateReproCommand(),
+            CreatePromoteCommand(),
             CreateMinimizeCommand(),
             CreateCorpusMinimizeCommand(),
             CreateCoverageCommand(),
@@ -118,7 +119,7 @@ internal sealed class CliApplication
 
     private Command CreateRunCommand()
     {
-        var output = new Option<string?>("--output", "-o") { Description = "Directory of the corpus, crashes and statistics (default: fuzz-output/<target>)." };
+        var output = new Option<string?>("--output", "-o") { Description = "Directory of the corpus, crashes and statistics (default: <project>/.fuzz/<target>)." };
         var corpus = new Option<string?>("--corpus") { Description = "Corpus directory (default: <output>/corpus). Existing inputs are used as seeds." };
         var crashes = new Option<string?>("--crashes") { Description = "Directory where crashes are saved (default: <output>/crashes)." };
         var seeds = new Option<string[]>("--seeds") { Description = "Directories of initial inputs (not modified).", AllowMultipleArgumentsPerToken = true };
@@ -178,6 +179,7 @@ internal sealed class CliApplication
             {
                 TargetAssemblyPath = assemblyPath,
                 TargetName = targetName,
+                ProjectDirectory = GetProjectDirectory(parseResult),
                 OutputDirectory = parseResult.GetValue(output),
                 CorpusDirectory = parseResult.GetValue(corpus),
                 CrashDirectory = parseResult.GetValue(crashes),
@@ -229,21 +231,36 @@ internal sealed class CliApplication
 
     private Command CreateReproCommand()
     {
-        var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories to run.", Arity = ArgumentArity.OneOrMore };
-        var command = new Command("repro", "Run inputs (e.g. a crash) and print the result.");
+        var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories to run.", Arity = ArgumentArity.ZeroOrMore };
+        var directories = new Option<string[]>("--dir") { Description = "Directories of inputs to run (e.g. Regressions/<target>). The command fails if any input crashes.", AllowMultipleArgumentsPerToken = true };
+        var command = new Command("repro", "Run inputs (e.g. a crash, or the regressions of a target) and print the result.");
         AddTargetSourceOptions(command);
         command.Options.Add(_target);
+        command.Options.Add(directories);
         AddLimitOptions(command);
         command.Arguments.Add(inputs);
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
         {
             var files = new List<string>();
-            foreach (var input in parseResult.GetValue(inputs) ?? [])
+            var directoryValues = parseResult.GetValue(directories) ?? [];
+            var inputValues = parseResult.GetValue(inputs) ?? [];
+            if (inputValues.Length == 0 && directoryValues.Length == 0)
+                throw new CliException("Specify the inputs to run, or a directory with --dir.");
+
+            foreach (var directory in directoryValues)
+            {
+                if (!Directory.Exists(directory))
+                    throw new CliException($"Directory '{directory}' not found.");
+
+                files.AddRange(FuzzProjectLayout.EnumerateInputFiles(directory));
+            }
+
+            foreach (var input in inputValues)
             {
                 if (Directory.Exists(input))
                 {
-                    files.AddRange(Directory.EnumerateFiles(input).Where(f => !f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal));
+                    files.AddRange(FuzzProjectLayout.EnumerateInputFiles(input));
                 }
                 else if (File.Exists(input))
                 {
@@ -302,6 +319,83 @@ internal sealed class CliApplication
         }));
 
         return command;
+    }
+
+    private Command CreatePromoteCommand()
+    {
+        var input = new Argument<string>("crash") { Description = "The crash input to keep as a regression test (e.g. .fuzz/<target>/crashes/exception-<hash>)." };
+        var output = new Option<string?>("--output", "-o") { Description = "The directory of the regressions (default: <project>/Regressions/<target>)." };
+        var minimize = new Option<bool>("--minimize") { Description = "Minimize the input first (builds the project, or uses --assembly)." };
+        var runs = new Option<long>("--runs") { Description = "Maximum number of executions to minimize.", DefaultValueFactory = _ => 10_000 };
+        var command = new Command("promote", "Copy a crash into the regressions of the target, to run it as a test once fixed.");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        command.Options.Add(output);
+        command.Options.Add(minimize);
+        command.Options.Add(runs);
+        AddLimitOptions(command);
+        command.Arguments.Add(input);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            var inputPath = parseResult.GetValue(input)!;
+            if (!File.Exists(inputPath))
+                throw new CliException($"Input '{inputPath}' not found.");
+
+            var targetName = parseResult.GetValue(_target);
+            if (string.IsNullOrEmpty(targetName))
+                throw new CliException("--target is required: the regressions are stored by target.");
+
+            var folderName = FuzzProjectLayout.GetTargetFolderName(targetName);
+            var directory = Path.GetFullPath(parseResult.GetValue(output) ?? FuzzProjectLayout.GetRegressionsDirectory(GetProjectDirectory(parseResult), folderName));
+            Directory.CreateDirectory(directory);
+            var destination = Path.Combine(directory, Path.GetFileName(inputPath));
+            if (string.Equals(Path.GetFullPath(inputPath), destination, StringComparison.OrdinalIgnoreCase))
+                throw new CliException("The input is already in the regressions directory.");
+
+            if (parseResult.GetValue(minimize))
+            {
+                var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+                var options = new Engine.Tools.CrashMinimizerOptions
+                {
+                    TargetAssemblyPath = assemblyPath,
+                    TargetName = targetName,
+                    InputPath = inputPath,
+                    OutputPath = destination,
+                    MaxExecutions = parseResult.GetValue(runs),
+                    MaxTime = TimeSpan.FromMinutes(5),
+                    Timeout = parseResult.GetValue(_timeout),
+                    MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                    MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                    StackSizeKB = parseResult.GetValue(_stackSize),
+                    Log = _output.WriteLine,
+                };
+
+                var result = await Task.Run(() => Engine.Tools.CrashMinimizer.Run(options, cancellationToken), CancellationToken.None);
+                _output.WriteLine($"Minimized input: {result.Input.Length} bytes, was {result.OriginalLength}");
+            }
+            else
+            {
+                File.Copy(inputPath, destination, overwrite: true);
+            }
+
+            _output.WriteLine("Promoted: " + destination);
+            _output.WriteLine($"Check the fix with: dotnet fuzz repro --target {targetName} --dir \"{directory}\"");
+            return ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    /// <summary>The directory of the fuzzing project: the directory of --project, or the current directory.</summary>
+    private string GetProjectDirectory(ParseResult parseResult)
+    {
+        var project = parseResult.GetValue(_project);
+        if (project is null)
+            return Environment.CurrentDirectory;
+
+        var path = Path.GetFullPath(project);
+        return File.Exists(path) ? Path.GetDirectoryName(path)! : path;
     }
 
     private Command CreateMinimizeCommand()

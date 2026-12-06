@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- Folders of the inputs run by [FuzzRegressionTheory], relative to the project. They are copied to the output. -->
+    <FuzzRegressionsDirectory Condition="'$(FuzzRegressionsDirectory)' == ''">Regressions</FuzzRegressionsDirectory>
+    <FuzzCorpusDirectory Condition="'$(FuzzCorpusDirectory)' == ''">Corpus</FuzzCorpusDirectory>
+    <FuzzCopyInputsToOutput Condition="'$(FuzzCopyInputsToOutput)' == ''">true</FuzzCopyInputsToOutput>
+  </PropertyGroup>
+</Project>

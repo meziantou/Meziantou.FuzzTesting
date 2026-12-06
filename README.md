@@ -9,6 +9,7 @@ Coverage-guided fuzzing for .NET.
 - **Comparison-guided fuzzing**: the operands of comparisons (`==`, `<`, `switch`, `string.Equals`, `StartsWith`, `SequenceEqual`…) feed a dictionary and are substituted into the input (input-to-state, like RedQueen).
 - A **constraint solver** (built-in, or Z3) flips the comparisons that mutations can't, such as `x * 3 + 7 == 0x12345678`.
 - Optional **concolic execution** (`--concolic`): a symbolic shadow of the IL evaluation stack records how integer values derive from the input, and the solver negates the branches of each path.
+- Crashes become **regression tests**: `dotnet fuzz promote` keeps the input in `Regressions/<target>/`, and `Meziantou.FuzzTesting.Xunit` runs these inputs, the seed corpus and the `[FuzzSeed]` values as xUnit test cases (out of process when the crash kills the process).
 - Tooling: crash minimization, corpus minimization, coverage reports, parallel workers, and a self-test of the crash detection on the current machine.
 
 ## Quick start
@@ -61,8 +62,8 @@ INFO: Loading 0 seed input(s)
 ==exception== System.IndexOutOfRangeException Index was outside the bounds of the array.
     at MyParser.Parse
     at ParserFuzzTargets.ParseHeader
-INFO: Crash saved to fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
-Reproduce with: dotnet fuzz repro --target ParseHeader "fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f"
+INFO: Crash saved to .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
+Reproduce with: dotnet fuzz repro --target ParseHeader ".fuzz/ParseHeader/crashes/exception-1ad427114a7b521f"
 ```
 
 The status lines follow libFuzzer: `cov` is the number of edges, `ft` the features (edges and hit counts), `corp` the corpus (inputs/size), `lim` the current maximum length, and `MS` the mutations of the input.
@@ -70,9 +71,28 @@ The status lines follow libFuzzer: `cov` is the number of edges, `ft` the featur
 Then reproduce, shrink and debug the crash:
 
 ```shell
-dotnet fuzz repro --target ParseHeader fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
-dotnet fuzz minimize --target ParseHeader fuzz-output/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz repro --target ParseHeader .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz minimize --target ParseHeader .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
 ```
+
+Once fixed, keep the input as a regression test. It is copied to `Regressions/ParseHeader/`, which the fuzzer loads as seeds:
+
+```shell
+dotnet fuzz promote --target ParseHeader --minimize .fuzz/ParseHeader/crashes/exception-1ad427114a7b521f
+dotnet fuzz repro --target ParseHeader --dir Regressions/ParseHeader   # exit code 1 if an input still crashes
+```
+
+And run the regressions with the other tests, with the `Meziantou.FuzzTesting.Xunit` package (xUnit v3):
+
+```csharp
+public class ParserFuzzTests
+{
+    [FuzzRegressionTheory(typeof(ParserFuzzTargets), nameof(ParserFuzzTargets.ParseHeader))]
+    public void Regressions(FuzzRegressionCase c) => c.Run();
+}
+```
+
+The working files of the fuzzer (corpus, crashes, statistics) are in `.fuzz/<target>/`, which is not committed. `Corpus/<target>/` (seed inputs) and `Regressions/<target>/` are.
 
 Check that crash detection works on the machine (stack overflow, out of memory, hang…):
 
@@ -82,8 +102,8 @@ dotnet fuzz selftest
 
 ## Documentation
 
-- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, tips.
-- [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `minimize`, `cmin`, `coverage`, `selftest`.
+- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, seeds, regression tests, tips.
+- [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `promote`, `minimize`, `cmin`, `coverage`, `selftest`, project layout.
 - [How it works](docs/how-it-works.md): processes, instrumentation, feedback, mutations, comparisons, solver, concolic execution, crash detection.
 
 ## Requirements
@@ -97,7 +117,7 @@ dotnet fuzz selftest
 ```shell
 dotnet build
 dotnet test
-dotnet pack -c Release   # Meziantou.FuzzTesting.Abstractions and Meziantou.FuzzTesting.Tool
+dotnet pack -c Release   # Meziantou.FuzzTesting.Abstractions, .Xunit, .Tool and the libraries they use
 ```
 
 The solution:

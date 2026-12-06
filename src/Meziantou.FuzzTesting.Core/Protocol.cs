@@ -142,6 +142,9 @@ public sealed class FuzzTargetInfo
     /// <summary>Why the target can't be fuzzed (unsupported parameter...), when listing targets.</summary>
     public string? Error { get; set; }
 
+    /// <summary>The inputs given with <see cref="FuzzSeedAttribute"/>.</summary>
+    public byte[][] Seeds { get; set; } = [];
+
     public static FuzzTargetInfo Create(FuzzTargetDescriptor target)
     {
         var attribute = target.Attribute;
@@ -156,6 +159,7 @@ public sealed class FuzzTargetInfo
             MallocLimitMB = attribute.MallocLimitMB,
             StackSizeKB = attribute.StackSizeKB,
             IgnoredExceptions = attribute.IgnoredExceptions?.Select(t => t.FullName ?? t.Name).ToArray() ?? [],
+            Seeds = [.. target.Seeds.Select(s => s.Data)],
             ProcessId = Environment.ProcessId,
             RuntimeVersion = Environment.Version.ToString(),
         };

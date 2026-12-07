@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Spike: assembly and portable PDB rewriter built only on System.Reflection.Metadata (no Mono.Cecil).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Meziantou.FuzzTesting.Metadata.Tests" />
+  </ItemGroup>
+</Project>

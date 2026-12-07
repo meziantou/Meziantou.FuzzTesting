@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Microsoft.ILVerification" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+    <PackageReference Include="System.Reflection.MetadataLoadContext" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Popular assemblies to round-trip. They are only downloaded, not referenced. -->
+    <PackageDownload Include="System.Text.Json" Version="[11.0.0]" />
+    <PackageDownload Include="FSharp.Core" Version="[11.0.100]" />
+    <PackageDownload Include="Newtonsoft.Json" Version="[13.0.4]" />
+    <PackageDownload Include="Microsoft.CodeAnalysis.Common" Version="[5.0.0]" />
+    <PackageDownload Include="Microsoft.CodeAnalysis.CSharp" Version="[5.0.0]" />
+    <PackageDownload Include="Mono.Cecil" Version="[0.11.6]" />
+  </ItemGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="NuGetPackageRoot" Value="$(NuGetPackageRoot)" />
+    <AssemblyMetadata Include="RepositoryRoot" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../'))" />
+    <AssemblyMetadata Include="Configuration" Value="$(Configuration)" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Metadata\Meziantou.FuzzTesting.Metadata.csproj" />
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Engine\Meziantou.FuzzTesting.Engine.csproj" />
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Instrumentation\Meziantou.FuzzTesting.Instrumentation.csproj" />
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Xunit\Meziantou.FuzzTesting.Xunit.csproj" />
+    <ProjectReference Include="..\..\samples\Samples.Targets\Samples.Targets.csproj" />
+  </ItemGroup>
+</Project>

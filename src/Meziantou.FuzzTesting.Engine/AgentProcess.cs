@@ -468,7 +468,7 @@ public sealed class AgentProcess : IDisposable
 
         // Without a hard limit, native allocations are only stopped by the polling: check often
         _memoryPollInterval = _memoryLimit is null ? FastMemoryPollInterval : SlowMemoryPollInterval;
-        MemoryLimitDescription = (_memoryLimit is null ? "" : _memoryLimit.Description + ", ") + "GC heap hard limit, working set polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
+        MemoryLimitDescription = (_memoryLimit is null ? "" : _memoryLimit.Description + ", ") + "GC heap hard limit, " + (_memoryLimit?.UsageName ?? "working set") + " polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
     }
 
     private CrashInfo HandleProcessDeath(ExecutionReport? crashReport)
@@ -604,7 +604,8 @@ public sealed class AgentProcess : IDisposable
                 try
                 {
                     process.Refresh();
-                    if (!process.HasExited && process.WorkingSet64 > MemoryLimitMB * 1024L * 1024L)
+                    var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
+                    if (!process.HasExited && usage > MemoryLimitMB * 1024L * 1024L)
                     {
                         _killReason = KillReason.Memory;
                         KillProcess(process);

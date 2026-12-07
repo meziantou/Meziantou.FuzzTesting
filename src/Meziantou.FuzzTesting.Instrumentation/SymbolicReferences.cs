@@ -1,21 +1,17 @@
-using Mono.Cecil;
+using System.Reflection.Metadata;
+using static Meziantou.FuzzTesting.Instrumentation.SignatureBlob;
 
 namespace Meziantou.FuzzTesting.Instrumentation;
 
 /// <summary>References to the hooks of <c>Meziantou.FuzzTesting.Runtime.Symbolic</c>, in the scope of the instrumented module.</summary>
 internal sealed class SymbolicReferences
 {
-    private readonly TypeReference _type;
-    private readonly TypeSystem _types;
-
-    public SymbolicReferences(ModuleDefinition module, AssemblyNameReference runtimeAssembly)
+    public SymbolicReferences(RuntimeReferences references, TypeReferenceHandle type)
     {
-        _type = new TypeReference(RuntimeReferences.RuntimeNamespace, "Symbolic", module, runtimeAssembly);
-        _types = module.TypeSystem;
-        var i32 = _types.Int32;
-        var i64 = _types.Int64;
-        var obj = _types.Object;
-        var v = _types.Void;
+        const byte i32 = ElementInt32;
+        const byte i64 = ElementInt64;
+        const byte obj = ElementObject;
+        const byte v = ElementVoid;
 
         Enter = Create("Enter", i32, i32, i32, i32);
         Restore = Create("Restore", v, i32);
@@ -52,56 +48,43 @@ internal sealed class SymbolicReferences
         LoadElement64 = Create("LoadElement64", i64, obj, i32, i32, i32);
         StoreElement32 = Create("StoreElement32", v, obj, i32, i32, i32, i32);
         StoreElement64 = Create("StoreElement64", v, obj, i32, i64, i32, i32);
+
+        MemberReferenceHandle Create(string name, byte returnType, params byte[] parameterTypes) => references.CreateStatic(type, name, returnType, parameterTypes);
     }
 
-    public MethodReference Enter { get; }
-    public MethodReference Restore { get; }
-    public MethodReference Return { get; }
-    public MethodReference Leave { get; }
-    public MethodReference PrepareCall { get; }
-    public MethodReference AfterCall { get; }
-    public MethodReference InputRead { get; }
-    public MethodReference InputBytes { get; }
-    public MethodReference Copy { get; }
-    public MethodReference Clear { get; }
-    public MethodReference LoadField { get; }
-    public MethodReference StoreField { get; }
-    public MethodReference LoadStaticField { get; }
-    public MethodReference StoreStaticField { get; }
-    public MethodReference Binary32 { get; }
-    public MethodReference Binary64 { get; }
-    public MethodReference Shift32 { get; }
-    public MethodReference Shift64 { get; }
-    public MethodReference Unary32 { get; }
-    public MethodReference Unary64 { get; }
-    public MethodReference Compare32 { get; }
-    public MethodReference Compare64 { get; }
-    public MethodReference CompareBranch32 { get; }
-    public MethodReference CompareBranch64 { get; }
-    public MethodReference Branch32 { get; }
-    public MethodReference Branch64 { get; }
-    public MethodReference Switch32 { get; }
-    public MethodReference Conv32To32 { get; }
-    public MethodReference Conv32To64 { get; }
-    public MethodReference Conv64To32 { get; }
-    public MethodReference Conv64To64 { get; }
-    public MethodReference LoadElement32 { get; }
-    public MethodReference LoadElement64 { get; }
-    public MethodReference StoreElement32 { get; }
-    public MethodReference StoreElement64 { get; }
-
-    public TypeReference Int32 => _types.Int32;
-
-    public TypeReference Int64 => _types.Int64;
-
-    private MethodReference Create(string name, TypeReference returnType, params TypeReference[] parameterTypes)
-    {
-        var method = new MethodReference(name, returnType, _type) { HasThis = false };
-        foreach (var parameterType in parameterTypes)
-        {
-            method.Parameters.Add(new ParameterDefinition(parameterType));
-        }
-
-        return method;
-    }
+    public MemberReferenceHandle Enter { get; }
+    public MemberReferenceHandle Restore { get; }
+    public MemberReferenceHandle Return { get; }
+    public MemberReferenceHandle Leave { get; }
+    public MemberReferenceHandle PrepareCall { get; }
+    public MemberReferenceHandle AfterCall { get; }
+    public MemberReferenceHandle InputRead { get; }
+    public MemberReferenceHandle InputBytes { get; }
+    public MemberReferenceHandle Copy { get; }
+    public MemberReferenceHandle Clear { get; }
+    public MemberReferenceHandle LoadField { get; }
+    public MemberReferenceHandle StoreField { get; }
+    public MemberReferenceHandle LoadStaticField { get; }
+    public MemberReferenceHandle StoreStaticField { get; }
+    public MemberReferenceHandle Binary32 { get; }
+    public MemberReferenceHandle Binary64 { get; }
+    public MemberReferenceHandle Shift32 { get; }
+    public MemberReferenceHandle Shift64 { get; }
+    public MemberReferenceHandle Unary32 { get; }
+    public MemberReferenceHandle Unary64 { get; }
+    public MemberReferenceHandle Compare32 { get; }
+    public MemberReferenceHandle Compare64 { get; }
+    public MemberReferenceHandle CompareBranch32 { get; }
+    public MemberReferenceHandle CompareBranch64 { get; }
+    public MemberReferenceHandle Branch32 { get; }
+    public MemberReferenceHandle Branch64 { get; }
+    public MemberReferenceHandle Switch32 { get; }
+    public MemberReferenceHandle Conv32To32 { get; }
+    public MemberReferenceHandle Conv32To64 { get; }
+    public MemberReferenceHandle Conv64To32 { get; }
+    public MemberReferenceHandle Conv64To64 { get; }
+    public MemberReferenceHandle LoadElement32 { get; }
+    public MemberReferenceHandle LoadElement64 { get; }
+    public MemberReferenceHandle StoreElement32 { get; }
+    public MemberReferenceHandle StoreElement64 { get; }
 }

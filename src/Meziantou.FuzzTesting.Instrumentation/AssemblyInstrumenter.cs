@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Mono.Cecil;
-using Mono.Cecil.Cil;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using Meziantou.FuzzTesting.Metadata;
+using Meziantou.FuzzTesting.Metadata.IL;
 
 namespace Meziantou.FuzzTesting.Instrumentation;
 
@@ -103,80 +106,43 @@ public sealed class AssemblyInstrumenter
     public AssemblyInstrumentationResult InstrumentAssembly(string inputPath, string outputPath, InstrumentationOptions? options = null)
     {
         options ??= new InstrumentationOptions();
-        using var resolver = new DefaultAssemblyResolver();
-        resolver.AddSearchDirectory(Path.GetDirectoryName(Path.GetFullPath(inputPath)));
+        inputPath = Path.GetFullPath(inputPath);
+        outputPath = Path.GetFullPath(outputPath);
 
-        var hasSymbols = File.Exists(Path.ChangeExtension(inputPath, ".pdb"));
-        AssemblyDefinition assembly;
+        string assemblyName;
         try
         {
-            assembly = AssemblyDefinition.ReadAssembly(inputPath, new ReaderParameters
-            {
-                AssemblyResolver = resolver,
-                InMemory = true,
-                ReadSymbols = true,
-                SymbolReaderProvider = new DefaultSymbolReaderProvider(throwIfNoSymbol: false),
-            });
+            using var stream = File.OpenRead(inputPath);
+            using var peReader = new PEReader(stream);
+            if (!peReader.HasMetadata)
+                return AssemblyInstrumentationResult.NotInstrumented;
+
+            var reader = peReader.GetMetadataReader();
+            if (!reader.IsAssembly || !CanInstrument(peReader, reader))
+                return AssemblyInstrumentationResult.NotInstrumented;
+
+            assemblyName = reader.GetString(reader.GetAssemblyDefinition().Name);
         }
         catch (BadImageFormatException)
         {
             return AssemblyInstrumentationResult.NotInstrumented;
         }
 
-        using (assembly)
+        var handler = new InstrumentationHandler(assemblyName, options);
+        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
+        AssemblyRewriter.Rewrite(inputPath, outputPath, new RewriterOptions
         {
-            var module = assembly.MainModule;
-            if (!CanInstrument(assembly))
-                return AssemblyInstrumentationResult.NotInstrumented;
+            Handler = handler,
+            TypeResolverSearchDirectories = [],
+        });
 
-            var references = new RuntimeReferences(module, options.TraceBlocks);
-            var map = new InstrumentationMap { AssemblyName = assembly.Name.Name, Mvid = module.Mvid };
-            foreach (var type in module.GetTypes())
-            {
-                foreach (var method in type.Methods)
-                {
-                    if (!MethodInstrumenter.CanInstrument(method))
-                        continue;
-
-                    try
-                    {
-                        var instrumenter = new MethodInstrumenter(method, references, module.Mvid);
-                        if (options.Symbolic)
-                        {
-                            new SymbolicInstrumenter(method, references, module.Mvid, instrumenter.CreatePoint).Instrument(map);
-                        }
-                        else
-                        {
-                            instrumenter.Instrument(map, options.InstrumentComparisons);
-                        }
-                    }
-                    catch (Exception ex) when (ex is not OutOfMemoryException)
-                    {
-                        throw new InvalidOperationException($"Cannot instrument method '{method.FullName}': {ex.Message}", ex);
-                    }
-                }
-            }
-
-            assembly.CustomAttributes.Add(new CustomAttribute(references.InstrumentedAttributeConstructor));
-
-            // .NET doesn't validate strong-name signatures. Keep the public key so the assembly identity doesn't change.
-            module.Attributes &= ~ModuleAttributes.StrongNameSigned;
-
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
-            assembly.Write(outputPath, new WriterParameters { WriteSymbols = module.HasSymbols });
-            if (!module.HasSymbols && hasSymbols)
-            {
-                // Symbols could not be read; don't leave a pdb that doesn't match the assembly
-                File.Delete(Path.ChangeExtension(outputPath, ".pdb"));
-            }
-
-            if (options.WriteMap)
-            {
-                map.Save(Path.ChangeExtension(outputPath, null) + InstrumentationMap.FileExtension);
-            }
-
-            return new AssemblyInstrumentationResult(IsInstrumented: true, map.Blocks.Count, map.Comparisons.Count);
+        var map = handler.CreateMap();
+        if (options.WriteMap)
+        {
+            map.Save(Path.ChangeExtension(outputPath, null) + InstrumentationMap.FileExtension);
         }
+
+        return new AssemblyInstrumentationResult(IsInstrumented: true, map.Blocks.Count, map.Comparisons.Count);
     }
 
     /// <summary>Returns <see langword="true"/> if an assembly with this name is instrumented with these options.</summary>
@@ -192,20 +158,130 @@ public sealed class AssemblyInstrumenter
         return options.Include.Count == 0 || options.Include.Any(pattern => Glob.IsMatch(assemblyName, pattern));
     }
 
-    private static bool CanInstrument(AssemblyDefinition assembly)
+
+    private static bool CanInstrument(PEReader peReader, MetadataReader reader)
     {
-        var module = assembly.MainModule;
-        if ((module.Attributes & ModuleAttributes.ILOnly) == 0)
+        // Mixed-mode and ReadyToRun images are not IL-only
+        if ((peReader.PEHeaders.CorHeader!.Flags & CorFlags.ILOnly) == 0)
             return false;
 
-        foreach (var attribute in assembly.CustomAttributes)
+        foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
         {
-            var name = attribute.AttributeType.FullName;
+            var name = GetAttributeTypeName(reader, reader.GetCustomAttribute(handle));
             if (name is InstrumentedAttributeFullName or "System.Runtime.CompilerServices.ReferenceAssemblyAttribute")
                 return false;
         }
 
         return true;
+    }
+
+    private static string? GetAttributeTypeName(MetadataReader reader, CustomAttribute attribute)
+    {
+        var constructor = attribute.Constructor;
+        var type = constructor.Kind switch
+        {
+            HandleKind.MethodDefinition => reader.GetMethodDefinition((MethodDefinitionHandle)constructor).GetDeclaringType(),
+            HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)constructor).Parent,
+            _ => default,
+        };
+
+        return type.IsNil ? null : TypeNameProvider.GetFullName(reader, type);
+    }
+
+    /// <summary>Adds the references to the runtime, then instruments each method body as it is copied.</summary>
+    private sealed class InstrumentationHandler(string assemblyName, InstrumentationOptions options) : IAssemblyRewriteHandler
+    {
+        private readonly List<(int Order, InstrumentationMap Points)> _methods = [];
+        private Dictionary<MethodDefinitionHandle, int> _methodOrder = [];
+        private ModuleState? _module;
+
+        public Guid Mvid { get; private set; }
+
+        /// <summary>The map, in the order of the types (each followed by its nested types) then of their methods.</summary>
+        public InstrumentationMap CreateMap()
+        {
+            var map = new InstrumentationMap { AssemblyName = assemblyName, Mvid = Mvid };
+            foreach (var (_, points) in _methods.OrderBy(item => item.Order))
+            {
+                map.Blocks.AddRange(points.Blocks);
+                map.Comparisons.AddRange(points.Comparisons);
+            }
+
+            return map;
+        }
+
+        public void OnModule(RewriteContext context)
+        {
+            var references = new RuntimeReferences(context, options.TraceBlocks, options.Symbolic);
+            _module = new ModuleState(context, references);
+            Mvid = _module.Mvid;
+            _methodOrder = GetMethodOrder(context.Reader);
+
+            // Custom attribute blob of a constructor without arguments: prolog 0x0001, no named argument
+            var value = new BlobBuilder();
+            value.WriteUInt16(0x0001);
+            value.WriteUInt16(0);
+            context.AddCustomAttribute(EntityHandle.AssemblyDefinition, references.InstrumentedAttributeConstructor, value);
+        }
+
+        public void OnMethodBody(RewriteContext context, ILMethodBody body)
+        {
+            var module = _module!;
+            var definition = context.Reader.GetMethodDefinition(body.Method);
+            if (!InstrumentedMethod.CanInstrument(definition, body))
+                return;
+
+            InstrumentedMethod? method = null;
+            var points = new InstrumentationMap();
+            try
+            {
+                method = new InstrumentedMethod(module, body);
+                if (options.Symbolic)
+                {
+                    new SymbolicInstrumenter(method).Instrument(points);
+                }
+                else
+                {
+                    new MethodInstrumenter(method).Instrument(points, options.InstrumentComparisons);
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                var name = method?.FullName ?? $"0x{MetadataTokens.GetToken(body.Method):X8}";
+                throw new InvalidOperationException($"Cannot instrument method '{name}': {ex.Message}", ex);
+            }
+
+            _methods.Add((_methodOrder.GetValueOrDefault(body.Method, int.MaxValue), points));
+        }
+
+        /// <summary>Methods in the order of the types, each type followed by its nested types (depth first).</summary>
+        private static Dictionary<MethodDefinitionHandle, int> GetMethodOrder(MetadataReader reader)
+        {
+            var result = new Dictionary<MethodDefinitionHandle, int>();
+            foreach (var type in reader.TypeDefinitions)
+            {
+                if (reader.GetTypeDefinition(type).GetDeclaringType().IsNil)
+                {
+                    Add(type);
+                }
+            }
+
+            return result;
+
+            void Add(TypeDefinitionHandle handle)
+            {
+                var type = reader.GetTypeDefinition(handle);
+                foreach (var method in type.GetMethods())
+                {
+                    result.TryAdd(method, result.Count);
+                }
+
+                foreach (var nested in type.GetNestedTypes())
+                {
+                    Add(nested);
+                }
+            }
+        }
     }
 
     private static bool IsSymbolsOfAssembly(string file, HashSet<string> assemblies)

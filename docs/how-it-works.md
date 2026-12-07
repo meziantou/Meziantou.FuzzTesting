@@ -25,9 +25,9 @@ The engine always has the input that is running, so when the agent dies it knows
 
 ## Instrumentation
 
-The assemblies of the target folder are rewritten with Mono.Cecil, except the framework and the fuzzing assemblies (`--include`/`--exclude` change the selection). Strong-name signatures are removed and a reference to `Meziantou.FuzzTesting.Runtime` is added. The result is cached by the hash of the input files and the options.
+The assemblies of the target folder are rewritten with System.Reflection.Metadata (`Meziantou.FuzzTesting.Metadata`), except the framework and the fuzzing assemblies (`--include`/`--exclude` change the selection). Strong-name signatures are removed and a reference to `Meziantou.FuzzTesting.Runtime` is added. The result is cached by the hash of the input files and the options.
 
-For each method, the instrumenter computes the basic blocks (the first instruction, the targets of branches, the instructions after a branch, the handlers of `try` blocks) and inserts `Coverage.Hit(blockId)` at the start of each block. Branches and exception handlers pointing to a block are moved to the inserted instructions. The block ids are derived from the module, the method token and the IL offset, so they are the same on every run. A `*.fuzzmap.json` file next to each instrumented assembly maps ids to methods, IL offsets and source lines.
+For each method, the instrumenter computes the basic blocks (the first instruction, the targets of branches, the instructions after a branch, the handlers of `try` blocks) and inserts `Coverage.Hit(blockId)` at the start of each block. Branches and exception handlers pointing to a block are moved to the inserted instructions. The block ids are derived from the module, the method token and the IL offset, so they are the same on every run. A `*.fuzzmap.json` file next to each instrumented assembly maps ids to methods, IL offsets and source lines (read from the portable or embedded PDB; Windows PDBs aren't read, so their lines are missing).
 
 `Coverage.Hit` records **edges**, like AFL: `map[current ^ previous]++`, then `previous = current >> 1`. The previous block is thread-static.
 

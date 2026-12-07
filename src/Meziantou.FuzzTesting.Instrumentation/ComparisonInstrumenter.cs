@@ -1,6 +1,7 @@
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using Meziantou.FuzzTesting.Metadata.IL;
 using Meziantou.FuzzTesting.Runtime;
-using Mono.Cecil;
-using Mono.Cecil.Cil;
 
 namespace Meziantou.FuzzTesting.Instrumentation;
 
@@ -8,41 +9,30 @@ namespace Meziantou.FuzzTesting.Instrumentation;
 /// Records the operands of comparisons in the cmp log: integer comparisons (branches and <c>ceq</c>/<c>clt</c>/<c>cgt</c>),
 /// switches, and calls to string/span comparison methods (redirected to wrappers that log then call the original).
 /// </summary>
-internal sealed class ComparisonInstrumenter
+internal sealed class ComparisonInstrumenter(InstrumentedMethod method)
 {
     private static readonly Dictionary<string, string> RedirectedMethods = CreateRedirectedMethods();
 
-    private readonly MethodDefinition _method;
-    private readonly RuntimeReferences _references;
-    private readonly Guid _mvid;
-    private readonly Func<int, int, string?, InstrumentationPoint> _createPoint;
-    private readonly Dictionary<StackType, (VariableDefinition First, VariableDefinition Second)> _temporaries = [];
+    private readonly Dictionary<StackType, (int First, int Second)> _temporaries = [];
 
-    public ComparisonInstrumenter(MethodDefinition method, RuntimeReferences references, Guid mvid, Func<int, int, string?, InstrumentationPoint> createPoint)
-    {
-        _method = method;
-        _references = references;
-        _mvid = mvid;
-        _createPoint = createPoint;
-    }
-
-    /// <summary>Instruments the method. Must be called on the original body (after SimplifyMacros, before other changes).</summary>
+    /// <summary>Instruments the method. Must be called on the original body, before other changes.</summary>
     public void Instrument(InstrumentationMap map)
     {
-        var body = _method.Body;
-        var offsets = body.Instructions.ToDictionary(i => i, i => i.Offset);
-        var stackTypes = StackTypeAnalyzer.Analyze(_method);
+        var body = method.Body;
+        var references = method.References;
+        var stackTypes = StackTypeAnalyzer.Analyze(method);
 
         // Decide everything on the original body, then rewrite
-        var integerComparisons = new List<(Instruction Instruction, StackType Type1, StackType Type2, CmpKind Kind)>();
-        var switches = new List<Instruction>();
-        var calls = new List<(Instruction Instruction, string Wrapper)>();
-        foreach (var instruction in body.Instructions)
+        var integerComparisons = new List<(ILInstruction Instruction, StackType Type1, StackType Type2, CmpKind Kind)>();
+        var switches = new List<ILInstruction>();
+        var calls = new List<(ILInstruction Instruction, CalledMethod Called, string Wrapper)>();
+        foreach (var instruction in method.Original)
         {
-            if (IsPrefixed(instruction))
+            if (method.IsPrefixed(instruction))
                 continue;
 
-            var kind = GetComparisonKind(instruction.OpCode.Code);
+            var code = ILCode.Canonical(instruction);
+            var kind = GetComparisonKind(code);
             if (kind != CmpKind.Unknown)
             {
                 if (stackTypes is null || !stackTypes.TryGetValue(instruction, out var stack) || stack.Length < 2 || IsBooleanNegation(instruction))
@@ -55,116 +45,118 @@ internal sealed class ComparisonInstrumenter
                     integerComparisons.Add((instruction, type1, type2, kind));
                 }
             }
-            else if (instruction.OpCode.Code == Code.Switch)
+            else if (code == ILOpCode.Switch)
             {
                 if (stackTypes is not null && stackTypes.TryGetValue(instruction, out var stack) && stack.Length >= 1 && stack[^1] == StackType.Int32)
                 {
                     switches.Add(instruction);
                 }
             }
-            else if (instruction.OpCode.Code is Code.Call or Code.Callvirt && instruction.Operand is MethodReference called)
+            else if (code is ILOpCode.Call or ILOpCode.Callvirt && CalledMethod.Get(method.Reader, instruction.TokenHandle) is { } called)
             {
-                var wrapper = GetWrapperName(called);
+                var wrapper = GetWrapperName(method.Reader, called);
                 if (wrapper is not null)
                 {
-                    calls.Add((instruction, wrapper));
+                    calls.Add((instruction, called, wrapper));
                 }
             }
         }
 
-        var il = body.GetILProcessor();
         foreach (var (instruction, type1, type2, kind) in integerComparisons)
         {
-            var site = CreateSite(map, offsets[instruction], kind.ToString());
+            var site = CreateSite(map, instruction, kind.ToString());
             var (local1, _) = GetTemporaries(type1);
             var local2 = type1 == type2 ? GetTemporaries(type2).Second : GetTemporaries(type2).First;
-            var compareMethod = GetCompareMethod(type1, type2)!;
-            var widen = compareMethod == _references.CompareNative;
+            var compareMethod = GetCompareMethod(type1, type2)!.Value;
+            var widen = compareMethod == references.CompareNative;
 
-            var instructions = new List<Instruction>
+            var instructions = new List<ILInstruction>
             {
-                Instruction.Create(OpCodes.Stloc, local2),
-                Instruction.Create(OpCodes.Stloc, local1),
-                Instruction.Create(OpCodes.Ldloc, local1),
+                ILInstruction.StoreLocal(local2),
+                ILInstruction.StoreLocal(local1),
+                ILInstruction.LoadLocal(local1),
             };
 
             if (widen && type1 == StackType.Int32)
-                instructions.Add(Instruction.Create(OpCodes.Conv_I));
+                instructions.Add(ILInstruction.Create(ILOpCode.Conv_i));
 
-            instructions.Add(Instruction.Create(OpCodes.Ldloc, local2));
+            instructions.Add(ILInstruction.LoadLocal(local2));
             if (widen && type2 == StackType.Int32)
-                instructions.Add(Instruction.Create(OpCodes.Conv_I));
+                instructions.Add(ILInstruction.Create(ILOpCode.Conv_i));
 
-            instructions.Add(Instruction.Create(OpCodes.Ldc_I4, site));
-            instructions.Add(Instruction.Create(OpCodes.Ldc_I4, (int)kind));
-            instructions.Add(Instruction.Create(OpCodes.Call, compareMethod));
-            instructions.Add(Instruction.Create(OpCodes.Ldloc, local1));
-            instructions.Add(Instruction.Create(OpCodes.Ldloc, local2));
-            MethodInstrumenter.InsertBefore(il, instruction, instructions);
+            instructions.Add(ILCode.Ldc(site));
+            instructions.Add(ILCode.Ldc((int)kind));
+            instructions.Add(ILCode.Call(compareMethod));
+            instructions.Add(ILInstruction.LoadLocal(local1));
+            instructions.Add(ILInstruction.LoadLocal(local2));
+            body.InsertBefore(instruction, redirectReferences: true, [.. instructions]);
         }
 
         foreach (var instruction in switches)
         {
-            var site = CreateSite(map, offsets[instruction], "Switch");
-            var caseCount = ((Instruction[])instruction.Operand).Length;
-            MethodInstrumenter.InsertBefore(il, instruction,
-            [
-                Instruction.Create(OpCodes.Dup),
-                Instruction.Create(OpCodes.Ldc_I4, caseCount),
-                Instruction.Create(OpCodes.Ldc_I4, site),
-                Instruction.Create(OpCodes.Call, _references.Switch),
-            ]);
+            var site = CreateSite(map, instruction, "Switch");
+            body.InsertBefore(instruction, redirectReferences: true, ILCode.Dup(), ILCode.Ldc(instruction.SwitchTargets.Length), ILCode.Ldc(site), ILCode.Call(references.Switch));
         }
 
-        foreach (var (instruction, wrapperName) in calls)
+        foreach (var (instruction, called, wrapperName) in calls)
         {
-            var called = (MethodReference)instruction.Operand;
-            var site = CreateSite(map, offsets[instruction], called.DeclaringType.Name + "." + called.Name);
+            var site = CreateSite(map, instruction, GetSimpleName(method.Reader, called.DeclaringType) + "." + called.Name);
             var wrapper = CreateWrapperReference(called, wrapperName);
-            var call = MethodInstrumenter.InsertBefore(il, instruction, [Instruction.Create(OpCodes.Ldc_I4, site)]);
-            call.OpCode = OpCodes.Call;
-            call.Operand = wrapper;
+            body.InsertBefore(instruction, redirectReferences: true, ILCode.Ldc(site));
+            instruction.OpCode = ILOpCode.Call;
+            instruction.Operand = System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(wrapper);
         }
     }
 
-    internal static CmpKind GetComparisonKind(Code code) => code switch
+    internal static CmpKind GetComparisonKind(ILOpCode code) => code switch
     {
-        Code.Beq or Code.Ceq => CmpKind.Equal,
-        Code.Bne_Un => CmpKind.NotEqual,
-        Code.Blt or Code.Clt => CmpKind.LessThan,
-        Code.Ble => CmpKind.LessThanOrEqual,
-        Code.Bgt or Code.Cgt => CmpKind.GreaterThan,
-        Code.Bge => CmpKind.GreaterThanOrEqual,
-        Code.Blt_Un or Code.Clt_Un => CmpKind.LessThanUnsigned,
-        Code.Ble_Un => CmpKind.LessThanOrEqualUnsigned,
-        Code.Bgt_Un or Code.Cgt_Un => CmpKind.GreaterThanUnsigned,
-        Code.Bge_Un => CmpKind.GreaterThanOrEqualUnsigned,
+        ILOpCode.Beq or ILOpCode.Ceq => CmpKind.Equal,
+        ILOpCode.Bne_un => CmpKind.NotEqual,
+        ILOpCode.Blt or ILOpCode.Clt => CmpKind.LessThan,
+        ILOpCode.Ble => CmpKind.LessThanOrEqual,
+        ILOpCode.Bgt or ILOpCode.Cgt => CmpKind.GreaterThan,
+        ILOpCode.Bge => CmpKind.GreaterThanOrEqual,
+        ILOpCode.Blt_un or ILOpCode.Clt_un => CmpKind.LessThanUnsigned,
+        ILOpCode.Ble_un => CmpKind.LessThanOrEqualUnsigned,
+        ILOpCode.Bgt_un or ILOpCode.Cgt_un => CmpKind.GreaterThanUnsigned,
+        ILOpCode.Bge_un => CmpKind.GreaterThanOrEqualUnsigned,
         _ => CmpKind.Unknown,
     };
 
     /// <summary>Returns the name of the CmpLog wrapper replacing a call, or <see langword="null"/>.</summary>
-    internal static string? GetWrapperName(MethodReference method)
+    internal static string? GetWrapperName(MetadataReader reader, CalledMethod method)
     {
-        var declaringType = method.DeclaringType.FullName;
+        var declaringType = TypeNameProvider.GetFullName(reader, method.DeclaringType);
         if (declaringType is not ("System.String" or "System.MemoryExtensions" or "System.Linq.Enumerable"))
             return null;
 
         string? genericArgument = null;
-        var definition = method;
-        if (method is GenericInstanceMethod genericInstance)
+        var signature = method.DecodeSignature(reader, TypeNameProvider.Instance);
+        if (!method.Instantiation.IsNil)
         {
-            if (genericInstance.GenericArguments.Count != 1)
+            var arguments = method.DecodeInstantiation(reader, TypeNameProvider.Instance);
+            if (arguments.Length != 1)
                 return null;
 
-            genericArgument = genericInstance.GenericArguments[0].FullName;
-            definition = genericInstance.ElementMethod;
+            genericArgument = arguments[0];
         }
-        else if (method.HasGenericParameters)
+        else if (signature.GenericParameterCount > 0)
         {
             return null;
         }
 
-        var key = GetKey(declaringType, method.Name, method.HasThis, genericArgument, definition.Parameters.Select(p => Normalize(p.ParameterType)));
+        return GetWrapperName(declaringType, method.Name, signature.Header.IsInstance, genericArgument, signature.ParameterTypes);
+    }
+
+    /// <summary>Returns the name of the CmpLog wrapper replacing a call, or <see langword="null"/>.</summary>
+    /// <param name="declaringType">Full name of the declaring type (<c>System.String</c>).</param>
+    /// <param name="name">Name of the method.</param>
+    /// <param name="hasThis">The method is an instance method.</param>
+    /// <param name="genericArgument">Full name of the type argument of a generic method instantiation (<c>System.Byte</c>).</param>
+    /// <param name="parameters">Parameter types as formatted by <see cref="TypeNameProvider"/> (generic parameters are <c>T</c>).</param>
+    internal static string? GetWrapperName(string declaringType, string name, bool hasThis, string? genericArgument, IEnumerable<string> parameters)
+    {
+        var key = GetKey(declaringType, name, hasThis, genericArgument, parameters);
         return RedirectedMethods.GetValueOrDefault(key);
     }
 
@@ -172,14 +164,6 @@ internal sealed class ComparisonInstrumenter
     {
         return declaringType + "::" + name + (genericArgument is null ? "" : "<" + genericArgument + ">") + (hasThis ? " instance" : " static") + "(" + string.Join(",", parameters) + ")";
     }
-
-    private static string Normalize(TypeReference type) => type switch
-    {
-        GenericParameter => "T",
-        GenericInstanceType generic => Normalize(generic.ElementType) + "<" + string.Join(",", generic.GenericArguments.Select(Normalize)) + ">",
-        ByReferenceType byReference => Normalize(byReference.ElementType) + "&",
-        _ => type.FullName,
-    };
 
     private static Dictionary<string, string> CreateRedirectedMethods()
     {
@@ -233,101 +217,104 @@ internal sealed class ComparisonInstrumenter
         }
     }
 
-    private MethodReference CreateWrapperReference(MethodReference called, string wrapperName)
+    /// <summary>
+    /// The static wrapper of CmpLog for a call: same parameters (plus the instance for an instance method) and the site id.
+    /// The generic parameter of the method is replaced by its argument (<c>ReadOnlySpan&lt;T&gt;</c> → <c>ReadOnlySpan&lt;byte&gt;</c>).
+    /// </summary>
+    private MemberReferenceHandle CreateWrapperReference(CalledMethod called, string wrapperName)
     {
-        var genericArgument = (called as GenericInstanceMethod)?.GenericArguments[0];
-        var definition = called is GenericInstanceMethod genericInstance ? genericInstance.ElementMethod : called;
-
-        var parameters = new List<TypeReference>();
-        if (called.HasThis)
+        var reader = method.Reader;
+        var genericArgument = called.Instantiation.IsNil ? null : SignatureBlob.GetFirstTypeArgument(reader, called.Instantiation);
+        var blob = reader.GetBlobReader(called.Signature);
+        var header = blob.ReadSignatureHeader();
+        if (header.IsGeneric)
         {
-            parameters.Add(called.DeclaringType);
+            blob.ReadCompressedInteger();
         }
 
-        foreach (var parameter in definition.Parameters)
+        var parameterCount = blob.ReadCompressedInteger();
+        var signature = new BlobBuilder();
+        signature.WriteByte(0x00); // static
+        signature.WriteCompressedInteger(parameterCount + (header.IsInstance ? 1 : 0) + 1);
+        SignatureBlob.CopyType(ref blob, signature, genericArgument); // return type
+        if (header.IsInstance)
         {
-            parameters.Add(Substitute(parameter.ParameterType, genericArgument));
-        }
-
-        parameters.Add(_method.Module.TypeSystem.Int32);
-        return _references.CreateCmpLogMethod(wrapperName, Substitute(definition.ReturnType, genericArgument), [.. parameters]);
-    }
-
-    /// <summary>Replaces the generic parameter of the method by its argument (ReadOnlySpan&lt;T&gt; → ReadOnlySpan&lt;byte&gt;).</summary>
-    private static TypeReference Substitute(TypeReference type, TypeReference? genericArgument)
-    {
-        if (genericArgument is null)
-            return type;
-
-        if (type is GenericParameter)
-            return genericArgument;
-
-        if (type is GenericInstanceType generic)
-        {
-            var result = new GenericInstanceType(generic.ElementType);
-            foreach (var argument in generic.GenericArguments)
+            if (TypeNameProvider.GetFullName(reader, called.DeclaringType) == "System.String")
             {
-                result.GenericArguments.Add(Substitute(argument, genericArgument));
+                signature.WriteByte(SignatureBlob.ElementString);
             }
-
-            return result;
+            else
+            {
+                var isValueType = method.Context.TypeResolver?.GetValueTypeInfo(reader, called.DeclaringType)?.IsValueType ?? false;
+                SignatureBlob.WriteType(reader, signature, called.DeclaringType, isValueType);
+            }
         }
 
-        return type;
+        for (var i = 0; i < parameterCount; i++)
+        {
+            SignatureBlob.CopyType(ref blob, signature, genericArgument);
+        }
+
+        signature.WriteByte(SignatureBlob.ElementInt32);
+        return method.References.GetOrAddCmpLogMethod(wrapperName, signature);
     }
 
-    private MethodReference? GetCompareMethod(StackType type1, StackType type2)
+    private static string GetSimpleName(MetadataReader reader, EntityHandle type) => type.Kind switch
     {
+        HandleKind.TypeReference => reader.GetString(reader.GetTypeReference((TypeReferenceHandle)type).Name),
+        HandleKind.TypeDefinition => reader.GetString(reader.GetTypeDefinition((TypeDefinitionHandle)type).Name),
+        _ => TypeNameProvider.GetFullName(reader, type),
+    };
+
+    private MemberReferenceHandle? GetCompareMethod(StackType type1, StackType type2)
+    {
+        var references = method.References;
         return (type1, type2) switch
         {
-            (StackType.Int32, StackType.Int32) => _references.Compare4,
-            (StackType.Int64, StackType.Int64) => _references.Compare8,
-            (StackType.NativeInt, StackType.NativeInt) or (StackType.NativeInt, StackType.Int32) or (StackType.Int32, StackType.NativeInt) => _references.CompareNative,
+            (StackType.Int32, StackType.Int32) => references.Compare4,
+            (StackType.Int64, StackType.Int64) => references.Compare8,
+            (StackType.NativeInt, StackType.NativeInt) or (StackType.NativeInt, StackType.Int32) or (StackType.Int32, StackType.NativeInt) => references.CompareNative,
             _ => null,
         };
     }
 
-    private (VariableDefinition First, VariableDefinition Second) GetTemporaries(StackType type)
+    private (int First, int Second) GetTemporaries(StackType type)
     {
         if (!_temporaries.TryGetValue(type, out var temporaries))
         {
-            var typeSystem = _method.Module.TypeSystem;
-            var variableType = type switch
+            Action<SignatureTypeEncoder> encode = type switch
             {
-                StackType.Int32 => typeSystem.Int32,
-                StackType.Int64 => typeSystem.Int64,
-                StackType.NativeInt => typeSystem.IntPtr,
+                StackType.Int32 => e => e.Int32(),
+                StackType.Int64 => e => e.Int64(),
+                StackType.NativeInt => e => e.IntPtr(),
                 _ => throw new InvalidOperationException("Unexpected type " + type),
             };
 
-            temporaries = (new VariableDefinition(variableType), new VariableDefinition(variableType));
-            _method.Body.Variables.Add(temporaries.First);
-            _method.Body.Variables.Add(temporaries.Second);
+            temporaries = (method.Body.AddLocal(encode), method.Body.AddLocal(encode));
             _temporaries[type] = temporaries;
         }
 
         return temporaries;
     }
 
-    private int CreateSite(InstrumentationMap map, int offset, string kind)
+    private int CreateSite(InstrumentationMap map, ILInstruction instruction, string kind)
     {
-        var id = InstrumentationIds.Create(_mvid, _method.MetadataToken.ToInt32(), offset, InstrumentationIds.ComparisonSalt);
-        map.Comparisons.Add(_createPoint(id, offset, kind));
+        var offset = instruction.OriginalOffset;
+        var id = InstrumentationIds.Create(method.Mvid, method.Token, offset, InstrumentationIds.ComparisonSalt);
+        map.Comparisons.Add(method.CreatePoint(id, offset, kind));
         return id;
     }
 
-    private static bool IsPrefixed(Instruction instruction) => instruction.Previous?.OpCode.OpCodeType == OpCodeType.Prefix;
-
     /// <summary>"x != y" is compiled to "ceq; ldc.i4.0; ceq": the second comparison only negates a boolean.</summary>
-    private static bool IsBooleanNegation(Instruction instruction)
+    private bool IsBooleanNegation(ILInstruction instruction)
     {
-        if (instruction.OpCode.Code != Code.Ceq)
+        if (ILCode.Canonical(instruction) != ILOpCode.Ceq)
             return false;
 
-        var previous = instruction.Previous;
-        if (previous is null || previous.OpCode.Code != Code.Ldc_I4 || (int)previous.Operand != 0)
+        var previous = method.GetOriginalPrevious(instruction);
+        if (previous is null || !ILCode.TryGetInt32(previous, out var value) || value != 0)
             return false;
 
-        return previous.Previous?.OpCode.Code is Code.Ceq or Code.Cgt or Code.Cgt_Un or Code.Clt or Code.Clt_Un;
+        return method.GetOriginalPrevious(previous) is { } comparison && ILCode.Canonical(comparison) is ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un;
     }
 }

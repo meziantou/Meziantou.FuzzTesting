@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>true</IsPackable>
+    <Description>Assembly and portable PDB rewriter built on System.Reflection.Metadata, used by Meziantou.FuzzTesting to instrument assemblies.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Meziantou.FuzzTesting.Metadata.Tests" />
+  </ItemGroup>
+</Project>

@@ -16,6 +16,16 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
     /// <summary>The memory limit, in bytes.</summary>
     public abstract long LimitBytes { get; }
 
+    /// <summary>
+    /// The memory of the process that the limit applies to, for the periodic check of the engine. It must not reach the
+    /// limit before the operating system enforces it: with a Job Object, allocations fail in the agent, which reports
+    /// the out of memory with its stack trace; a check that kills the agent first would report another crash.
+    /// </summary>
+    public abstract long GetUsage(Process process);
+
+    /// <summary>What <see cref="GetUsage"/> measures ("working set").</summary>
+    public abstract string UsageName { get; }
+
     /// <summary>Creates the limit, or returns <see langword="null"/> with the reason when it is not available.</summary>
     public static ProcessMemoryLimit? TryCreate(long limitBytes, out string? error)
     {
@@ -61,6 +71,12 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
         public override string Description => $"Job Object (process memory limit {_limit / (1024 * 1024)} MB)";
 
         public override long LimitBytes => _limit;
+
+        // The process memory limit of a Job Object applies to the committed private memory, not to the working set,
+        // which also counts shared pages (images, mapped files) and can be above the limit while allocations still succeed
+        public override long GetUsage(Process process) => process.PrivateMemorySize64;
+
+        public override string UsageName => "private memory";
 
         public static WindowsJobObject Create(long limitBytes)
         {
@@ -157,6 +173,12 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
         public override string Description => $"cgroup v2 (memory.max {_limit / (1024 * 1024)} MB)";
 
         public override long LimitBytes => _limit;
+
+        // The kernel kills the process at memory.max without a report: the periodic check of the working set stopping
+        // it first is better, as it reports an out of memory
+        public override long GetUsage(Process process) => process.WorkingSet64;
+
+        public override string UsageName => "working set";
 
         public static LinuxCgroup? TryCreateCgroup(long limitBytes, out string? error)
         {

@@ -1,5 +1,8 @@
-using Mono.Cecil;
-using Mono.Cecil.Cil;
+using System.Collections.Immutable;
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using Meziantou.FuzzTesting.Metadata;
+using Meziantou.FuzzTesting.Metadata.IL;
 
 namespace Meziantou.FuzzTesting.Instrumentation;
 
@@ -24,28 +27,28 @@ internal static class StackTypeAnalyzer
 {
     /// <summary>
     /// Returns the stack (bottom first) before each reachable instruction, or <see langword="null"/> if the method
-    /// can't be analyzed (unexpected IL).
+    /// can't be analyzed (unexpected IL). Must be called on the original body.
     /// </summary>
-    public static Dictionary<Instruction, StackType[]>? Analyze(MethodDefinition method)
+    public static Dictionary<ILInstruction, StackType[]>? Analyze(InstrumentedMethod method)
     {
         var body = method.Body;
-        var states = new Dictionary<Instruction, StackType[]>();
-        var work = new Stack<Instruction>();
+        var states = new Dictionary<ILInstruction, StackType[]>(ReferenceEqualityComparer.Instance);
+        var work = new Stack<ILInstruction>();
 
-        Merge(body.Instructions[0], []);
-        foreach (var handler in body.ExceptionHandlers)
+        Merge(method.Original[0], []);
+        foreach (var region in body.ExceptionRegions)
         {
-            switch (handler.HandlerType)
+            switch (region.Kind)
             {
-                case ExceptionHandlerType.Catch:
-                    Merge(handler.HandlerStart, [StackType.Other]);
+                case ExceptionRegionKind.Catch:
+                    Merge(region.HandlerStart, [StackType.Other]);
                     break;
-                case ExceptionHandlerType.Filter:
-                    Merge(handler.FilterStart, [StackType.Other]);
-                    Merge(handler.HandlerStart, [StackType.Other]);
+                case ExceptionRegionKind.Filter:
+                    Merge(region.FilterStart, [StackType.Other]);
+                    Merge(region.HandlerStart, [StackType.Other]);
                     break;
                 default:
-                    Merge(handler.HandlerStart, []);
+                    Merge(region.HandlerStart, []);
                     break;
             }
         }
@@ -59,23 +62,23 @@ internal static class StackTypeAnalyzer
             if (!Apply(method, instruction, stack))
                 return null;
 
-            var flow = instruction.OpCode.FlowControl;
-            switch (flow)
+            var next = method.GetOriginalNext(instruction);
+            switch (instruction.Info.FlowControl)
             {
                 case FlowControl.Branch:
-                    if (instruction.OpCode.Code is Code.Leave or Code.Leave_S)
+                    if (instruction.OpCode is ILOpCode.Leave or ILOpCode.Leave_s)
                     {
-                        Merge((Instruction)instruction.Operand, []);
+                        Merge(instruction.BranchTarget, []);
                     }
                     else
                     {
-                        Merge((Instruction)instruction.Operand, [.. stack]);
+                        Merge(instruction.BranchTarget, [.. stack]);
                     }
 
                     break;
 
                 case FlowControl.Cond_Branch:
-                    if (instruction.Operand is Instruction[] targets)
+                    if (instruction.Operand is ILInstruction[] targets)
                     {
                         foreach (var target in targets)
                         {
@@ -84,32 +87,24 @@ internal static class StackTypeAnalyzer
                     }
                     else
                     {
-                        Merge((Instruction)instruction.Operand, [.. stack]);
+                        Merge(instruction.BranchTarget, [.. stack]);
                     }
 
-                    if (instruction.Next is not null)
-                    {
-                        Merge(instruction.Next, [.. stack]);
-                    }
-
+                    Merge(next, [.. stack]);
                     break;
 
                 case FlowControl.Return or FlowControl.Throw:
                     break;
 
                 default:
-                    if (instruction.Next is not null)
-                    {
-                        Merge(instruction.Next, [.. stack]);
-                    }
-
+                    Merge(next, [.. stack]);
                     break;
             }
         }
 
         return states;
 
-        void Merge(Instruction? target, StackType[] incoming)
+        void Merge(ILInstruction? target, StackType[] incoming)
         {
             if (target is null)
                 return;
@@ -153,7 +148,7 @@ internal static class StackTypeAnalyzer
         }
     }
 
-    private static bool Apply(MethodDefinition method, Instruction instruction, List<StackType> stack)
+    private static bool Apply(InstrumentedMethod method, ILInstruction instruction, List<StackType> stack)
     {
         var popCount = GetPopCount(method, instruction, stack.Count);
         if (popCount < 0 || popCount > stack.Count)
@@ -162,8 +157,8 @@ internal static class StackTypeAnalyzer
         var popped = stack.GetRange(stack.Count - popCount, popCount); // Bottom first
         stack.RemoveRange(stack.Count - popCount, popCount);
 
-        var opCode = instruction.OpCode;
-        switch (opCode.StackBehaviourPush)
+        var info = instruction.Info;
+        switch (info.StackBehaviourPush)
         {
             case StackBehaviour.Push0:
                 break;
@@ -177,7 +172,7 @@ internal static class StackTypeAnalyzer
                 break;
 
             case StackBehaviour.Pushi:
-                stack.Add(GetPushiType(opCode.Code));
+                stack.Add(GetPushiType(instruction.OpCode));
                 break;
 
             case StackBehaviour.Pushi8:
@@ -197,27 +192,17 @@ internal static class StackTypeAnalyzer
                 break;
 
             case StackBehaviour.Varpush:
-                if (instruction.Operand is MethodReference called)
-                {
-                    if (opCode.Code == Code.Newobj)
-                    {
-                        stack.Add(FromType(called.DeclaringType));
-                    }
-                    else if (called.ReturnType.MetadataType != MetadataType.Void)
-                    {
-                        stack.Add(FromType(called.ReturnType));
-                    }
-                }
-                else if (instruction.Operand is CallSite callSite)
-                {
-                    if (callSite.ReturnType.MetadataType != MetadataType.Void)
-                    {
-                        stack.Add(FromType(callSite.ReturnType));
-                    }
-                }
-                else
-                {
+                var call = method.GetCall(instruction);
+                if (call is null)
                     return false;
+
+                if (instruction.OpCode == ILOpCode.Newobj)
+                {
+                    stack.Add(call.DeclaringType);
+                }
+                else if (call.ReturnsValue)
+                {
+                    stack.Add(call.ReturnType);
                 }
 
                 break;
@@ -234,19 +219,22 @@ internal static class StackTypeAnalyzer
     /// the distinction: object references (<c>isinst</c>), managed pointers (<c>ldloca</c>, <c>ldflda</c>, ...) and
     /// handles (<c>ldtoken</c>) are also declared that way.
     /// </summary>
-    private static StackType GetPushiType(Code code) => code switch
+    private static StackType GetPushiType(ILOpCode code) => code switch
     {
-        Code.Isinst or Code.Ldloca or Code.Ldloca_S or Code.Ldarga or Code.Ldarga_S or Code.Ldflda or Code.Ldsflda or Code.Ldelema or Code.Unbox
-            or Code.Ldtoken or Code.Refanyval or Code.Refanytype or Code.Arglist => StackType.Other,
-        Code.Ldind_I or Code.Ldelem_I or Code.Ldlen or Code.Ldftn or Code.Ldvirtftn or Code.Localloc
-            or Code.Conv_I or Code.Conv_U or Code.Conv_Ovf_I or Code.Conv_Ovf_U or Code.Conv_Ovf_I_Un or Code.Conv_Ovf_U_Un => StackType.NativeInt,
+        ILOpCode.Isinst or ILOpCode.Ldloca or ILOpCode.Ldloca_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldflda or ILOpCode.Ldsflda or ILOpCode.Ldelema or ILOpCode.Unbox
+            or ILOpCode.Ldtoken or ILOpCode.Refanyval or ILOpCode.Refanytype or ILOpCode.Arglist => StackType.Other,
+        ILOpCode.Ldind_i or ILOpCode.Ldelem_i or ILOpCode.Ldlen or ILOpCode.Ldftn or ILOpCode.Ldvirtftn or ILOpCode.Localloc
+            or ILOpCode.Conv_i or ILOpCode.Conv_u or ILOpCode.Conv_ovf_i or ILOpCode.Conv_ovf_u or ILOpCode.Conv_ovf_i_un or ILOpCode.Conv_ovf_u_un => StackType.NativeInt,
         _ => StackType.Int32,
     };
 
-    internal static int GetPopCount(MethodDefinition method, Instruction instruction, int stackSize)
+    internal static int GetPopCount(InstrumentedMethod method, ILInstruction instruction, int stackSize)
     {
-        var opCode = instruction.OpCode;
-        switch (opCode.StackBehaviourPop)
+        // leave empties the evaluation stack (the opcode table of System.Reflection.Emit says "pop0")
+        if (instruction.OpCode is ILOpCode.Leave or ILOpCode.Leave_s)
+            return stackSize;
+
+        switch (instruction.Info.StackBehaviourPop)
         {
             case StackBehaviour.Pop0:
                 return 0;
@@ -256,56 +244,52 @@ internal static class StackTypeAnalyzer
                 or StackBehaviour.Popi_popr4 or StackBehaviour.Popi_popr8 or StackBehaviour.Popref_pop1 or StackBehaviour.Popref_popi:
                 return 2;
             case StackBehaviour.Popi_popi_popi or StackBehaviour.Popref_popi_popi or StackBehaviour.Popref_popi_popi8
-                or StackBehaviour.Popref_popi_popr4 or StackBehaviour.Popref_popi_popr8 or StackBehaviour.Popref_popi_popref:
+                or StackBehaviour.Popref_popi_popr4 or StackBehaviour.Popref_popi_popr8 or StackBehaviour.Popref_popi_popref or StackBehaviour.Popref_popi_pop1:
                 return 3;
-            case StackBehaviour.PopAll:
-                return stackSize;
             case StackBehaviour.Varpop:
-                if (opCode.Code == Code.Ret)
-                    return method.ReturnType.MetadataType == MetadataType.Void ? 0 : 1;
+                if (instruction.OpCode == ILOpCode.Ret)
+                    return method.ReturnsValue ? 1 : 0;
 
-                if (instruction.Operand is MethodReference called)
-                    return called.Parameters.Count + (called.HasThis && opCode.Code != Code.Newobj ? 1 : 0);
+                var call = method.GetCall(instruction);
+                if (call is null)
+                    return -1;
 
-                if (instruction.Operand is CallSite callSite)
-                    return callSite.Parameters.Count + (callSite.HasThis ? 1 : 0) + 1; // + function pointer
+                if (instruction.OpCode == ILOpCode.Calli)
+                    return call.ParameterCount + (call.HasThis ? 1 : 0) + 1; // + function pointer
 
-                return -1;
+                return call.ParameterCount + (call.HasThis && instruction.OpCode != ILOpCode.Newobj ? 1 : 0);
             default:
                 return -1;
         }
     }
 
-    private static StackType GetPush1Type(MethodDefinition method, Instruction instruction, List<StackType> popped)
+    private static StackType GetPush1Type(InstrumentedMethod method, ILInstruction instruction, List<StackType> popped)
     {
-        switch (instruction.OpCode.Code)
+        switch (ILCode.Canonical(instruction))
         {
-            case Code.Ldarg:
-                {
-                    var parameter = (ParameterDefinition)instruction.Operand;
-                    return parameter == method.Body.ThisParameter ? StackType.Other : FromType(parameter.ParameterType);
-                }
+            case ILOpCode.Ldarg:
+                return method.GetArgumentType(ILCode.GetVariableIndex(instruction));
 
-            case Code.Ldloc:
-                return FromType(((VariableDefinition)instruction.Operand).VariableType);
+            case ILOpCode.Ldloc:
+                return method.GetLocalType(ILCode.GetVariableIndex(instruction));
 
-            case Code.Ldfld or Code.Ldsfld:
-                return FromType(((FieldReference)instruction.Operand).FieldType);
+            case ILOpCode.Ldfld or ILOpCode.Ldsfld:
+                return method.Types.GetFieldType(instruction.TokenHandle);
 
-            case Code.Ldobj or Code.Ldelem_Any or Code.Unbox_Any:
-                return FromType((TypeReference)instruction.Operand);
+            case ILOpCode.Ldobj or ILOpCode.Ldelem or ILOpCode.Unbox_any:
+                return method.Types.FromTypeToken(instruction.TokenHandle);
 
-            case Code.Add or Code.Sub or Code.Mul or Code.Div or Code.Div_Un or Code.Rem or Code.Rem_Un or Code.And or Code.Or or Code.Xor
-                or Code.Add_Ovf or Code.Add_Ovf_Un or Code.Sub_Ovf or Code.Sub_Ovf_Un or Code.Mul_Ovf or Code.Mul_Ovf_Un:
+            case ILOpCode.Add or ILOpCode.Sub or ILOpCode.Mul or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor
+                or ILOpCode.Add_ovf or ILOpCode.Add_ovf_un or ILOpCode.Sub_ovf or ILOpCode.Sub_ovf_un or ILOpCode.Mul_ovf or ILOpCode.Mul_ovf_un:
                 return popped.Count == 2 ? Combine(popped[0], popped[1]) : StackType.Unknown;
 
-            case Code.Shl or Code.Shr or Code.Shr_Un:
+            case ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un:
                 return popped.Count == 2 ? popped[0] : StackType.Unknown;
 
-            case Code.Neg or Code.Not:
+            case ILOpCode.Neg or ILOpCode.Not:
                 return popped.Count == 1 ? popped[0] : StackType.Unknown;
 
-            case Code.Ckfinite:
+            case ILOpCode.Ckfinite:
                 return StackType.Float;
 
             default:
@@ -331,69 +315,170 @@ internal static class StackTypeAnalyzer
 
         return StackType.Unknown;
     }
+}
 
-    internal static StackType FromType(TypeReference type)
+/// <summary>Decodes signatures directly into <see cref="StackType"/>.</summary>
+/// <remarks>
+/// Enums are resolved to their underlying type; other value types are <see cref="StackType.Other"/>, and value types that
+/// can't be resolved are <see cref="StackType.Unknown"/>. Generic parameters are <see cref="StackType.Unknown"/>.
+/// </remarks>
+internal sealed class StackTypeProvider(MetadataReader reader, MetadataTypeResolver? resolver) : ISignatureTypeProvider<StackType, object?>
+{
+    private const byte RawValueType = 0x11;
+    private const byte RawClass = 0x12;
+
+    private readonly Dictionary<EntityHandle, StackType> _valueTypes = [];
+    private readonly Dictionary<EntityHandle, StackType> _fieldTypes = [];
+    private readonly Dictionary<EntityHandle, StackType> _tokenTypes = [];
+
+    public MetadataReader Reader => reader;
+
+    public static StackType FromTypeCode(SignatureTypeCode typeCode) => typeCode switch
     {
-        switch (type)
-        {
-            case ByReferenceType:
-                return StackType.Other;
-            case PointerType or FunctionPointerType:
-                return StackType.NativeInt;
-            case RequiredModifierType required:
-                return FromType(required.ElementType);
-            case OptionalModifierType optional:
-                return FromType(optional.ElementType);
-            case PinnedType pinned:
-                return FromType(pinned.ElementType);
-            case GenericParameter:
-                return StackType.Unknown;
-        }
+        SignatureTypeCode.Boolean or SignatureTypeCode.Char or SignatureTypeCode.SByte or SignatureTypeCode.Byte or SignatureTypeCode.Int16
+            or SignatureTypeCode.UInt16 or SignatureTypeCode.Int32 or SignatureTypeCode.UInt32 => StackType.Int32,
+        SignatureTypeCode.Int64 or SignatureTypeCode.UInt64 => StackType.Int64,
+        SignatureTypeCode.IntPtr or SignatureTypeCode.UIntPtr => StackType.NativeInt,
+        SignatureTypeCode.Single or SignatureTypeCode.Double => StackType.Float,
+        _ => StackType.Other,
+    };
 
-        switch (type.MetadataType)
+    /// <summary>Type of a FieldDef or field MemberRef (not substituted for generic instances, like Cecil's <c>FieldReference.FieldType</c>).</summary>
+    public StackType GetFieldType(EntityHandle field)
+    {
+        if (_fieldTypes.TryGetValue(field, out var result))
+            return result;
+
+        result = field.Kind switch
         {
-            case MetadataType.Boolean or MetadataType.Char or MetadataType.SByte or MetadataType.Byte or MetadataType.Int16
-                or MetadataType.UInt16 or MetadataType.Int32 or MetadataType.UInt32:
-                return StackType.Int32;
-            case MetadataType.Int64 or MetadataType.UInt64:
-                return StackType.Int64;
-            case MetadataType.IntPtr or MetadataType.UIntPtr:
-                return StackType.NativeInt;
-            case MetadataType.Single or MetadataType.Double:
-                return StackType.Float;
-            case MetadataType.Var or MetadataType.MVar:
-                return StackType.Unknown;
-            case MetadataType.ValueType:
-                return FromValueType(type);
-            case MetadataType.Class:
-                // A type reference not encoded as a value type can still be an enum (e.g. in a field signature)
-                return type.IsValueType ? FromValueType(type) : StackType.Other;
+            HandleKind.FieldDefinition => reader.GetFieldDefinition((FieldDefinitionHandle)field).DecodeSignature(this, genericContext: null),
+            HandleKind.MemberReference => reader.GetMemberReference((MemberReferenceHandle)field).DecodeFieldSignature(this, genericContext: null),
+            _ => StackType.Unknown,
+        };
+        _fieldTypes[field] = result;
+        return result;
+    }
+
+    /// <summary>Type of a TypeDef/TypeRef/TypeSpec token (<c>ldobj</c>, <c>unbox.any</c>, the declaring type of a constructor...).</summary>
+    public StackType FromTypeToken(EntityHandle type)
+    {
+        if (_tokenTypes.TryGetValue(type, out var result))
+            return result;
+
+        result = type.Kind switch
+        {
+            HandleKind.TypeDefinition or HandleKind.TypeReference => FromTypeHandle(type, rawTypeKind: 0),
+            HandleKind.TypeSpecification => reader.GetTypeSpecification((TypeSpecificationHandle)type).DecodeSignature(this, genericContext: null),
+            _ => StackType.Other,
+        };
+        _tokenTypes[type] = result;
+        return result;
+    }
+
+    /// <summary>The primitive type of a TypeRef/TypeSpec token, if it is one (<c>[System.Runtime]System.Int32</c>, or a TypeSpec <c>int32</c>).</summary>
+    public bool TryGetPrimitive(EntityHandle type, out SignatureTypeCode typeCode)
+    {
+        switch (type.Kind)
+        {
+            case HandleKind.TypeReference:
+                return TryGetPrimitiveReference((TypeReferenceHandle)type, out typeCode);
+
+            case HandleKind.TypeSpecification:
+                var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)type).Signature);
+                typeCode = blob.ReadSignatureTypeCode();
+                return blob.RemainingBytes == 0 && typeCode is >= SignatureTypeCode.Void and <= SignatureTypeCode.String or SignatureTypeCode.IntPtr or SignatureTypeCode.UIntPtr or SignatureTypeCode.Object or SignatureTypeCode.TypedReference;
+
             default:
-                return StackType.Other;
+                typeCode = default;
+                return false;
         }
     }
 
-    private static StackType FromValueType(TypeReference type)
+    public StackType GetPrimitiveType(PrimitiveTypeCode typeCode) => FromTypeCode((SignatureTypeCode)typeCode);
+
+    public StackType GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => FromTypeHandle(handle, rawTypeKind);
+
+    public StackType GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) => FromTypeHandle(handle, rawTypeKind);
+
+    public StackType GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
+        => reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
+
+    public StackType GetSZArrayType(StackType elementType) => StackType.Other;
+
+    public StackType GetArrayType(StackType elementType, ArrayShape shape) => StackType.Other;
+
+    public StackType GetByReferenceType(StackType elementType) => StackType.Other;
+
+    public StackType GetPointerType(StackType elementType) => StackType.NativeInt;
+
+    public StackType GetFunctionPointerType(MethodSignature<StackType> signature) => StackType.NativeInt;
+
+    public StackType GetGenericInstantiation(StackType genericType, ImmutableArray<StackType> typeArguments) => StackType.Other;
+
+    public StackType GetGenericMethodParameter(object? genericContext, int index) => StackType.Unknown;
+
+    public StackType GetGenericTypeParameter(object? genericContext, int index) => StackType.Unknown;
+
+    public StackType GetModifiedType(StackType modifier, StackType unmodifiedType, bool isRequired) => unmodifiedType;
+
+    public StackType GetPinnedType(StackType elementType) => elementType;
+
+    private StackType FromTypeHandle(EntityHandle handle, byte rawTypeKind)
     {
-        TypeDefinition? definition;
-        try
-        {
-            definition = type.Resolve();
-        }
-        catch (AssemblyResolutionException)
-        {
-            return StackType.Unknown;
-        }
+        // A reference to System.Int32 (e.g. "unbox.any [System.Runtime]System.Int32") is the primitive type
+        if (handle.Kind == HandleKind.TypeReference && TryGetPrimitiveReference((TypeReferenceHandle)handle, out var typeCode))
+            return FromTypeCode(typeCode);
 
-        if (definition is null)
-            return StackType.Unknown;
+        if (rawTypeKind == RawValueType)
+            return FromValueType(handle);
 
-        if (definition.IsEnum)
+        // A type not encoded as a value type can still be one (e.g. a token of ldobj, or a definition encoded as a class)
+        if (rawTypeKind == RawClass && handle.Kind != HandleKind.TypeDefinition)
+            return StackType.Other;
+
+        return resolver?.GetValueTypeInfo(reader, handle) is { IsValueType: true } ? FromValueType(handle) : StackType.Other;
+    }
+
+    private StackType FromValueType(EntityHandle handle)
+    {
+        if (_valueTypes.TryGetValue(handle, out var result))
+            return result;
+
+        var info = resolver?.GetValueTypeInfo(reader, handle);
+        result = info is null ? StackType.Unknown : info.Value.EnumUnderlyingType is { } underlying ? FromTypeCode(underlying) : StackType.Other;
+        _valueTypes[handle] = result;
+        return result;
+    }
+
+    private bool TryGetPrimitiveReference(TypeReferenceHandle handle, out SignatureTypeCode typeCode)
+    {
+        typeCode = default;
+        var reference = reader.GetTypeReference(handle);
+        if (reference.ResolutionScope.Kind != HandleKind.AssemblyReference || !reader.StringComparer.Equals(reference.Namespace, "System"))
+            return false;
+
+        typeCode = reader.GetString(reference.Name) switch
         {
-            var valueField = definition.Fields.FirstOrDefault(f => !f.IsStatic);
-            return valueField is null ? StackType.Unknown : FromType(valueField.FieldType);
-        }
-
-        return StackType.Other;
+            "Void" => SignatureTypeCode.Void,
+            "Boolean" => SignatureTypeCode.Boolean,
+            "Char" => SignatureTypeCode.Char,
+            "SByte" => SignatureTypeCode.SByte,
+            "Byte" => SignatureTypeCode.Byte,
+            "Int16" => SignatureTypeCode.Int16,
+            "UInt16" => SignatureTypeCode.UInt16,
+            "Int32" => SignatureTypeCode.Int32,
+            "UInt32" => SignatureTypeCode.UInt32,
+            "Int64" => SignatureTypeCode.Int64,
+            "UInt64" => SignatureTypeCode.UInt64,
+            "Single" => SignatureTypeCode.Single,
+            "Double" => SignatureTypeCode.Double,
+            "String" => SignatureTypeCode.String,
+            "TypedReference" => SignatureTypeCode.TypedReference,
+            "IntPtr" => SignatureTypeCode.IntPtr,
+            "UIntPtr" => SignatureTypeCode.UIntPtr,
+            "Object" => SignatureTypeCode.Object,
+            _ => default,
+        };
+        return typeCode != default;
     }
 }

@@ -4,7 +4,7 @@ Coverage-guided fuzzing for .NET.
 
 - Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from.
 - The code under test runs **out of process**: exceptions, stack overflows, out-of-memory, hangs, `Environment.FailFast` and access violations are reported as crashes, and fuzzing continues.
-- Coverage comes from **IL rewriting** (Mono.Cecil): edge coverage with hit counts, like AFL and libFuzzer.
+- Coverage comes from **IL rewriting** (System.Reflection.Metadata): edge coverage with hit counts, like AFL and libFuzzer.
 - **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read).
 - **Comparison-guided fuzzing**: the operands of comparisons (`==`, `<`, `switch`, `string.Equals`, `StartsWith`, `SequenceEqual`…) feed a dictionary and are substituted into the input (input-to-state, like RedQueen).
 - A **constraint solver** (built-in, or Z3) flips the comparisons that mutations can't, such as `x * 3 + 7 == 0x12345678`.
@@ -126,7 +126,8 @@ The solution:
 | --- | --- |
 | `Meziantou.FuzzTesting.Abstractions` | `[FuzzTarget]`, `FuzzInput`, value providers: referenced by the fuzz targets |
 | `Meziantou.FuzzTesting.Runtime` | Hooks called by the instrumented code (coverage, comparisons) |
-| `Meziantou.FuzzTesting.Instrumentation` | IL rewriting with Mono.Cecil |
+| `Meziantou.FuzzTesting.Metadata` | Assembly and portable PDB rewriter built on System.Reflection.Metadata |
+| `Meziantou.FuzzTesting.Instrumentation` | Coverage, comparison and concolic hooks inserted with the rewriter |
 | `Meziantou.FuzzTesting.Core` | Target discovery, parameter decoding, shared memory and protocol |
 | `Meziantou.FuzzTesting.Agent` | The process that runs the target |
 | `Meziantou.FuzzTesting.Engine` | Fuzzing loop, corpus, mutations, crash handling, tools |

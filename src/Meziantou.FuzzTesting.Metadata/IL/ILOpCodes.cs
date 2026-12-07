@@ -38,8 +38,12 @@ public enum ILFlowKind
 /// <summary>Static description of one opcode: operand, flow and stack behavior.</summary>
 public sealed class ILOpCodeInfo
 {
-    internal ILOpCodeInfo(ILOpCode code, string name, int size, ILOperandKind operand, ILFlowKind flow, int pop, int push)
+    internal ILOpCodeInfo(ILOpCode code, string name, int size, ILOperandKind operand, ILFlowKind flow, int pop, int push, OpCode emitOpCode)
     {
+        FlowControl = emitOpCode.FlowControl;
+        StackBehaviourPop = emitOpCode.StackBehaviourPop;
+        StackBehaviourPush = emitOpCode.StackBehaviourPush;
+        IsPrefixType = emitOpCode.OpCodeType == OpCodeType.Prefix;
         Code = code;
         Name = name;
         Size = size;
@@ -62,6 +66,18 @@ public sealed class ILOpCodeInfo
 
     /// <summary>Number of values pushed, or -1 when it depends on a signature (calls).</summary>
     public int Push { get; }
+
+    /// <summary>Flow control, as described by <see cref="OpCode.FlowControl"/> (<c>jmp</c> is a call there).</summary>
+    public FlowControl FlowControl { get; }
+
+    /// <summary>How the opcode pops the stack, as described by <see cref="OpCode.StackBehaviourPop"/>.</summary>
+    public StackBehaviour StackBehaviourPop { get; }
+
+    /// <summary>How the opcode pushes on the stack, as described by <see cref="OpCode.StackBehaviourPush"/>.</summary>
+    public StackBehaviour StackBehaviourPush { get; }
+
+    /// <summary>The opcode is a prefix (<see cref="OpCodeType.Prefix"/>): <c>constrained.</c>, <c>tail.</c>, <c>volatile.</c>...</summary>
+    public bool IsPrefixType { get; }
 
     /// <summary>The instruction never falls through to the next one.</summary>
     public bool EndsBlock => Flow is ILFlowKind.Branch or ILFlowKind.Return or ILFlowKind.Throw;
@@ -92,7 +108,8 @@ public static class ILOpCodes
                 GetOperandKind(opCode),
                 GetFlow(opCode),
                 GetPop(opCode.StackBehaviourPop),
-                GetPush(opCode.StackBehaviourPush));
+                GetPush(opCode.StackBehaviourPush),
+                opCode);
             if (opCode.Size == 1)
             {
                 OneByte[value] = info;

@@ -78,7 +78,7 @@ public sealed class MetadataTypeResolver : IDisposable
     }
 
     /// <summary>Is this TypeDef/TypeRef/TypeSpec a value type, and if it's an enum, what is its underlying type? <see langword="null"/> when it can't be resolved.</summary>
-    /// <remarks>Same answer as Cecil's <c>TypeReference.Resolve()</c> then <c>IsValueType</c>/<c>IsEnum</c> (see <c>StackTypeAnalyzer.FromValueType</c>).</remarks>
+    /// <remarks>Same answer as Mono.Cecil's <c>TypeReference.Resolve()</c> then <c>IsValueType</c>/<c>IsEnum</c>, which the instrumenters used before (see <c>StackTypeProvider.FromValueType</c>).</remarks>
     public ValueTypeInfo? GetValueTypeInfo(MetadataReader reader, EntityHandle type)
     {
         var resolved = Resolve(reader, type);
@@ -107,11 +107,11 @@ public sealed class MetadataTypeResolver : IDisposable
             return new ValueTypeInfo(IsValueType: true, typeCode);
         }
 
-        return null; // Cecil: an enum without instance field is "Unknown"
+        return null; // an enum without instance field is "Unknown" (as with Mono.Cecil)
     }
 
     /// <summary>Is the declaring type of this field (FieldDef or MemberRef) a value type? <see langword="null"/> when it can't be resolved.</summary>
-    /// <remarks>Same answer as <c>field.DeclaringType.Resolve().IsValueType</c> in <c>SymbolicInstrumenter.IsReferenceTypeField</c>.</remarks>
+    /// <remarks>Used by <c>SymbolicInstrumenter.IsReferenceTypeField</c>; same answer as Mono.Cecil's <c>field.DeclaringType.Resolve().IsValueType</c>.</remarks>
     public bool? IsDeclaringTypeValueType(MetadataReader reader, EntityHandle field)
     {
         ArgumentNullException.ThrowIfNull(reader);

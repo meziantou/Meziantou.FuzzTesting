@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Meziantou.FuzzTesting.Instrumentation;
 using Meziantou.FuzzTesting.Runtime;
-using Mono.Cecil;
 using Samples.Targets;
 
 namespace Meziantou.FuzzTesting.Tests;
@@ -145,16 +144,7 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     [InlineData("System.Object", "Equals", true, new[] { "System.Object" }, null)]
     public void GetWrapperName(string type, string name, bool hasThis, string[] parameters, string? expected)
     {
-        using var module = ModuleDefinition.CreateModule("test", ModuleKind.Dll);
-        var declaringType = new TypeReference(type.Split('.')[0], type.Split('.')[1], module, module.TypeSystem.CoreLibrary);
-        var method = new MethodReference(name, module.TypeSystem.Boolean, declaringType) { HasThis = hasThis };
-        foreach (var parameter in parameters)
-        {
-            var parameterType = new TypeReference(parameter.Split('.')[0], parameter.Split('.')[1], module, module.TypeSystem.CoreLibrary);
-            method.Parameters.Add(new ParameterDefinition(parameterType));
-        }
-
-        Assert.Equal(expected, ComparisonInstrumenter.GetWrapperName(method));
+        Assert.Equal(expected, ComparisonInstrumenter.GetWrapperName(type, name, hasThis, genericArgument: null, parameters));
     }
 
     [Fact]

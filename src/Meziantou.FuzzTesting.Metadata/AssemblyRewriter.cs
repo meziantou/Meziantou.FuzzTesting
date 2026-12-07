@@ -130,16 +130,7 @@ public static class AssemblyRewriter
         result.WasStrongNameSigned = (corHeader.Flags & CorFlags.StrongNameSigned) != 0;
         typeResolver?.Register(reader);
 
-        var metadata = new MetadataBuilder();
-        var context = new RewriteContext(reader, metadata, typeResolver);
-        var copier = new Copier(peReader, reader, metadata);
-
-        copier.CopyModuleAndReferences();
-        options.Handler?.OnModule(context);
-        copier.CopyDefinitions(context, options, result);
-        copier.CopyRemainingTables();
-
-        // PDB
+        // The PDB is opened first, so the handler can read the sequence points
         var debugEntries = peReader.ReadDebugDirectory();
         MetadataReaderProvider? pdbProvider = null;
         var pdbKind = PdbKind.None;
@@ -149,6 +140,15 @@ public static class AssemblyRewriter
             {
                 (pdbProvider, pdbKind) = OpenPdb(peReader, inputPath, debugEntries, result);
             }
+
+            var metadata = new MetadataBuilder();
+            var context = new RewriteContext(reader, metadata, typeResolver, pdbProvider?.GetMetadataReader());
+            var copier = new Copier(peReader, reader, metadata);
+
+            copier.CopyModuleAndReferences();
+            options.Handler?.OnModule(context);
+            copier.CopyDefinitions(context, options, result);
+            copier.CopyRemainingTables();
 
             BlobBuilder? pdbBlob = null;
             BlobContentId pdbId = default;

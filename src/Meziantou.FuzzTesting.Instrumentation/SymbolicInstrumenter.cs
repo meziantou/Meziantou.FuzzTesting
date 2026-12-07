@@ -1,7 +1,8 @@
+using System.Reflection.Emit;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using Meziantou.FuzzTesting.Metadata.IL;
 using Meziantou.FuzzTesting.Runtime;
-using Mono.Cecil;
-using Mono.Cecil.Cil;
-using Mono.Cecil.Rocks;
 
 namespace Meziantou.FuzzTesting.Instrumentation;
 
@@ -36,293 +37,282 @@ internal sealed class SymbolicInstrumenter
 
     private static readonly HashSet<string> InputBytesMethods = new(StringComparer.Ordinal) { "ReadBytes", "ReadRemainingBytes", "ReadVariableLengthBytes" };
 
-    private readonly MethodDefinition _method;
+    private readonly InstrumentedMethod _method;
+    private readonly ILMethodBody _body;
     private readonly SymbolicReferences _hooks;
-    private readonly Guid _mvid;
-    private readonly Func<int, int, string?, InstrumentationPoint> _createPoint;
     private readonly int _argumentCount;
     private readonly int _stackBase;
 
-    private Dictionary<Instruction, StackType[]> _states = null!;
-    private Dictionary<Instruction, int> _offsets = null!;
-    private Dictionary<Instruction, Instruction?> _originalNext = null!;
-    private VariableDefinition _frame = null!;
-    private VariableDefinition? _temporary32;
-    private VariableDefinition? _temporary64;
+    private Dictionary<ILInstruction, StackType[]> _states = null!;
+    private int _frame;
+    private int? _temporary32;
+    private int? _temporary64;
     private InstrumentationMap _map = null!;
+    private GenericParameterNames? _genericParameterNames;
 
-    public SymbolicInstrumenter(MethodDefinition method, RuntimeReferences references, Guid mvid, Func<int, int, string?, InstrumentationPoint> createPoint)
+    public SymbolicInstrumenter(InstrumentedMethod method)
     {
         _method = method;
-        _hooks = references.Symbolic;
-        _mvid = mvid;
-        _createPoint = createPoint;
-        _argumentCount = method.Parameters.Count + (method.HasThis ? 1 : 0);
-        _stackBase = _argumentCount + method.Body.Variables.Count;
+        _body = method.Body;
+        _hooks = method.References.Symbolic ?? throw new InvalidOperationException("The symbolic hooks are not referenced");
+        _argumentCount = method.ParameterCount + (method.HasThis ? 1 : 0);
+        _stackBase = _argumentCount + method.OriginalLocalCount;
     }
 
     /// <summary>Instruments the method. Returns <see langword="false"/> if its IL can't be analyzed (the method is left unchanged).</summary>
     public bool Instrument(InstrumentationMap map)
     {
         _map = map;
-        var body = _method.Body;
-        body.SimplifyMacros();
         var states = StackTypeAnalyzer.Analyze(_method);
         if (states is null || states.Count == 0)
-        {
-            body.OptimizeMacros();
             return false;
-        }
 
         _states = states;
-        _offsets = body.Instructions.ToDictionary(i => i, i => i.Offset);
-        _originalNext = body.Instructions.ToDictionary(i => i, Instruction? (i) => i.Next);
         var frameSize = _stackBase + states.Values.Max(s => s.Length) + 2;
         var methodKey = Symbolic.GetMethodKey(_method.Name, _argumentCount);
-        _frame = new VariableDefinition(_hooks.Int32);
-        body.Variables.Add(_frame);
+        _frame = _body.AddLocal(e => e.Int32());
 
-        var il = body.GetILProcessor();
-        foreach (var instruction in body.Instructions.ToList())
+        foreach (var instruction in _method.Original)
         {
-            if (instruction.OpCode.OpCodeType == OpCodeType.Prefix || !states.TryGetValue(instruction, out var stack))
+            if (instruction.Info.IsPrefixType || !states.TryGetValue(instruction, out var stack))
                 continue;
 
-            Rewrite(il, instruction, stack);
+            Rewrite(instruction, stack);
         }
 
         // Exception handlers: drop the frames of the methods the exception went through
-        foreach (var handler in body.ExceptionHandlers)
+        foreach (var region in _body.ExceptionRegions)
         {
-            foreach (var start in new[] { handler.FilterStart, handler.HandlerStart }.Distinct())
+            foreach (var start in new[] { region.FilterStart, region.HandlerStart }.Distinct())
             {
                 if (start is not null)
                 {
-                    MethodInstrumenter.InsertBefore(il, start, [Instruction.Create(OpCodes.Ldloc, _frame), Instruction.Create(OpCodes.Call, _hooks.Restore)]);
+                    _body.InsertBefore(start, redirectReferences: true, ILInstruction.LoadLocal(_frame), ILCode.Call(_hooks.Restore));
                 }
             }
         }
 
         // Entry: not a branch target, so loops starting at the first instruction don't enter again
-        var first = body.Instructions[0];
-        il.InsertBefore(first, Instruction.Create(OpCodes.Ldc_I4, _argumentCount));
-        il.InsertBefore(first, Instruction.Create(OpCodes.Ldc_I4, frameSize));
-        il.InsertBefore(first, Instruction.Create(OpCodes.Ldc_I4, methodKey));
-        il.InsertBefore(first, Instruction.Create(OpCodes.Call, _hooks.Enter));
-        il.InsertBefore(first, Instruction.Create(OpCodes.Stloc, _frame));
-        body.InitLocals = true;
-        body.OptimizeMacros();
+        _body.InsertBefore(_body.Instructions[0], redirectReferences: false,
+            Ldc(_argumentCount),
+            Ldc(frameSize),
+            Ldc(methodKey),
+            ILCode.Call(_hooks.Enter),
+            ILInstruction.StoreLocal(_frame));
+        _body.InitLocals = true;
         return true;
     }
 
-    private void Rewrite(ILProcessor il, Instruction instruction, StackType[] stack)
+    private void Rewrite(ILInstruction instruction, StackType[] stack)
     {
         var depth = stack.Length;
-        var code = instruction.OpCode.Code;
+        var code = ILCode.Canonical(instruction);
         switch (code)
         {
-            case Code.Ldarg:
+            case ILOpCode.Ldarg:
                 {
-                    var argument = GetArgumentIndex((ParameterDefinition)instruction.Operand);
-                    if (IsInteger(GetArgumentType((ParameterDefinition)instruction.Operand)))
-                        After(il, instruction, Copy(argument, Slot(depth)));
+                    var argument = ILCode.GetVariableIndex(instruction);
+                    if (IsInteger(_method.GetArgumentType(argument)))
+                        After(instruction, Copy(argument, Slot(depth)));
 
                     return;
                 }
 
-            case Code.Starg:
+            case ILOpCode.Starg:
                 {
-                    var parameter = (ParameterDefinition)instruction.Operand;
-                    if (IsInteger(GetArgumentType(parameter)))
-                        Before(il, instruction, Copy(Slot(depth - 1), GetArgumentIndex(parameter)));
+                    var argument = ILCode.GetVariableIndex(instruction);
+                    if (IsInteger(_method.GetArgumentType(argument)))
+                        Before(instruction, Copy(Slot(depth - 1), argument));
 
                     return;
                 }
 
-            case Code.Ldloc:
+            case ILOpCode.Ldloc:
                 {
-                    var variable = (VariableDefinition)instruction.Operand;
-                    if (IsInteger(StackTypeAnalyzer.FromType(variable.VariableType)))
-                        After(il, instruction, Copy(_argumentCount + variable.Index, Slot(depth)));
+                    var local = ILCode.GetVariableIndex(instruction);
+                    if (IsInteger(_method.GetLocalType(local)))
+                        After(instruction, Copy(_argumentCount + local, Slot(depth)));
 
                     return;
                 }
 
-            case Code.Stloc:
+            case ILOpCode.Stloc:
                 {
-                    var variable = (VariableDefinition)instruction.Operand;
-                    if (IsInteger(StackTypeAnalyzer.FromType(variable.VariableType)))
-                        Before(il, instruction, Copy(Slot(depth - 1), _argumentCount + variable.Index));
+                    var local = ILCode.GetVariableIndex(instruction);
+                    if (IsInteger(_method.GetLocalType(local)))
+                        Before(instruction, Copy(Slot(depth - 1), _argumentCount + local));
 
                     return;
                 }
 
-            case Code.Ldarga:
-                Before(il, instruction, Clear(GetArgumentIndex((ParameterDefinition)instruction.Operand)));
+            case ILOpCode.Ldarga:
+                Before(instruction, Clear(ILCode.GetVariableIndex(instruction)));
                 return;
 
-            case Code.Ldloca:
-                Before(il, instruction, Clear(_argumentCount + ((VariableDefinition)instruction.Operand).Index));
+            case ILOpCode.Ldloca:
+                Before(instruction, Clear(_argumentCount + ILCode.GetVariableIndex(instruction)));
                 return;
 
-            case Code.Dup:
+            case ILOpCode.Dup:
                 if (IsInteger(stack[^1]))
-                    After(il, instruction, Copy(Slot(depth - 1), Slot(depth)));
+                    After(instruction, Copy(Slot(depth - 1), Slot(depth)));
 
                 return;
 
-            case Code.Add or Code.Add_Ovf or Code.Add_Ovf_Un or Code.Sub or Code.Sub_Ovf or Code.Sub_Ovf_Un or Code.Mul or Code.Mul_Ovf or Code.Mul_Ovf_Un
-                or Code.Div or Code.Div_Un or Code.Rem or Code.Rem_Un or Code.And or Code.Or or Code.Xor:
-                if (TryGetSameIntegerType(stack, out var binaryType) && !IsPrefixed(instruction))
+            case ILOpCode.Add or ILOpCode.Add_ovf or ILOpCode.Add_ovf_un or ILOpCode.Sub or ILOpCode.Sub_ovf or ILOpCode.Sub_ovf_un or ILOpCode.Mul or ILOpCode.Mul_ovf or ILOpCode.Mul_ovf_un
+                or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor:
+                if (TryGetSameIntegerType(stack, out var binaryType) && !_method.IsPrefixed(instruction))
                 {
-                    Replace(il, instruction, [Ldc(Slot(depth - 2)), Ldc((int)GetInstruction(code)), Call(binaryType == StackType.Int32 ? _hooks.Binary32 : _hooks.Binary64)]);
+                    Replace(instruction, [Ldc(Slot(depth - 2)), Ldc((int)GetInstruction(code)), Call(binaryType == StackType.Int32 ? _hooks.Binary32 : _hooks.Binary64)]);
                 }
                 else
                 {
-                    ClearPushed(il, instruction, stack);
+                    ClearPushed(instruction, stack);
                 }
 
                 return;
 
-            case Code.Shl or Code.Shr or Code.Shr_Un:
+            case ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un:
                 if (stack.Length >= 2 && IsInteger(stack[^2]) && stack[^1] == StackType.Int32)
                 {
-                    Replace(il, instruction, [Ldc(Slot(depth - 2)), Ldc((int)GetInstruction(code)), Call(stack[^2] == StackType.Int32 ? _hooks.Shift32 : _hooks.Shift64)]);
+                    Replace(instruction, [Ldc(Slot(depth - 2)), Ldc((int)GetInstruction(code)), Call(stack[^2] == StackType.Int32 ? _hooks.Shift32 : _hooks.Shift64)]);
                 }
                 else
                 {
-                    ClearPushed(il, instruction, stack);
+                    ClearPushed(instruction, stack);
                 }
 
                 return;
 
-            case Code.Neg or Code.Not:
+            case ILOpCode.Neg or ILOpCode.Not:
                 if (IsInteger(stack[^1]))
                 {
-                    Replace(il, instruction, [Ldc(Slot(depth - 1)), Ldc((int)GetInstruction(code)), Call(stack[^1] == StackType.Int32 ? _hooks.Unary32 : _hooks.Unary64)]);
+                    Replace(instruction, [Ldc(Slot(depth - 1)), Ldc((int)GetInstruction(code)), Call(stack[^1] == StackType.Int32 ? _hooks.Unary32 : _hooks.Unary64)]);
                 }
                 else
                 {
-                    ClearPushed(il, instruction, stack);
+                    ClearPushed(instruction, stack);
                 }
 
                 return;
 
-            case Code.Ceq or Code.Cgt or Code.Cgt_Un or Code.Clt or Code.Clt_Un:
+            case ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
                 if (TryGetSameIntegerType(stack, out var compareType))
                 {
-                    Replace(il, instruction, [Ldc(Slot(depth - 2)), Ldc((int)GetInstruction(code)), Call(compareType == StackType.Int32 ? _hooks.Compare32 : _hooks.Compare64)]);
+                    Replace(instruction, [Ldc(Slot(depth - 2)), Ldc((int)GetInstruction(code)), Call(compareType == StackType.Int32 ? _hooks.Compare32 : _hooks.Compare64)]);
                 }
                 else
                 {
-                    ClearPushed(il, instruction, stack);
+                    ClearPushed(instruction, stack);
                 }
 
                 return;
 
-            case Code.Beq or Code.Bne_Un or Code.Blt or Code.Blt_Un or Code.Ble or Code.Ble_Un or Code.Bgt or Code.Bgt_Un or Code.Bge or Code.Bge_Un:
+            case ILOpCode.Beq or ILOpCode.Bne_un or ILOpCode.Blt or ILOpCode.Blt_un or ILOpCode.Ble or ILOpCode.Ble_un or ILOpCode.Bgt or ILOpCode.Bgt_un or ILOpCode.Bge or ILOpCode.Bge_un:
                 if (TryGetSameIntegerType(stack, out var branchType))
                 {
                     var site = CreateSite(instruction, "Branch");
-                    var target = (Instruction)instruction.Operand;
-                    Replace(il, instruction,
+                    var target = instruction.BranchTarget;
+                    Replace(instruction,
                     [
                         Ldc(Slot(depth - 2)),
                         Ldc((int)GetInstruction(code)),
                         Ldc(site),
                         Call(branchType == StackType.Int32 ? _hooks.CompareBranch32 : _hooks.CompareBranch64),
-                        Instruction.Create(OpCodes.Brtrue, target),
+                        ILInstruction.Create(ILOpCode.Brtrue_s, target),
                     ]);
                 }
 
                 return;
 
-            case Code.Brtrue or Code.Brfalse:
+            case ILOpCode.Brtrue or ILOpCode.Brfalse:
                 if (IsInteger(stack[^1]))
                 {
                     var site = CreateSite(instruction, "Branch");
-                    Before(il, instruction, [Instruction.Create(OpCodes.Dup), Ldc(Slot(depth - 1)), Ldc(site), Call(stack[^1] == StackType.Int32 ? _hooks.Branch32 : _hooks.Branch64)]);
+                    Before(instruction, [ILCode.Dup(), Ldc(Slot(depth - 1)), Ldc(site), Call(stack[^1] == StackType.Int32 ? _hooks.Branch32 : _hooks.Branch64)]);
                 }
 
                 return;
 
-            case Code.Switch:
+            case ILOpCode.Switch:
                 if (stack[^1] == StackType.Int32)
                 {
                     var site = CreateSite(instruction, "Switch");
-                    Before(il, instruction, [Instruction.Create(OpCodes.Dup), Ldc(Slot(depth - 1)), Ldc(site), Ldc(((Instruction[])instruction.Operand).Length), Call(_hooks.Switch32)]);
+                    Before(instruction, [ILCode.Dup(), Ldc(Slot(depth - 1)), Ldc(site), Ldc(instruction.SwitchTargets.Length), Call(_hooks.Switch32)]);
                 }
 
                 return;
 
-            case Code.Ret:
-                if (depth == 1 && IsInteger(StackTypeAnalyzer.FromType(_method.ReturnType)))
+            case ILOpCode.Ret:
+                if (depth == 1 && IsInteger(_method.ReturnType))
                 {
-                    Before(il, instruction, [Ldc(Slot(0)), Call(_hooks.Return)]);
+                    Before(instruction, [Ldc(Slot(0)), Call(_hooks.Return)]);
                 }
                 else
                 {
-                    Before(il, instruction, [Call(_hooks.Leave)]);
+                    Before(instruction, [Call(_hooks.Leave)]);
                 }
 
                 return;
 
-            case Code.Call or Code.Callvirt or Code.Newobj:
-                RewriteCall(il, instruction, stack);
+            case ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj:
+                RewriteCall(instruction, stack);
                 return;
 
-            case Code.Ldfld or Code.Stfld or Code.Ldsfld or Code.Stsfld:
-                RewriteField(il, instruction, stack);
+            case ILOpCode.Ldfld or ILOpCode.Stfld or ILOpCode.Ldsfld or ILOpCode.Stsfld:
+                RewriteField(instruction, stack);
                 return;
         }
 
         if (TryGetConversion(code, out var conversion))
         {
             var target64 = conversion is SymbolicInstruction.ConvI8 or SymbolicInstruction.ConvU8 or SymbolicInstruction.ConvOvfI8 or SymbolicInstruction.ConvOvfU8 or SymbolicInstruction.ConvOvfI8Un or SymbolicInstruction.ConvOvfU8Un;
-            var hook = stack[^1] switch
+            MemberReferenceHandle? hook = stack[^1] switch
             {
                 StackType.Int32 => target64 ? _hooks.Conv32To64 : _hooks.Conv32To32,
                 StackType.Int64 => target64 ? _hooks.Conv64To64 : _hooks.Conv64To32,
                 _ => null,
             };
 
-            if (hook is not null && !IsPrefixed(instruction))
+            if (hook is not null && !_method.IsPrefixed(instruction))
             {
-                Replace(il, instruction, [Ldc(Slot(depth - 1)), Ldc((int)conversion), Call(hook)]);
+                Replace(instruction, [Ldc(Slot(depth - 1)), Ldc((int)conversion), Call(hook.Value)]);
             }
             else
             {
-                ClearPushed(il, instruction, stack);
+                ClearPushed(instruction, stack);
             }
 
             return;
         }
 
-        if (TryGetElementInstruction(instruction, out var element) && !IsPrefixed(instruction))
+        if (TryGetElementInstruction(instruction, out var element) && !_method.IsPrefixed(instruction))
         {
             var isLoad = element <= SymbolicInstruction.LdelemI8;
             if (isLoad && stack.Length >= 2 && stack[^1] == StackType.Int32)
             {
-                Replace(il, instruction, [Ldc(Slot(depth - 2)), Ldc((int)element), Call(element == SymbolicInstruction.LdelemI8 ? _hooks.LoadElement64 : _hooks.LoadElement32)]);
+                Replace(instruction, [Ldc(Slot(depth - 2)), Ldc((int)element), Call(element == SymbolicInstruction.LdelemI8 ? _hooks.LoadElement64 : _hooks.LoadElement32)]);
                 return;
             }
 
             var valueType = element == SymbolicInstruction.StelemI8 ? StackType.Int64 : StackType.Int32;
             if (!isLoad && stack.Length >= 3 && stack[^2] == StackType.Int32 && stack[^1] == valueType)
             {
-                Replace(il, instruction, [Ldc(Slot(depth - 1)), Ldc((int)element), Call(element == SymbolicInstruction.StelemI8 ? _hooks.StoreElement64 : _hooks.StoreElement32)]);
+                Replace(instruction, [Ldc(Slot(depth - 1)), Ldc((int)element), Call(element == SymbolicInstruction.StelemI8 ? _hooks.StoreElement64 : _hooks.StoreElement32)]);
                 return;
             }
         }
 
-        ClearPushed(il, instruction, stack);
+        ClearPushed(instruction, stack);
     }
 
-    private void RewriteCall(ILProcessor il, Instruction instruction, StackType[] stack)
+    private void RewriteCall(ILInstruction instruction, StackType[] stack)
     {
-        if (instruction.Operand is not MethodReference called)
+        var reader = _method.Reader;
+        var call = _method.GetCall(instruction);
+        if (call is null || CalledMethod.Get(reader, instruction.TokenHandle) is not { } called)
         {
-            ClearPushed(il, instruction, stack);
+            ClearPushed(instruction, stack);
             return;
         }
 
@@ -331,97 +321,94 @@ internal sealed class SymbolicInstrumenter
         if (popCount < 0 || popCount > stack.Length)
             return;
 
+        var isNewobj = instruction.OpCode == ILOpCode.Newobj;
         var firstSlot = Slot(stack.Length - popCount);
-        var returnType = instruction.OpCode.Code == Code.Newobj ? StackType.Other : StackTypeAnalyzer.FromType(called.ReturnType);
+        var returnType = isNewobj ? StackType.Other : call.ReturnType;
 
-        if (called.DeclaringType.FullName == FuzzInputTypeName)
+        if (TypeNameProvider.GetFullName(reader, called.DeclaringType) == FuzzInputTypeName)
         {
             if (InputReadMethods.TryGetValue(called.Name, out var read) && IsInteger(returnType))
             {
-                After(il, instruction, [Ldc(firstSlot), Ldc(read.Width), Ldc(read.Signed ? 1 : 0), Ldc(returnType == StackType.Int64 ? 64 : 32), Call(_hooks.InputRead)]);
+                After(instruction, [Ldc(firstSlot), Ldc(read.Width), Ldc(read.Signed ? 1 : 0), Ldc(returnType == StackType.Int64 ? 64 : 32), Call(_hooks.InputRead)]);
             }
             else if (InputBytesMethods.Contains(called.Name))
             {
-                After(il, instruction, [Instruction.Create(OpCodes.Dup), Call(_hooks.InputBytes)]);
+                After(instruction, [ILCode.Dup(), Call(_hooks.InputBytes)]);
             }
             else if (PushesInteger(returnType))
             {
-                After(il, instruction, Clear(firstSlot));
+                After(instruction, Clear(firstSlot));
             }
 
             return;
         }
 
-        var key = Symbolic.GetMethodKey(called.Name, popCount + (instruction.OpCode.Code == Code.Newobj ? 1 : 0));
-        var before = new List<Instruction>();
+        var key = Symbolic.GetMethodKey(called.Name, popCount + (isNewobj ? 1 : 0));
         if (stack.AsSpan(stack.Length - popCount).ContainsAny(StackType.Int32, StackType.Int64))
         {
-            before.AddRange([Ldc(firstSlot), Ldc(popCount), Ldc(key), Call(_hooks.PrepareCall)]);
+            Before(instruction, [Ldc(firstSlot), Ldc(popCount), Ldc(key), Call(_hooks.PrepareCall)]);
         }
 
         var resultSlot = IsInteger(returnType) ? firstSlot : -1;
-        var after = new List<Instruction> { Ldc(resultSlot), Ldc(key), Instruction.Create(OpCodes.Ldloc, _frame), Call(_hooks.AfterCall) };
+        var after = new List<ILInstruction> { Ldc(resultSlot), Ldc(key), ILInstruction.LoadLocal(_frame), Call(_hooks.AfterCall) };
         if (resultSlot < 0 && returnType == StackType.Unknown)
         {
             after.AddRange(Clear(firstSlot));
         }
 
-        var call = before.Count > 0 ? Before(il, instruction, before) : instruction;
-        il.InsertAfter(call, after[0]);
-        for (var i = 1; i < after.Count; i++)
-        {
-            il.InsertAfter(after[i - 1], after[i]);
-        }
+        After(instruction, [.. after]);
     }
 
-    private void RewriteField(ILProcessor il, Instruction instruction, StackType[] stack)
+    private void RewriteField(ILInstruction instruction, StackType[] stack)
     {
-        var field = (FieldReference)instruction.Operand;
-        var fieldType = StackTypeAnalyzer.FromType(field.FieldType);
+        var reader = _method.Reader;
+        var field = instruction.TokenHandle;
+        var fieldType = _method.Types.GetFieldType(field);
         var depth = stack.Length;
+        var code = instruction.OpCode;
         if (!IsInteger(fieldType))
         {
-            if (instruction.OpCode.Code is Code.Ldfld or Code.Ldsfld && fieldType == StackType.Unknown)
-                After(il, instruction, Clear(Slot(depth - (instruction.OpCode.Code == Code.Ldfld ? 1 : 0))));
+            if (code is ILOpCode.Ldfld or ILOpCode.Ldsfld && fieldType == StackType.Unknown)
+                After(instruction, Clear(Slot(depth - (code == ILOpCode.Ldfld ? 1 : 0))));
 
             return;
         }
 
-        var key = Symbolic.GetMethodKey(field.DeclaringType.FullName + "::" + field.Name, 0);
-        switch (instruction.OpCode.Code)
+        var key = Symbolic.GetMethodKey(GetFieldFullName(reader, field), 0);
+        switch (code)
         {
-            case Code.Ldsfld:
-                After(il, instruction, [Ldc(key), Ldc(Slot(depth)), Call(_hooks.LoadStaticField)]);
+            case ILOpCode.Ldsfld:
+                After(instruction, [Ldc(key), Ldc(Slot(depth)), Call(_hooks.LoadStaticField)]);
                 break;
 
-            case Code.Stsfld:
-                Before(il, instruction, [Ldc(key), Ldc(Slot(depth - 1)), Call(_hooks.StoreStaticField)]);
+            case ILOpCode.Stsfld:
+                Before(instruction, [Ldc(key), Ldc(Slot(depth - 1)), Call(_hooks.StoreStaticField)]);
                 break;
 
-            case Code.Ldfld:
+            case ILOpCode.Ldfld:
                 if (IsReferenceTypeField(field) && stack[^1] == StackType.Other)
                 {
-                    Before(il, instruction, [Instruction.Create(OpCodes.Dup), Ldc(key), Ldc(Slot(depth - 1)), Call(_hooks.LoadField)]);
+                    Before(instruction, [ILCode.Dup(), Ldc(key), Ldc(Slot(depth - 1)), Call(_hooks.LoadField)]);
                 }
                 else
                 {
-                    After(il, instruction, Clear(Slot(depth - 1)));
+                    After(instruction, Clear(Slot(depth - 1)));
                 }
 
                 break;
 
-            case Code.Stfld:
+            case ILOpCode.Stfld:
                 if (IsReferenceTypeField(field) && stack.Length >= 2 && stack[^2] == StackType.Other && IsInteger(stack[^1]))
                 {
                     var temporary = GetTemporary(stack[^1]);
-                    Before(il, instruction,
+                    Before(instruction,
                     [
-                        Instruction.Create(OpCodes.Stloc, temporary),
-                        Instruction.Create(OpCodes.Dup),
+                        ILInstruction.StoreLocal(temporary),
+                        ILCode.Dup(),
                         Ldc(key),
                         Ldc(Slot(depth - 1)),
                         Call(_hooks.StoreField),
-                        Instruction.Create(OpCodes.Ldloc, temporary),
+                        ILInstruction.LoadLocal(temporary),
                     ]);
                 }
 
@@ -429,121 +416,110 @@ internal sealed class SymbolicInstrumenter
         }
     }
 
-    /// <summary>Clears the slot of the value pushed by an instruction that isn't modeled, when it is an integer.</summary>
-    private void ClearPushed(ILProcessor il, Instruction instruction, StackType[] stack)
+    /// <summary><c>Namespace.Type::Field</c> (the key that identifies a field in the shadow memory).</summary>
+    /// <remarks>Generic parameters have their declared names in the scope of the method (<c>Namespace.List`1&lt;T&gt;::count</c>).</remarks>
+    private string GetFieldFullName(MetadataReader reader, EntityHandle field)
     {
-        if (instruction.OpCode.StackBehaviourPush == StackBehaviour.Push0 || instruction.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return or FlowControl.Throw)
+        if (field.Kind == HandleKind.FieldDefinition)
+        {
+            var definition = reader.GetFieldDefinition((FieldDefinitionHandle)field);
+            return TypeNameProvider.GetFullName(reader, definition.GetDeclaringType()) + "::" + reader.GetString(definition.Name);
+        }
+
+        var reference = reader.GetMemberReference((MemberReferenceHandle)field);
+        _genericParameterNames ??= GenericParameterNames.Create(reader, _method.Definition);
+        return TypeNameProvider.GetFullName(reader, reference.Parent, _genericParameterNames) + "::" + reader.GetString(reference.Name);
+    }
+
+    /// <summary>Clears the slot of the value pushed by an instruction that isn't modeled, when it is an integer.</summary>
+    private void ClearPushed(ILInstruction instruction, StackType[] stack)
+    {
+        var info = instruction.Info;
+        if (info.StackBehaviourPush == StackBehaviour.Push0 || info.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Return or FlowControl.Throw)
             return;
 
         var popCount = StackTypeAnalyzer.GetPopCount(_method, instruction, stack.Length);
         if (popCount < 0 || popCount > stack.Length)
             return;
 
-        var pushed = _originalNext.GetValueOrDefault(instruction) is { } nextInstruction && _states.TryGetValue(nextInstruction, out var next) && next.Length == stack.Length - popCount + 1 ? next[^1] : StackType.Unknown;
+        var pushed = _method.GetOriginalNext(instruction) is { } nextInstruction && _states.TryGetValue(nextInstruction, out var next) && next.Length == stack.Length - popCount + 1 ? next[^1] : StackType.Unknown;
         if (PushesInteger(pushed))
         {
-            After(il, instruction, Clear(Slot(stack.Length - popCount)));
+            After(instruction, Clear(Slot(stack.Length - popCount)));
         }
     }
 
-    private Instruction Before(ILProcessor il, Instruction instruction, IReadOnlyList<Instruction> instructions)
+    /// <summary>Inserts code before an instruction (and its prefixes), taking over the references to it.</summary>
+    private void Before(ILInstruction instruction, ILInstruction[] instructions)
     {
         // Prefixes must stay right before their instruction
         var point = instruction;
-        while (point.Previous is { OpCode.OpCodeType: OpCodeType.Prefix } prefix)
+        while (_method.GetOriginalPrevious(point) is { Info.IsPrefixType: true } prefix)
         {
             point = prefix;
         }
 
-        var moved = MethodInstrumenter.InsertBefore(il, point, instructions);
-        return point == instruction ? moved : instruction;
+        _body.InsertBefore(point, redirectReferences: true, instructions);
     }
 
-    private static void After(ILProcessor il, Instruction instruction, IReadOnlyList<Instruction> instructions)
-    {
-        var previous = instruction;
-        foreach (var inserted in instructions)
-        {
-            il.InsertAfter(previous, inserted);
-            previous = inserted;
-        }
-    }
+    private void After(ILInstruction instruction, ILInstruction[] instructions) => _body.InsertAfter(instruction, instructions);
 
-    /// <summary>Replaces an instruction, keeping the references to it (branches, exception handlers).</summary>
-    private static void Replace(ILProcessor il, Instruction instruction, IReadOnlyList<Instruction> instructions)
+    /// <summary>Replaces an instruction, keeping the references to it (branches, exception handlers, sequence points).</summary>
+    private void Replace(ILInstruction instruction, ILInstruction[] instructions)
     {
         instruction.OpCode = instructions[0].OpCode;
         instruction.Operand = instructions[0].Operand;
-        var previous = instruction;
-        for (var i = 1; i < instructions.Count; i++)
-        {
-            il.InsertAfter(previous, instructions[i]);
-            previous = instructions[i];
-        }
+        _body.InsertAfter(instruction, instructions[1..]);
     }
 
-    private static void RemoveTailPrefix(Instruction instruction)
+    private void RemoveTailPrefix(ILInstruction instruction)
     {
         // Code is inserted after the call, so it can't be a tail call anymore
-        for (var previous = instruction.Previous; previous is { OpCode.OpCodeType: OpCodeType.Prefix }; previous = previous.Previous)
+        for (var previous = _method.GetOriginalPrevious(instruction); previous is { Info.IsPrefixType: true }; previous = _method.GetOriginalPrevious(previous))
         {
-            if (previous.OpCode.Code == Code.Tail)
+            if (previous.OpCode == ILOpCode.Tail)
             {
-                previous.OpCode = OpCodes.Nop;
+                previous.OpCode = ILOpCode.Nop;
                 previous.Operand = null;
             }
         }
     }
 
-    private int CreateSite(Instruction instruction, string kind)
+    private int CreateSite(ILInstruction instruction, string kind)
     {
-        var offset = _offsets[instruction];
-        var site = InstrumentationIds.Create(_mvid, _method.MetadataToken.ToInt32(), offset, SiteSalt);
-        _map.Comparisons.Add(_createPoint(site, offset, kind));
+        var offset = instruction.OriginalOffset;
+        var site = InstrumentationIds.Create(_method.Mvid, _method.Token, offset, SiteSalt);
+        _map.Comparisons.Add(_method.CreatePoint(site, offset, kind));
         return site;
     }
 
-    private VariableDefinition GetTemporary(StackType type)
+    private int GetTemporary(StackType type)
     {
         if (type == StackType.Int64)
-        {
-            if (_temporary64 is null)
-            {
-                _temporary64 = new VariableDefinition(_hooks.Int64);
-                _method.Body.Variables.Add(_temporary64);
-            }
+            return _temporary64 ??= _body.AddLocal(e => e.Int64());
 
-            return _temporary64;
-        }
+        return _temporary32 ??= _body.AddLocal(e => e.Int32());
+    }
 
-        if (_temporary32 is null)
-        {
-            _temporary32 = new VariableDefinition(_hooks.Int32);
-            _method.Body.Variables.Add(_temporary32);
-        }
-
-        return _temporary32;
+    private bool IsReferenceTypeField(EntityHandle field)
+    {
+        var isValueType = _method.Context.TypeResolver?.IsDeclaringTypeValueType(_method.Reader, field);
+        return isValueType is false;
     }
 
     private int Slot(int depth) => _stackBase + depth;
 
-    private int GetArgumentIndex(ParameterDefinition parameter) => parameter == _method.Body.ThisParameter ? 0 : parameter.Index + (_method.HasThis ? 1 : 0);
+    private ILInstruction[] Copy(int from, int to) => [Ldc(from), Ldc(to), Call(_hooks.Copy)];
 
-    private StackType GetArgumentType(ParameterDefinition parameter) => parameter == _method.Body.ThisParameter ? StackType.Other : StackTypeAnalyzer.FromType(parameter.ParameterType);
+    private ILInstruction[] Clear(int slot) => [Ldc(slot), Call(_hooks.Clear)];
 
-    private Instruction[] Copy(int from, int to) => [Ldc(from), Ldc(to), Call(_hooks.Copy)];
+    private static ILInstruction Ldc(int value) => ILCode.Ldc(value);
 
-    private Instruction[] Clear(int slot) => [Ldc(slot), Call(_hooks.Clear)];
-
-    private static Instruction Ldc(int value) => Instruction.Create(OpCodes.Ldc_I4, value);
-
-    private static Instruction Call(MethodReference method) => Instruction.Create(OpCodes.Call, method);
+    private static ILInstruction Call(MemberReferenceHandle method) => ILCode.Call(method);
 
     private static bool IsInteger(StackType type) => type is StackType.Int32 or StackType.Int64;
 
     private static bool PushesInteger(StackType type) => type is StackType.Int32 or StackType.Int64 or StackType.Unknown;
-
-    private static bool IsPrefixed(Instruction instruction) => instruction.Previous?.OpCode.OpCodeType == OpCodeType.Prefix;
 
     private static bool TryGetSameIntegerType(StackType[] stack, out StackType type)
     {
@@ -551,110 +527,102 @@ internal sealed class SymbolicInstrumenter
         return type != StackType.Unknown;
     }
 
-    private static bool IsReferenceTypeField(FieldReference field)
+    private static SymbolicInstruction GetInstruction(ILOpCode code) => code switch
     {
-        try
-        {
-            var declaringType = field.DeclaringType.Resolve();
-            return declaringType is not null && !declaringType.IsValueType;
-        }
-        catch (AssemblyResolutionException)
-        {
-            return false;
-        }
-    }
-
-    private static SymbolicInstruction GetInstruction(Code code) => code switch
-    {
-        Code.Add => SymbolicInstruction.Add,
-        Code.Add_Ovf => SymbolicInstruction.AddOvf,
-        Code.Add_Ovf_Un => SymbolicInstruction.AddOvfUn,
-        Code.Sub => SymbolicInstruction.Sub,
-        Code.Sub_Ovf => SymbolicInstruction.SubOvf,
-        Code.Sub_Ovf_Un => SymbolicInstruction.SubOvfUn,
-        Code.Mul => SymbolicInstruction.Mul,
-        Code.Mul_Ovf => SymbolicInstruction.MulOvf,
-        Code.Mul_Ovf_Un => SymbolicInstruction.MulOvfUn,
-        Code.Div => SymbolicInstruction.Div,
-        Code.Div_Un => SymbolicInstruction.DivUn,
-        Code.Rem => SymbolicInstruction.Rem,
-        Code.Rem_Un => SymbolicInstruction.RemUn,
-        Code.And => SymbolicInstruction.And,
-        Code.Or => SymbolicInstruction.Or,
-        Code.Xor => SymbolicInstruction.Xor,
-        Code.Shl => SymbolicInstruction.Shl,
-        Code.Shr => SymbolicInstruction.Shr,
-        Code.Shr_Un => SymbolicInstruction.ShrUn,
-        Code.Neg => SymbolicInstruction.Neg,
-        Code.Not => SymbolicInstruction.Not,
-        Code.Ceq => SymbolicInstruction.Ceq,
-        Code.Cgt => SymbolicInstruction.Cgt,
-        Code.Cgt_Un => SymbolicInstruction.CgtUn,
-        Code.Clt => SymbolicInstruction.Clt,
-        Code.Clt_Un => SymbolicInstruction.CltUn,
-        Code.Beq => SymbolicInstruction.Beq,
-        Code.Bne_Un => SymbolicInstruction.BneUn,
-        Code.Blt => SymbolicInstruction.Blt,
-        Code.Blt_Un => SymbolicInstruction.BltUn,
-        Code.Ble => SymbolicInstruction.Ble,
-        Code.Ble_Un => SymbolicInstruction.BleUn,
-        Code.Bgt => SymbolicInstruction.Bgt,
-        Code.Bgt_Un => SymbolicInstruction.BgtUn,
-        Code.Bge => SymbolicInstruction.Bge,
-        Code.Bge_Un => SymbolicInstruction.BgeUn,
+        ILOpCode.Add => SymbolicInstruction.Add,
+        ILOpCode.Add_ovf => SymbolicInstruction.AddOvf,
+        ILOpCode.Add_ovf_un => SymbolicInstruction.AddOvfUn,
+        ILOpCode.Sub => SymbolicInstruction.Sub,
+        ILOpCode.Sub_ovf => SymbolicInstruction.SubOvf,
+        ILOpCode.Sub_ovf_un => SymbolicInstruction.SubOvfUn,
+        ILOpCode.Mul => SymbolicInstruction.Mul,
+        ILOpCode.Mul_ovf => SymbolicInstruction.MulOvf,
+        ILOpCode.Mul_ovf_un => SymbolicInstruction.MulOvfUn,
+        ILOpCode.Div => SymbolicInstruction.Div,
+        ILOpCode.Div_un => SymbolicInstruction.DivUn,
+        ILOpCode.Rem => SymbolicInstruction.Rem,
+        ILOpCode.Rem_un => SymbolicInstruction.RemUn,
+        ILOpCode.And => SymbolicInstruction.And,
+        ILOpCode.Or => SymbolicInstruction.Or,
+        ILOpCode.Xor => SymbolicInstruction.Xor,
+        ILOpCode.Shl => SymbolicInstruction.Shl,
+        ILOpCode.Shr => SymbolicInstruction.Shr,
+        ILOpCode.Shr_un => SymbolicInstruction.ShrUn,
+        ILOpCode.Neg => SymbolicInstruction.Neg,
+        ILOpCode.Not => SymbolicInstruction.Not,
+        ILOpCode.Ceq => SymbolicInstruction.Ceq,
+        ILOpCode.Cgt => SymbolicInstruction.Cgt,
+        ILOpCode.Cgt_un => SymbolicInstruction.CgtUn,
+        ILOpCode.Clt => SymbolicInstruction.Clt,
+        ILOpCode.Clt_un => SymbolicInstruction.CltUn,
+        ILOpCode.Beq => SymbolicInstruction.Beq,
+        ILOpCode.Bne_un => SymbolicInstruction.BneUn,
+        ILOpCode.Blt => SymbolicInstruction.Blt,
+        ILOpCode.Blt_un => SymbolicInstruction.BltUn,
+        ILOpCode.Ble => SymbolicInstruction.Ble,
+        ILOpCode.Ble_un => SymbolicInstruction.BleUn,
+        ILOpCode.Bgt => SymbolicInstruction.Bgt,
+        ILOpCode.Bgt_un => SymbolicInstruction.BgtUn,
+        ILOpCode.Bge => SymbolicInstruction.Bge,
+        ILOpCode.Bge_un => SymbolicInstruction.BgeUn,
         _ => throw new ArgumentOutOfRangeException(nameof(code), code, message: null),
     };
 
-    private static bool TryGetConversion(Code code, out SymbolicInstruction instruction)
+    private static bool TryGetConversion(ILOpCode code, out SymbolicInstruction instruction)
     {
         instruction = code switch
         {
-            Code.Conv_I1 => SymbolicInstruction.ConvI1,
-            Code.Conv_U1 => SymbolicInstruction.ConvU1,
-            Code.Conv_I2 => SymbolicInstruction.ConvI2,
-            Code.Conv_U2 => SymbolicInstruction.ConvU2,
-            Code.Conv_I4 => SymbolicInstruction.ConvI4,
-            Code.Conv_U4 => SymbolicInstruction.ConvU4,
-            Code.Conv_I8 => SymbolicInstruction.ConvI8,
-            Code.Conv_U8 => SymbolicInstruction.ConvU8,
-            Code.Conv_Ovf_I1 => SymbolicInstruction.ConvOvfI1,
-            Code.Conv_Ovf_U1 => SymbolicInstruction.ConvOvfU1,
-            Code.Conv_Ovf_I2 => SymbolicInstruction.ConvOvfI2,
-            Code.Conv_Ovf_U2 => SymbolicInstruction.ConvOvfU2,
-            Code.Conv_Ovf_I4 => SymbolicInstruction.ConvOvfI4,
-            Code.Conv_Ovf_U4 => SymbolicInstruction.ConvOvfU4,
-            Code.Conv_Ovf_I8 => SymbolicInstruction.ConvOvfI8,
-            Code.Conv_Ovf_U8 => SymbolicInstruction.ConvOvfU8,
-            Code.Conv_Ovf_I1_Un => SymbolicInstruction.ConvOvfI1Un,
-            Code.Conv_Ovf_U1_Un => SymbolicInstruction.ConvOvfU1Un,
-            Code.Conv_Ovf_I2_Un => SymbolicInstruction.ConvOvfI2Un,
-            Code.Conv_Ovf_U2_Un => SymbolicInstruction.ConvOvfU2Un,
-            Code.Conv_Ovf_I4_Un => SymbolicInstruction.ConvOvfI4Un,
-            Code.Conv_Ovf_U4_Un => SymbolicInstruction.ConvOvfU4Un,
-            Code.Conv_Ovf_I8_Un => SymbolicInstruction.ConvOvfI8Un,
-            Code.Conv_Ovf_U8_Un => SymbolicInstruction.ConvOvfU8Un,
+            ILOpCode.Conv_i1 => SymbolicInstruction.ConvI1,
+            ILOpCode.Conv_u1 => SymbolicInstruction.ConvU1,
+            ILOpCode.Conv_i2 => SymbolicInstruction.ConvI2,
+            ILOpCode.Conv_u2 => SymbolicInstruction.ConvU2,
+            ILOpCode.Conv_i4 => SymbolicInstruction.ConvI4,
+            ILOpCode.Conv_u4 => SymbolicInstruction.ConvU4,
+            ILOpCode.Conv_i8 => SymbolicInstruction.ConvI8,
+            ILOpCode.Conv_u8 => SymbolicInstruction.ConvU8,
+            ILOpCode.Conv_ovf_i1 => SymbolicInstruction.ConvOvfI1,
+            ILOpCode.Conv_ovf_u1 => SymbolicInstruction.ConvOvfU1,
+            ILOpCode.Conv_ovf_i2 => SymbolicInstruction.ConvOvfI2,
+            ILOpCode.Conv_ovf_u2 => SymbolicInstruction.ConvOvfU2,
+            ILOpCode.Conv_ovf_i4 => SymbolicInstruction.ConvOvfI4,
+            ILOpCode.Conv_ovf_u4 => SymbolicInstruction.ConvOvfU4,
+            ILOpCode.Conv_ovf_i8 => SymbolicInstruction.ConvOvfI8,
+            ILOpCode.Conv_ovf_u8 => SymbolicInstruction.ConvOvfU8,
+            ILOpCode.Conv_ovf_i1_un => SymbolicInstruction.ConvOvfI1Un,
+            ILOpCode.Conv_ovf_u1_un => SymbolicInstruction.ConvOvfU1Un,
+            ILOpCode.Conv_ovf_i2_un => SymbolicInstruction.ConvOvfI2Un,
+            ILOpCode.Conv_ovf_u2_un => SymbolicInstruction.ConvOvfU2Un,
+            ILOpCode.Conv_ovf_i4_un => SymbolicInstruction.ConvOvfI4Un,
+            ILOpCode.Conv_ovf_u4_un => SymbolicInstruction.ConvOvfU4Un,
+            ILOpCode.Conv_ovf_i8_un => SymbolicInstruction.ConvOvfI8Un,
+            ILOpCode.Conv_ovf_u8_un => SymbolicInstruction.ConvOvfU8Un,
             _ => (SymbolicInstruction)(-1),
         };
 
         return instruction >= 0;
     }
 
-    private static bool TryGetElementInstruction(Instruction instruction, out SymbolicInstruction element)
+    private bool TryGetElementInstruction(ILInstruction instruction, out SymbolicInstruction element)
     {
-        var code = instruction.OpCode.Code;
-        if (code is Code.Ldelem_Any or Code.Stelem_Any)
+        var code = instruction.OpCode;
+        if (code is ILOpCode.Ldelem or ILOpCode.Stelem)
         {
-            var isLoad = code == Code.Ldelem_Any;
-            var type = ((TypeReference)instruction.Operand).MetadataType;
+            var isLoad = code == ILOpCode.Ldelem;
+            if (!_method.Types.TryGetPrimitive(instruction.TokenHandle, out var type))
+            {
+                element = (SymbolicInstruction)(-1);
+                return false;
+            }
+
             element = type switch
             {
-                MetadataType.SByte => isLoad ? SymbolicInstruction.LdelemI1 : SymbolicInstruction.StelemI1,
-                MetadataType.Byte or MetadataType.Boolean => isLoad ? SymbolicInstruction.LdelemU1 : SymbolicInstruction.StelemI1,
-                MetadataType.Int16 => isLoad ? SymbolicInstruction.LdelemI2 : SymbolicInstruction.StelemI2,
-                MetadataType.UInt16 or MetadataType.Char => isLoad ? SymbolicInstruction.LdelemU2 : SymbolicInstruction.StelemI2,
-                MetadataType.Int32 => isLoad ? SymbolicInstruction.LdelemI4 : SymbolicInstruction.StelemI4,
-                MetadataType.UInt32 => isLoad ? SymbolicInstruction.LdelemU4 : SymbolicInstruction.StelemI4,
-                MetadataType.Int64 or MetadataType.UInt64 => isLoad ? SymbolicInstruction.LdelemI8 : SymbolicInstruction.StelemI8,
+                SignatureTypeCode.SByte => isLoad ? SymbolicInstruction.LdelemI1 : SymbolicInstruction.StelemI1,
+                SignatureTypeCode.Byte or SignatureTypeCode.Boolean => isLoad ? SymbolicInstruction.LdelemU1 : SymbolicInstruction.StelemI1,
+                SignatureTypeCode.Int16 => isLoad ? SymbolicInstruction.LdelemI2 : SymbolicInstruction.StelemI2,
+                SignatureTypeCode.UInt16 or SignatureTypeCode.Char => isLoad ? SymbolicInstruction.LdelemU2 : SymbolicInstruction.StelemI2,
+                SignatureTypeCode.Int32 => isLoad ? SymbolicInstruction.LdelemI4 : SymbolicInstruction.StelemI4,
+                SignatureTypeCode.UInt32 => isLoad ? SymbolicInstruction.LdelemU4 : SymbolicInstruction.StelemI4,
+                SignatureTypeCode.Int64 or SignatureTypeCode.UInt64 => isLoad ? SymbolicInstruction.LdelemI8 : SymbolicInstruction.StelemI8,
                 _ => (SymbolicInstruction)(-1),
             };
 
@@ -663,17 +631,17 @@ internal sealed class SymbolicInstrumenter
 
         element = code switch
         {
-            Code.Ldelem_I1 => SymbolicInstruction.LdelemI1,
-            Code.Ldelem_U1 => SymbolicInstruction.LdelemU1,
-            Code.Ldelem_I2 => SymbolicInstruction.LdelemI2,
-            Code.Ldelem_U2 => SymbolicInstruction.LdelemU2,
-            Code.Ldelem_I4 => SymbolicInstruction.LdelemI4,
-            Code.Ldelem_U4 => SymbolicInstruction.LdelemU4,
-            Code.Ldelem_I8 => SymbolicInstruction.LdelemI8,
-            Code.Stelem_I1 => SymbolicInstruction.StelemI1,
-            Code.Stelem_I2 => SymbolicInstruction.StelemI2,
-            Code.Stelem_I4 => SymbolicInstruction.StelemI4,
-            Code.Stelem_I8 => SymbolicInstruction.StelemI8,
+            ILOpCode.Ldelem_i1 => SymbolicInstruction.LdelemI1,
+            ILOpCode.Ldelem_u1 => SymbolicInstruction.LdelemU1,
+            ILOpCode.Ldelem_i2 => SymbolicInstruction.LdelemI2,
+            ILOpCode.Ldelem_u2 => SymbolicInstruction.LdelemU2,
+            ILOpCode.Ldelem_i4 => SymbolicInstruction.LdelemI4,
+            ILOpCode.Ldelem_u4 => SymbolicInstruction.LdelemU4,
+            ILOpCode.Ldelem_i8 => SymbolicInstruction.LdelemI8,
+            ILOpCode.Stelem_i1 => SymbolicInstruction.StelemI1,
+            ILOpCode.Stelem_i2 => SymbolicInstruction.StelemI2,
+            ILOpCode.Stelem_i4 => SymbolicInstruction.StelemI4,
+            ILOpCode.Stelem_i8 => SymbolicInstruction.StelemI8,
             _ => (SymbolicInstruction)(-1),
         };
 

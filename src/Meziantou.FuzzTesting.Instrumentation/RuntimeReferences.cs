@@ -1,8 +1,10 @@
-using Mono.Cecil;
+using System.Reflection.Metadata;
+using Meziantou.FuzzTesting.Metadata;
+using static Meziantou.FuzzTesting.Instrumentation.SignatureBlob;
 
 namespace Meziantou.FuzzTesting.Instrumentation;
 
-/// <summary>References to the hooks of Meziantou.FuzzTesting.Runtime, created in the scope of the instrumented module.</summary>
+/// <summary>References to the hooks of Meziantou.FuzzTesting.Runtime, added to the instrumented module.</summary>
 /// <remarks>
 /// The references are built by name rather than imported from the loaded Runtime assembly, so the instrumented module
 /// references its own core library (System.Runtime) instead of the instrumenter's (System.Private.CoreLib).
@@ -11,67 +13,66 @@ internal sealed class RuntimeReferences
 {
     public const string RuntimeNamespace = "Meziantou.FuzzTesting.Runtime";
 
-    private readonly ModuleDefinition _module;
-    private readonly AssemblyNameReference _runtimeAssembly;
-    private readonly TypeReference _cmpLogType;
+    private readonly RewriteContext _context;
+    private readonly TypeReferenceHandle _cmpLogType;
+    private readonly Dictionary<string, MemberReferenceHandle> _cmpLogMethods = new(StringComparer.Ordinal);
 
-    public RuntimeReferences(ModuleDefinition module, bool traceBlocks = false)
+    public RuntimeReferences(RewriteContext context, bool traceBlocks, bool symbolic)
     {
-        _module = module;
+        _context = context;
         var runtimeName = typeof(Runtime.Coverage).Assembly.GetName();
-        _runtimeAssembly = module.AssemblyReferences.FirstOrDefault(r => r.Name == runtimeName.Name)
-            ?? new AssemblyNameReference(runtimeName.Name, runtimeName.Version);
-        if (!module.AssemblyReferences.Contains(_runtimeAssembly))
+        var runtimeAssembly = context.FindAssemblyReference(runtimeName.Name!);
+        if (runtimeAssembly.IsNil)
         {
-            module.AssemblyReferences.Add(_runtimeAssembly);
+            runtimeAssembly = context.AddAssemblyReference(runtimeName.Name!, runtimeName.Version!);
         }
 
-        var coverageType = new TypeReference(RuntimeNamespace, "Coverage", module, _runtimeAssembly);
-        CoverageHit = CreateStatic(coverageType, traceBlocks ? "HitTraced" : "Hit", module.TypeSystem.Void, module.TypeSystem.Int32);
+        var coverageType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "Coverage");
+        CoverageHit = CreateStatic(coverageType, traceBlocks ? "HitTraced" : "Hit", ElementVoid, ElementInt32);
 
-        _cmpLogType = new TypeReference(RuntimeNamespace, "CmpLog", module, _runtimeAssembly);
-        Compare4 = CreateStatic(_cmpLogType, "Compare4", module.TypeSystem.Void, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32);
-        Compare8 = CreateStatic(_cmpLogType, "Compare8", module.TypeSystem.Void, module.TypeSystem.Int64, module.TypeSystem.Int64, module.TypeSystem.Int32, module.TypeSystem.Int32);
-        CompareNative = CreateStatic(_cmpLogType, "CompareNative", module.TypeSystem.Void, module.TypeSystem.IntPtr, module.TypeSystem.IntPtr, module.TypeSystem.Int32, module.TypeSystem.Int32);
-        Switch = CreateStatic(_cmpLogType, "Switch", module.TypeSystem.Void, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32);
+        _cmpLogType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "CmpLog");
+        Compare4 = CreateStatic(_cmpLogType, "Compare4", ElementVoid, ElementInt32, ElementInt32, ElementInt32, ElementInt32);
+        Compare8 = CreateStatic(_cmpLogType, "Compare8", ElementVoid, ElementInt64, ElementInt64, ElementInt32, ElementInt32);
+        CompareNative = CreateStatic(_cmpLogType, "CompareNative", ElementVoid, ElementIntPtr, ElementIntPtr, ElementInt32, ElementInt32);
+        Switch = CreateStatic(_cmpLogType, "Switch", ElementVoid, ElementInt32, ElementInt32, ElementInt32);
 
-        var attributeType = new TypeReference(RuntimeNamespace, "FuzzingInstrumentedAttribute", module, _runtimeAssembly);
-        InstrumentedAttributeConstructor = new MethodReference(".ctor", module.TypeSystem.Void, attributeType) { HasThis = true };
-    }
+        var attributeType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "FuzzingInstrumentedAttribute");
+        InstrumentedAttributeConstructor = context.AddMemberReference(attributeType, ".ctor", Method(isInstance: true, ElementVoid));
 
-    private SymbolicReferences? _symbolic;
-
-    /// <summary>The hooks used for concolic execution.</summary>
-    public SymbolicReferences Symbolic => _symbolic ??= new SymbolicReferences(_module, _runtimeAssembly);
-
-    public MethodReference CoverageHit { get; }
-
-    public MethodReference Compare4 { get; }
-
-    public MethodReference Compare8 { get; }
-
-    public MethodReference CompareNative { get; }
-
-    public MethodReference Switch { get; }
-
-    public MethodReference InstrumentedAttributeConstructor { get; }
-
-    /// <summary>Creates a reference to a static method of CmpLog. Parameter types must be in the scope of the module.</summary>
-    public MethodReference CreateCmpLogMethod(string name, TypeReference returnType, params TypeReference[] parameterTypes) => CreateStatic(_cmpLogType, name, returnType, parameterTypes);
-
-    public TypeReference CreateCoreLibType(string ns, string name, bool isValueType)
-    {
-        return new TypeReference(ns, name, _module, _module.TypeSystem.CoreLibrary, isValueType);
-    }
-
-    private static MethodReference CreateStatic(TypeReference declaringType, string name, TypeReference returnType, params TypeReference[] parameterTypes)
-    {
-        var method = new MethodReference(name, returnType, declaringType) { HasThis = false };
-        foreach (var parameterType in parameterTypes)
+        if (symbolic)
         {
-            method.Parameters.Add(new ParameterDefinition(parameterType));
+            Symbolic = new SymbolicReferences(this, context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "Symbolic"));
+        }
+    }
+
+    /// <summary>The hooks used for concolic execution (only when instrumenting for it).</summary>
+    public SymbolicReferences? Symbolic { get; }
+
+    public MemberReferenceHandle CoverageHit { get; }
+
+    public MemberReferenceHandle Compare4 { get; }
+
+    public MemberReferenceHandle Compare8 { get; }
+
+    public MemberReferenceHandle CompareNative { get; }
+
+    public MemberReferenceHandle Switch { get; }
+
+    public MemberReferenceHandle InstrumentedAttributeConstructor { get; }
+
+    /// <summary>A static method of CmpLog. The types of the signature must be in the scope of the module.</summary>
+    public MemberReferenceHandle GetOrAddCmpLogMethod(string name, BlobBuilder signature)
+    {
+        var key = name + ":" + Convert.ToHexString(signature.ToArray());
+        if (!_cmpLogMethods.TryGetValue(key, out var handle))
+        {
+            handle = _context.AddMemberReference(_cmpLogType, name, signature);
+            _cmpLogMethods.Add(key, handle);
         }
 
-        return method;
+        return handle;
     }
+
+    internal MemberReferenceHandle CreateStatic(EntityHandle declaringType, string name, byte returnType, params byte[] parameterTypes)
+        => _context.AddMemberReference(declaringType, name, Method(isInstance: false, returnType, parameterTypes));
 }

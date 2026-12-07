@@ -1,10 +1,13 @@
-# Spike: replacing Mono.Cecil with System.Reflection.Metadata
+# Replacing Mono.Cecil with System.Reflection.Metadata
 
-Goal: find out if `Meziantou.FuzzTesting.Instrumentation` can rewrite assemblies with System.Reflection.Metadata (SRM)
-alone. The spike is a new library, `src/Meziantou.FuzzTesting.Metadata`, plus tests in
-`tests/Meziantou.FuzzTesting.Metadata.Tests`. The Cecil-based instrumenter is unchanged. Nothing is ported yet.
+Goal: rewrite assemblies with System.Reflection.Metadata (SRM) alone, without Mono.Cecil. The rewriter is a library,
+`src/Meziantou.FuzzTesting.Metadata`, tested in `tests/Meziantou.FuzzTesting.Metadata.Tests`.
 
-**Verdict: yes.** Every assembly in the test set round-trips with identical metadata, IL bodies and PDB. The copies
+**Status: done.** It started as a spike. `Meziantou.FuzzTesting.Instrumentation` is now ported to it, and Mono.Cecil
+isn't a dependency anymore (see [Port of the instrumenters](#port-of-the-instrumenters)). The test project still
+downloads the Mono.Cecil package, but only as one of the assemblies to round-trip.
+
+**Spike verdict: yes.** Every assembly in the test set round-trips with identical metadata, IL bodies and PDB. The copies
 load and JIT. They behave like the originals, and ILVerify reports no new errors. Inserting code at every basic
 block also works: branches, exception regions, sequence points, local scopes and async/hoisted-scope CDIs are
 remapped, and the instrumented code still runs. The tests pass on Windows arm64 for net10.0 and net11.0 with
@@ -90,8 +93,9 @@ For comparison, the whole Cecil-based instrumentation project is 2207 lines.
   - "is the declaring type of this field a value type?" (`SymbolicInstrumenter.IsReferenceTypeField`).
 
   It searches the assembly's folder, the extra folders and the shared framework, and it follows type forwarders.
-  On every test assembly it gives the same answer as Cecil for every TypeDef, TypeRef, generic-instance TypeSpec,
-  FieldDef and field MemberRef. That is about 35,000 types and 56,000 fields, all resolved.
+  During the spike it gave the same answer as Cecil for every TypeDef, TypeRef, generic-instance TypeSpec, FieldDef
+  and field MemberRef of every test assembly: about 35,000 types and 56,000 fields, all resolved. Now that Cecil is
+  gone, `TypeResolverTests` checks the same questions against `MetadataLoadContext`, searching the same folders.
 
 ## Results
 
@@ -235,55 +239,61 @@ Results:
 - The `no.` prefix (0xFE19). `System.Reflection.Emit.OpCodes`, which the opcode table is built from, doesn't define
   it, and no compiler emits it.
 
-## Estimate for porting the instrumenters
+## Port of the instrumenters
 
-The rewriting machinery is done and tested. What's left is translating the instrumenters from Cecil's object model to
-tokens and signature blobs. The main differences:
+`Meziantou.FuzzTesting.Instrumentation` now uses the rewriter: `AssemblyInstrumenter` passes an
+`IAssemblyRewriteHandler` to `AssemblyRewriter.Rewrite`. The handler adds the runtime references in `OnModule`, then
+instruments each body in `OnMethodBody`. The project is 2814 lines; with Cecil it was 2207.
 
-- **Operand types.** Cecil gives `MethodReference`/`FieldReference`/`TypeReference`/`ParameterDefinition`/
-  `VariableDefinition` objects; the IL model gives tokens and indices. The instrumenters read parameter, local, field
-  and return types, and normalized method names. The natural SRM tool is a `SignatureDecoder` with one
-  `ISignatureTypeProvider` per need:
-  - one that produces `StackType` directly, using the type resolver for enums;
-  - one that produces the normalized strings of `ComparisonInstrumenter`.
-- **Macros.** Cecil's `SimplifyMacros` turns `ldarg.0`/`ldloc.s`/`brtrue.s` into their long forms. The IL model keeps
-  the original opcodes, so the instrumenters need a small "normalized opcode + index" helper. Short branches are
-  widened automatically by the encoder.
-- **Editing primitives.** `SymbolicInstrumenter` also replaces instructions (`Replace`) and removes the `tail.` prefix.
-  The model has `InsertBefore` (with reference redirection) and `InsertAfter`. It still needs `Replace` and `Remove`
-  that redirect references the same way. That's small, because the redirect mechanism exists.
-- **Sequence points.** `MethodInstrumenter.CreatePoint` maps an IL offset to a document and line. `RewriteContext`
-  needs to expose the original PDB reader. The copier already has it, so this is about 20 lines.
-- **Generic substitution.** `ComparisonInstrumenter.CreateWrapperReference` builds a MemberRef with
-  `ReadOnlySpan<T>` replaced by `ReadOnlySpan<byte>`. With SRM this means re-encoding the called method's signature
-  blob and replacing `MVAR 0` with the generic argument's blob. It's a blob-to-blob rewrite of about 80 lines.
+How the Cecil object model maps to the rewriter:
 
-| Component | Cecil lines | Work | Estimate |
-|---|---:|---|---|
-| `MethodInstrumenter` (block coverage) | 153 | Leaders exist (`GetBasicBlockStarts`). Ids use `OriginalOffset`. Sequence-point lookup through the context. | 0.5 day |
-| `RuntimeReferences`, `SymbolicReferences`, instrumented attribute | 184 | AssemblyRef/TypeRef/MemberRef with hand-written signatures through `RewriteContext` | 0.5 day |
-| `AssemblyInstrumenter` (glue: filters, cache, warnings) | 274 | Swap Cecil's read/write for `AssemblyRewriter`, map `NotSupportedException` to "copied unchanged" | 0.5 day |
-| `StackTypeAnalyzer` | 399 | Same algorithm on the IL model; `ISignatureTypeProvider<StackType>` for args, locals, fields, `ldobj`/`unbox.any` types; generic context; enums through `MetadataTypeResolver` | 1–1.5 days |
-| `ComparisonInstrumenter` | 333 | Opcode matching is mechanical. Name-based redirect table needs a string signature provider (generic instances, by-refs). Wrapper MemberRef with generic substitution. Temporaries through `AddLocal`. | 1.5–2 days |
-| `SymbolicInstrumenter` | 682 | Largest: ~40 instruction rewrites, `Replace`/`Remove` primitives, argument/local index arithmetic without `ParameterDefinition`, `FuzzInput` read detection by name, field declaring type through the resolver | 3–4 days |
-| Differential validation | — | Instrument every test assembly with both implementations and compare instrumentation maps (ids, offsets, lines) and the executed hooks. Run the existing Engine/integration suites on the SRM output. Linux run. | 2–3 days |
-| **Total** | **2207** | | **9–12 days** |
+| Cecil | Now |
+|---|---|
+| `SimplifyMacros` (`ldarg.0` → `ldarg 0`, `brtrue.s` → `brtrue`) | `ILCode.Canonical` and `GetVariableIndex`; the encoder picks short forms and widens branches |
+| `MethodReference`/`FieldReference`/`TypeReference` operands | Tokens, with `SignatureDecoder` providers: `StackTypeProvider` (stack types, enums through `MetadataTypeResolver`) and `TypeNameProvider` (Cecil's `FullName` format) |
+| `Instruction.Previous`/`Next` on the original code | `InstrumentedMethod.Original`, a snapshot taken before any insertion |
+| `ILProcessor.InsertBefore` with branch redirection | `ILMethodBody.InsertBefore(target, redirectReferences: true, ...)`: like Cecil, a second insertion before the same target goes before the first one |
+| `method.DebugInformation.SequencePoints` | `RewriteContext.GetSequencePoints`, from the original PDB reader |
+| `GenericInstanceMethod` wrapper references | The called method's signature blob is copied with `!!0` replaced by the type argument's blob (`SignatureBlob.CopyType`) |
+| `module.ImportReference` of the runtime hooks | AssemblyRef, TypeRef and MemberRef rows written with hand-made signatures (`RuntimeReferences`, `SymbolicReferences`) |
+| `module.GetTypes()` order of the map | The same order is computed from the TypeDef and NestedClass tables, so the `*.fuzzmap.json` files are identical |
 
-Risks the estimate doesn't cover:
-- **Windows PDBs.** If inputs with Windows PDBs must keep their line numbers, this needs either a Windows PDB reader
-  (`Microsoft.DiaSymReader` is Windows-only) or converting the PDB to portable format (`Microsoft.DiaSymReader.Converter`).
-  Today those inputs are instrumented without line numbers.
-- **Behaviour differences.** Ids are derived from the method token and the original IL offset. Both are preserved
-  exactly, so maps should match Cecil's. Max stack and branch encoding will differ in the bytes; that's harmless.
-- **Rejected inputs.** Some inputs are rejected that Cecil accepts (see above). In practice they're rare, and the
-  caller copies them unchanged.
+### Validation against Cecil
 
-Benefits:
-- No dependency on Mono.Cecil, whose maintenance is slow; SRM ships with .NET.
-- The PDB rewrite is exact and checked table by table; with Cecil the PDB is rebuilt from its object model.
+Before Mono.Cecil was removed, the same 8 assemblies were instrumented by both implementations, in coverage mode and in
+concolic mode: Samples.Targets, Meziantou.FuzzTesting.Engine, xunit.v3.core, Newtonsoft.Json, FSharp.Core,
+System.Text.Json, Mono.Cecil, Microsoft.CodeAnalysis.CSharp. Two comparisons were made:
+
+- **Maps.** Block and comparison ids, methods, IL offsets, kinds, documents, lines and order are identical, except the
+  init setter below.
+- **IL.** The bodies were decoded, normalized (macros, branch targets as instruction indices, tokens as names) and
+  compared method by method. 157,530 of the 157,619 bodies are identical. All the differences are better than Cecil's
+  output:
+  - **Init setters (88 bodies).** Cecil sees `void modreq(IsExternalInit)` as a return type that isn't `void`. The stack
+    analysis of the setter fails, so Cecil skips it in concolic mode (73 setters), and one setter in coverage mode loses
+    2 comparisons (`JsonConverter.set_ConverterStrategy`). In the methods that call an init setter, Cecil also counts one
+    stack slot too many (15 bodies). SRM decodes the signature correctly.
+  - **`unbox.any` of an enum from another assembly (1 body, Roslyn).** A TypeRef token doesn't say if the type is a value
+    type. Cecil only knows it if it has read the same TypeRef in a `valuetype` signature before, so the answer depends on
+    the reading order. The rewriter resolves the type, sees an enum, and clears the symbolic slot of the integer.
+- The Engine assembly can't be instrumented by Cecil without its references next to it (`AssemblyResolutionException`).
+  The rewriter only resolves what the analysis needs, and treats the rest as unknown.
+
+Other differences, in the bytes only:
+
+- The TypeDef rows keep their order. Cecil writes the nested types after their enclosing type. Tokens of the original
+  code are kept, and the ids don't depend on the row order.
+- Max stack is recomputed, short branches are chosen by the encoder, and user-string tokens change (see above).
 - The output is deterministic.
-- The copier doesn't build an object graph of the whole module. It wasn't benchmarked in this spike, but it should
-  be faster and allocate less on large assemblies.
+
+Speed is about the same: Microsoft.CodeAnalysis.CSharp takes 2.7 s in coverage mode (Cecil: 2.1 s), FSharp.Core takes 0.9 s (Cecil: 1.5 s).
+
+### Known behaviour change
+
+**Windows PDBs aren't read.** The Mono.Cecil package ships `Mono.Cecil.Pdb`, so Cecil could read Windows (native) PDBs.
+The rewriter reads portable and embedded PDBs only. An assembly with a Windows PDB is still instrumented, but its map
+has no documents or lines, and no PDB is written next to the copy. .NET (Core) itself can't use Windows PDBs for
+stack-trace line numbers, so only the source lines of the map are lost. Modern SDK projects produce portable PDBs by default.
 
 ## Running the tests
 

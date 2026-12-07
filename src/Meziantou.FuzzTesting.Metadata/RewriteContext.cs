@@ -24,14 +24,27 @@ public sealed class RewriteContext
 {
     private readonly Dictionary<int, CallSignature> _addedSignatures = [];
 
-    internal RewriteContext(MetadataReader reader, MetadataBuilder builder, MetadataTypeResolver? typeResolver)
+    internal RewriteContext(MetadataReader reader, MetadataBuilder builder, MetadataTypeResolver? typeResolver, MetadataReader? pdbReader)
     {
         Reader = reader;
         Builder = builder;
         TypeResolver = typeResolver;
+        PdbReader = pdbReader;
     }
 
     public MetadataReader Reader { get; }
+
+    /// <summary>The original portable PDB (external or embedded), when it is rewritten with the assembly.</summary>
+    public MetadataReader? PdbReader { get; }
+
+    /// <summary>The original sequence points of a method (empty without a PDB).</summary>
+    public IEnumerable<SequencePoint> GetSequencePoints(MethodDefinitionHandle method)
+    {
+        if (PdbReader is null || method.IsNil || MetadataTokens.GetRowNumber(method) > PdbReader.GetTableRowCount(TableIndex.MethodDebugInformation))
+            return [];
+
+        return PdbReader.GetMethodDebugInformation(method.ToDebugInformationHandle()).GetSequencePoints();
+    }
 
     public MetadataBuilder Builder { get; }
 

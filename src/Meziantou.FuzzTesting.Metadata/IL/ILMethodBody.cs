@@ -202,7 +202,12 @@ public sealed class ILMethodBody
 
     /// <summary>Inserts instructions before <paramref name="target"/>.</summary>
     /// <param name="target">Instruction to insert before.</param>
-    /// <param name="redirectReferences"><see langword="true"/> to move the branches, region boundaries and sequence points from <paramref name="target"/> to the first inserted instruction; <see langword="false"/> to only insert the code (it's then reachable only by falling through from the previous instruction).</param>
+    /// <param name="redirectReferences">
+    /// <see langword="true"/> to take over <paramref name="target"/>: the code is inserted before the code that already took
+    /// it over (if any), and the branches, region boundaries and sequence points that pointed to it now point to the first
+    /// inserted instruction. <see langword="false"/> to insert the code right before <paramref name="target"/> without
+    /// redirecting anything (it's then reachable only by falling through from the previous instruction).
+    /// </param>
     /// <param name="instructions">Instructions to insert.</param>
     public void InsertBefore(ILInstruction target, bool redirectReferences, params ILInstruction[] instructions)
     {
@@ -211,14 +216,15 @@ public sealed class ILMethodBody
         if (instructions.Length == 0)
             return;
 
-        var index = Instructions.IndexOf(target);
+        var position = redirectReferences ? GetEffectiveTarget(target) : target;
+        var index = Instructions.IndexOf(position);
         if (index < 0)
             throw new ArgumentException("The instruction isn't part of the body", nameof(target));
 
         Instructions.InsertRange(index, instructions);
-        if (redirectReferences && !_redirects.ContainsKey(target))
+        if (redirectReferences)
         {
-            _redirects.Add(target, instructions[0]);
+            _redirects.Add(position, instructions[0]);
         }
     }
 

@@ -49,6 +49,7 @@ public sealed class Fuzzer : IDisposable
     private int _currentMaxLength;
     private long _executions;
     private long _lastNewCoverageExecution;
+    private long _lastLengthIncreaseExecution;
     private TimeSpan _lastNewCoverageTime;
     private TimeSpan _lastStatusTime;
     private long _nextPulse = 1;
@@ -527,7 +528,11 @@ public sealed class Fuzzer : IDisposable
         var result = _agent.Run(entry.Data, flags);
         _executions++;
         if (result.IsCrash)
+        {
+            // The input didn't crash the first time: a flaky crash, or a timeout because the tracking is slower
+            HandleCrash(entry.Data, result.Crash!);
             return;
+        }
 
         var reads = _agent.Memory.ReadLog;
         entry.ReadLog = reads.IsEmpty ? null : reads.ToArray();
@@ -581,7 +586,7 @@ public sealed class Fuzzer : IDisposable
         {
             files = Directory.GetFiles(_corpusDirectory);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return;
         }
@@ -600,9 +605,9 @@ public sealed class Fuzzer : IDisposable
                 {
                     data = File.ReadAllBytes(file);
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // Being written or deleted by another worker
+                    // Being written or deleted by another worker (UnauthorizedAccessException: deletion pending on Windows)
                     _knownCorpusFiles.Remove(name);
                     continue;
                 }
@@ -837,7 +842,7 @@ public sealed class Fuzzer : IDisposable
         {
             agent = _concolicAgent ??= AgentProcess.Start(_concolicAgentOptions!);
         }
-        catch (Exception ex) when (ex is FuzzerException or IOException or InvalidOperationException or TimeoutException)
+        catch (Exception ex) when (ex is FuzzerException or FuzzTargetException or IOException or InvalidOperationException or TimeoutException)
         {
             _log("WARNING: concolic execution is disabled: the agent cannot start: " + ex.Message);
             _concolicExplorer = null;
@@ -947,7 +952,7 @@ public sealed class Fuzzer : IDisposable
             _log("    at " + frame);
         }
 
-        _log("INFO: Crash saved to " + record.InputPath);
+        _log(record.IsFromPreviousRun ? "INFO: Crash already saved by a previous run to " + record.InputPath : "INFO: Crash saved to " + record.InputPath);
         if (_options.StopOnFirstCrash)
         {
             _stopReason = FuzzerStopReason.Crash;
@@ -959,11 +964,13 @@ public sealed class Fuzzer : IDisposable
         if (_currentMaxLength >= _maxLength)
             return;
 
+        // The length grows when neither new coverage nor the previous increase happened recently. A separate counter:
+        // the executions since the last new coverage are a statistic.
         var log = Log2(_currentMaxLength);
-        if (_executions - _lastNewCoverageExecution > LenControl * log)
+        if (_executions - Math.Max(_lastNewCoverageExecution, _lastLengthIncreaseExecution) > LenControl * log)
         {
             _currentMaxLength = Math.Min(_maxLength, _currentMaxLength + Math.Max(1, log));
-            _lastNewCoverageExecution = _executions;
+            _lastLengthIncreaseExecution = _executions;
         }
     }
 

@@ -88,6 +88,24 @@ public sealed class CorpusTests : IDisposable
         Assert.True(corpus.Contains([1, 2, 3]));
         Assert.Equal(3, corpus.TotalSize);
         Assert.Equal(3, corpus.MaxEntrySize);
+
+        // Written to a temporary file first, then renamed: nothing else is left in the directory
+        Assert.Equal(entry.Id, Path.GetFileName(Assert.Single(Directory.GetFiles(_directory))));
+    }
+
+    [Fact]
+    public void Add_FileAlreadyWrittenByAnotherWorker_IsKept()
+    {
+        var id = CorpusEntry.ComputeId([1, 2, 3]);
+        var path = Path.Combine(_directory, id);
+        File.WriteAllBytes(path, [1, 2, 3]);
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            new Corpus(_directory).Add([1, 2, 3], [8], TimeSpan.FromMilliseconds(1));
+        }
+
+        Assert.Equal(id, Path.GetFileName(Assert.Single(Directory.GetFiles(_directory))));
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(path));
     }
 
     [Fact]
@@ -191,12 +209,27 @@ public sealed class CrashStoreTests : IDisposable
     }
 
     [Fact]
-    public void Add_KnownFromPreviousSession_ReturnsNull()
+    public void Add_KnownFromPreviousSession_IsReportedOnceAndKeepsTheFiles()
     {
-        new CrashStore(_directory).Add([1], CreateCrash("abc"));
+        var first = new CrashStore(_directory).Add([1], CreateCrash("abc"))!;
+        Assert.False(first.IsFromPreviousRun);
+        var report = File.ReadAllText(first.ReportPath);
+
         var store = new CrashStore(_directory);
-        Assert.Null(store.Add([2], CreateCrash("abc")));
-        Assert.Empty(store.Crashes);
+        var record = store.Add([2], CreateCrash("abc"));
+        Assert.NotNull(record);
+        Assert.True(record.IsFromPreviousRun);
+        Assert.Equal(first.InputPath, record.InputPath);
+        Assert.Equal([2], record.Input);
+        Assert.Single(store.Crashes);
+
+        // The files of the previous run are kept
+        Assert.Equal([1], File.ReadAllBytes(first.InputPath));
+        Assert.Equal(report, File.ReadAllText(first.ReportPath));
+
+        // Reported once per session
+        Assert.Null(store.Add([3], CreateCrash("abc")));
+        Assert.Equal(2, store.TotalCount);
     }
 }
 
@@ -222,6 +255,13 @@ public sealed class WordDictionaryTests
     public void Parse_Utf8()
     {
         Assert.Equal("é"u8.ToArray(), Assert.Single(WordDictionary.Parse("\"é\"")));
+    }
+
+    [Fact]
+    public void Parse_Utf8_OutsideTheBmp()
+    {
+        // A surrogate pair in UTF-16: one 4-byte character in UTF-8
+        Assert.Equal(new byte[] { 0xF0, 0x9F, 0x98, 0x80, (byte)'a' }, Assert.Single(WordDictionary.Parse("\"\U0001F600a\"")));
     }
 
     [Theory]

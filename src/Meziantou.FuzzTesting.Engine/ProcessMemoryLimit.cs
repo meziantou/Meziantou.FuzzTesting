@@ -13,6 +13,9 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
 {
     public abstract string Description { get; }
 
+    /// <summary>The memory limit, in bytes.</summary>
+    public abstract long LimitBytes { get; }
+
     /// <summary>Creates the limit, or returns <see langword="null"/> with the reason when it is not available.</summary>
     public static ProcessMemoryLimit? TryCreate(long limitBytes, out string? error)
     {
@@ -56,6 +59,8 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
         }
 
         public override string Description => $"Job Object (process memory limit {_limit / (1024 * 1024)} MB)";
+
+        public override long LimitBytes => _limit;
 
         public static WindowsJobObject Create(long limitBytes)
         {
@@ -150,6 +155,8 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
         }
 
         public override string Description => $"cgroup v2 (memory.max {_limit / (1024 * 1024)} MB)";
+
+        public override long LimitBytes => _limit;
 
         public static LinuxCgroup? TryCreateCgroup(long limitBytes, out string? error)
         {

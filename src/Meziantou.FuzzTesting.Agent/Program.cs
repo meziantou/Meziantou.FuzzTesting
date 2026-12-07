@@ -27,6 +27,10 @@ internal static class Program
     /// <summary>Writes the fuzz targets of the assembly as JSON on the standard output.</summary>
     private static int ListTargets(string assemblyPath)
     {
+        // The code of the target runs during the discovery (e.g. the constructors of the value providers): what it
+        // writes to the standard output goes to the standard error, so the output is only the list
+        var output = Console.Out;
+        Console.SetOut(Console.Error);
         try
         {
             var loadContext = new TargetLoadContext(assemblyPath);
@@ -48,7 +52,8 @@ internal static class Program
                 targets.Add(info);
             }
 
-            Console.Out.Write(FuzzTargetInfo.SerializeList(targets));
+            output.Write(FuzzTargetInfo.SerializeList(targets));
+            output.Flush();
             return 0;
         }
         catch (Exception ex)

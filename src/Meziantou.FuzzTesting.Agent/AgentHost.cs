@@ -97,7 +97,8 @@ internal sealed unsafe class AgentHost
             }
 
             var report = new ExecutionReport();
-            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            // All the threads: the continuations of an async target, Task.Run and Parallel.For allocate on other threads
+            var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
             var start = Stopwatch.GetTimestamp();
             try
             {
@@ -124,7 +125,7 @@ internal sealed unsafe class AgentHost
             }
 
             report.ElapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
-            report.AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+            report.AllocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
             cmpLog->Enabled = 0;
             memory.SetReadLog((flags & RunFlags.TrackReads) != 0 ? fuzzInput.Reads : []);
 

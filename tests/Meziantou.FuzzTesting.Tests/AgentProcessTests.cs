@@ -238,6 +238,17 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     }
 
     [Fact]
+    public void Run_LargeAllocationOnAnotherThread()
+    {
+        using var agent = Start(nameof(CrashTargets.AllocateAfterAwait), memoryLimitMB: 1024, mallocLimitMB: 64);
+        Assert.Equal(ExecutionStatus.Success, agent.Run(BitConverter.GetBytes(1024 * 1024)).Status);
+
+        var result = agent.Run(BitConverter.GetBytes(100 * 1024 * 1024));
+        Assert.Equal(CrashKind.LargeAllocation, result.Crash!.Kind);
+        Assert.True(result.AllocatedBytes > 64 * 1024 * 1024);
+    }
+
+    [Fact]
     public void Run_AllocationOverMemoryLimit_IsOutOfMemory()
     {
         using var agent = Start(nameof(CrashTargets.Allocate), memoryLimitMB: 256, mallocLimitMB: 0);
@@ -266,6 +277,13 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         Assert.Equal(100, agent.MallocLimitMB);
         Assert.Equal(512, agent.StackSizeKB);
         Assert.Equal(TimeSpan.FromMilliseconds(1234), agent.Timeout);
+
+        // The hard limit (when available) is the one of the target, not the default of the first launch
+        Assert.DoesNotContain("2048 MB", agent.MemoryLimitDescription, StringComparison.Ordinal);
+        if (agent.MemoryLimitDescription.Contains("Job Object", StringComparison.Ordinal) || agent.MemoryLimitDescription.Contains("cgroup", StringComparison.Ordinal))
+        {
+            Assert.Contains("300 MB", agent.MemoryLimitDescription, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

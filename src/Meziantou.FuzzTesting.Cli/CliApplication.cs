@@ -281,7 +281,7 @@ internal sealed class CliApplication
                 MemoryLimitMB = parseResult.GetValue(_memoryLimit),
                 MallocLimitMB = parseResult.GetValue(_mallocLimit),
                 StackSizeKB = parseResult.GetValue(_stackSize),
-                MaxInputLength = Math.Max(1024 * 1024, files.Count == 0 ? 0 : (int)files.Max(f => new FileInfo(f).Length)),
+                MaxInputLength = Math.Max(1024 * 1024, files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), Array.MaxLength)),
             });
 
             _output.WriteLine("INFO: Target: " + agent.TargetInfo.FullName);
@@ -646,6 +646,12 @@ internal sealed class CliApplication
         catch (OperationCanceledException)
         {
             _error.WriteLine("Canceled");
+            return ExitError;
+        }
+        catch (Exception ex)
+        {
+            // An unexpected error (I/O, access denied...): the exit code must not say that a crash was found
+            _error.WriteLine("error: " + ex);
             return ExitError;
         }
     }

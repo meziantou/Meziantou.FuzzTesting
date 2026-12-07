@@ -146,6 +146,43 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void UnreadableCorpusFile_IsSkippedBySync()
+    {
+        // A file of the shared corpus that can't be opened (access denied, or deletion pending on Windows) must not
+        // stop the worker
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            Assert.Skip("Needs Unix file permissions");
+            return;
+        }
+
+        var corpus = Path.Combine(_directory, "output", "corpus");
+        Directory.CreateDirectory(corpus);
+        var path = Path.Combine(corpus, "unreadable");
+        File.WriteAllBytes(path, [1, 2, 3]);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+
+        var template = CreateOptions("CrashTargets.Ok");
+        var options = new FuzzerOptions
+        {
+            TargetAssemblyPath = template.TargetAssemblyPath,
+            TargetName = template.TargetName,
+            OutputDirectory = template.OutputDirectory,
+            MaxTime = TimeSpan.FromSeconds(1),
+            UseCmpLog = false,
+            UseSolver = false,
+            Jobs = 2,
+            CorpusSyncInterval = TimeSpan.FromMilliseconds(100),
+            Log = template.Log,
+        };
+
+        using var fuzzer = Fuzzer.Create(options);
+        var result = fuzzer.Run(TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxTime, result.StopReason);
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    [Fact]
     public async Task LockedCorpusFile_IsLoadedBySync()
     {
         // Another worker of -j is still writing a corpus file when this worker starts: the next SYNC loads it. The input
@@ -294,6 +331,57 @@ public sealed class FuzzerTests : IDisposable
         var crash = Assert.Single(result.Crashes);
         Assert.Equal("Found the admin command", crash.Crash.Message);
         Assert.True(result.Stats.CmpDictionarySize > 0);
+    }
+
+    [Fact]
+    public void LengthControl_DoesNotResetTheExecutionsSinceLastNewCoverage()
+    {
+        // Ok has one block: no new coverage after the first inputs, while the maximum length keeps growing
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: 5000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.True(result.Stats.ExecutionsSinceLastNewCoverage > result.Stats.Executions / 2, $"{result.Stats.ExecutionsSinceLastNewCoverage} / {result.Stats.Executions}");
+    }
+
+    [Fact]
+    public void CrashWhenANewInputRunsAgain_IsSaved()
+    {
+        // A new corpus input runs a second time to record its structure: a crash there (flaky, or a timeout because
+        // the tracking is slower) is a crash of the input
+        var seeds = Path.Combine(_directory, "seeds");
+        Directory.CreateDirectory(seeds);
+        File.WriteAllText(Path.Combine(seeds, "seed"), "abc");
+        var options = CreateOptions("CrashTargets.CrashOnSecondRun", maxExecutions: 2);
+        options.SeedDirectories.Add(seeds);
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        var crash = Assert.Single(result.Crashes);
+        Assert.Equal("Second run of the same input", crash.Crash.Message);
+        Assert.Equal("abc"u8.ToArray(), crash.Input);
+        Assert.Equal("abc"u8.ToArray(), File.ReadAllBytes(crash.InputPath));
+    }
+
+    [Fact]
+    public void CrashFromPreviousRun_IsReportedAndStops()
+    {
+        var first = Fuzzer.Run(CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 20_000), TestContext.Current.CancellationToken);
+        var crash = Assert.Single(first.Crashes);
+        Assert.False(crash.IsFromPreviousRun);
+
+        // The bug is not fixed: the next run on the same output finds the crash again (here, from a seed)
+        var options = CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 20_000);
+        var seeds = Path.Combine(_directory, "seeds");
+        Directory.CreateDirectory(seeds);
+        File.WriteAllBytes(Path.Combine(seeds, "crash"), crash.Input);
+        options.SeedDirectories.Add(seeds);
+        var second = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, second.StopReason);
+        var again = Assert.Single(second.Crashes);
+        Assert.True(again.IsFromPreviousRun);
+        Assert.Equal(crash.InputPath, again.InputPath);
+        Assert.Equal(crash.Input, File.ReadAllBytes(crash.InputPath));
+        Assert.Contains(_log, line => line.Contains("INFO: Crash already saved by a previous run to " + crash.InputPath, StringComparison.Ordinal));
     }
 
     [Fact]

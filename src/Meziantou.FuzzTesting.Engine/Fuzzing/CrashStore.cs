@@ -6,11 +6,15 @@ namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 public sealed record CrashRecord(CrashInfo Crash, byte[] Input, string InputPath, string ReportPath)
 {
     public string Name => Path.GetFileName(InputPath);
+
+    /// <summary>The crash was already saved by a previous run: its files were kept, they contain the input of that run.</summary>
+    public bool IsFromPreviousRun { get; init; }
 }
 
 /// <summary>Saves crashing inputs as <c>&lt;kind&gt;-&lt;hash&gt;</c> with a <c>.txt</c> report, one per unique crash.</summary>
 public sealed class CrashStore
 {
+    private readonly HashSet<string> _previous = new(StringComparer.Ordinal);
     private readonly HashSet<string> _known = new(StringComparer.Ordinal);
     private readonly List<CrashRecord> _crashes = [];
 
@@ -22,14 +26,14 @@ public sealed class CrashStore
         {
             if (!file.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
             {
-                _known.Add(Path.GetFileName(file));
+                _previous.Add(Path.GetFileName(file));
             }
         }
     }
 
     public string Directory { get; }
 
-    /// <summary>The unique crashes found in this session.</summary>
+    /// <summary>The unique crashes found in this session, including the ones already saved by a previous run.</summary>
     public IReadOnlyList<CrashRecord> Crashes => _crashes;
 
     /// <summary>Number of crashing executions, including duplicates.</summary>
@@ -37,7 +41,10 @@ public sealed class CrashStore
 
     public static string GetName(CrashInfo crash) => crash.Kind.ToFileName() + "-" + crash.Hash;
 
-    /// <summary>Saves the crash if it is new. Returns <see langword="null"/> for a duplicate.</summary>
+    /// <summary>
+    /// Saves the crash if it is new in this session. Returns <see langword="null"/> for a duplicate. A crash saved by a
+    /// previous run is returned (once) with <see cref="CrashRecord.IsFromPreviousRun"/>, and its files are not overwritten.
+    /// </summary>
     public CrashRecord? Add(ReadOnlySpan<byte> input, CrashInfo crash)
     {
         TotalCount++;
@@ -47,6 +54,13 @@ public sealed class CrashStore
 
         var inputPath = Path.Combine(Directory, name);
         var reportPath = inputPath + ".txt";
+        if (_previous.Contains(name))
+        {
+            var previous = new CrashRecord(crash, input.ToArray(), inputPath, reportPath) { IsFromPreviousRun = true };
+            _crashes.Add(previous);
+            return previous;
+        }
+
         try
         {
             File.WriteAllBytes(inputPath, input);

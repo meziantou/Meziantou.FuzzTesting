@@ -55,7 +55,10 @@ public abstract class TargetToolOptions
 /// <summary>Lists the input files of paths that are files or directories.</summary>
 public static class InputFiles
 {
-    /// <summary>Returns the files, and the files of the directories (not recursive, without the <c>.txt</c> crash reports), in a stable order.</summary>
+    /// <summary>
+    /// Returns the files, and the files of the directories (not recursive, without the <c>.txt</c> crash reports and the
+    /// hidden files), in a stable order.
+    /// </summary>
     public static List<string> Enumerate(IEnumerable<string> paths)
     {
         var files = new List<string>();
@@ -63,7 +66,7 @@ public static class InputFiles
         {
             if (Directory.Exists(path))
             {
-                files.AddRange(Directory.EnumerateFiles(path).Where(f => !f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal));
+                files.AddRange(Directory.EnumerateFiles(path).Where(f => !f.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) && !Path.GetFileName(f).StartsWith('.')).Order(StringComparer.Ordinal));
             }
             else if (File.Exists(path))
             {

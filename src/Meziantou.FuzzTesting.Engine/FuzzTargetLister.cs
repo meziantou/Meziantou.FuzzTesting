@@ -41,7 +41,14 @@ public static class FuzzTargetLister
             if (process.ExitCode != 0)
                 throw new FuzzTargetException($"Cannot list the fuzz targets of '{assemblyPath}' (exit code {process.ExitCode}): {error.Trim()}");
 
-            return FuzzTargetInfo.DeserializeList(output);
+            try
+            {
+                return FuzzTargetInfo.DeserializeList(output);
+            }
+            catch (System.Text.Json.JsonException ex)
+            {
+                throw new FuzzTargetException($"Cannot list the fuzz targets of '{assemblyPath}': invalid output of the agent: {output.Trim()}", ex);
+            }
         }
         finally
         {

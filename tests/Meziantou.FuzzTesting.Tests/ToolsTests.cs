@@ -173,6 +173,19 @@ public sealed class ToolsTests : IDisposable
     }
 
     [Fact]
+    public void InputFiles_SkipsReportsAndHiddenFiles()
+    {
+        var directory = Path.Combine(_directory, "inputs");
+        Directory.CreateDirectory(directory);
+        foreach (var name in new[] { "b", "a", "exception-1234.txt", ".DS_Store", ".0123.tmp" })
+        {
+            File.WriteAllText(Path.Combine(directory, name), "x");
+        }
+
+        Assert.Equal([Path.Combine(directory, "a"), Path.Combine(directory, "b")], InputFiles.Enumerate([directory]));
+    }
+
+    [Fact]
     public void Parallel_FindsCrash_AndSharesTheCorpus()
     {
         var options = new FuzzerOptions

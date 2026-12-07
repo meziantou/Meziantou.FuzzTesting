@@ -26,6 +26,9 @@ public sealed class CliTests : IDisposable
         Assert.Contains("Samples.Targets.FuzzingTargets.MagicBytes(ReadOnlySpan<byte>)", output, StringComparison.Ordinal);
         Assert.Contains("Samples.Targets.FuzzingTargets.NestedInts(int, int, long)", output, StringComparison.Ordinal);
         Assert.Contains("Samples.Targets.CrashTargets.Ok(FuzzInput)", output, StringComparison.Ordinal);
+
+        // Its value provider writes to the standard output when it is created: the list is still valid
+        Assert.Contains("Samples.Targets.CrashTargets.NoisyProvider(int)", output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -314,6 +317,17 @@ public sealed class CliTests : IDisposable
         var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.GetPath("missing.dll"));
         Assert.Equal(CliApplication.ExitError, exitCode);
         Assert.Contains("not found", error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_UnexpectedError_IsAnErrorNotACrash()
+    {
+        // The output directory can't be created: an IOException that no command expects
+        var output = _directory.GetPath("output-file");
+        await File.WriteAllTextAsync(output, "not a directory", TestContext.Current.CancellationToken);
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", output, "--runs", "10");
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("error:", error, StringComparison.Ordinal);
     }
 
     [Fact]

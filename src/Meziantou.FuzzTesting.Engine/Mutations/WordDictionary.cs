@@ -89,7 +89,10 @@ public sealed class WordDictionary
             var c = value[i];
             if (c != '\\')
             {
-                bytes.AddRange(Encoding.UTF8.GetBytes(c.ToString()));
+                // A character outside the BMP is a surrogate pair: encode both chars together
+                var length = char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) ? 2 : 1;
+                bytes.AddRange(Encoding.UTF8.GetBytes(value, i, length));
+                i += length - 1;
                 continue;
             }
 

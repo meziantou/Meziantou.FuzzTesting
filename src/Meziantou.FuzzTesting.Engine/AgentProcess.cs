@@ -27,6 +27,7 @@ public sealed class AgentProcess : IDisposable
     // anything to stderr.
     private const string StackOverflowLine = "Stack overflow.";
     private const int MemoryCheckInterval = 500;
+    private const long DeadlineExpired = -1;
 
     private readonly AgentProcessOptions _options;
     private readonly string _workDirectory;
@@ -44,7 +45,11 @@ public sealed class AgentProcess : IDisposable
     private NamedPipeServerStream? _pipe;
     private ProtocolStream? _protocol;
     private ProcessMemoryLimit? _memoryLimit;
+    private bool _memoryLimitUnavailable;
     private LaunchSettings? _launchSettings;
+
+    // The timestamp when the current execution or startup times out, 0 when none is running, or DeadlineExpired once
+    // the watchdog claimed it to kill the agent (so the thread waiting for the agent knows the kill is coming)
     private long _deadline;
     private long _stackOverflowTimestamp;
     private volatile bool _stackOverflowDetected;
@@ -152,6 +157,7 @@ public sealed class AgentProcess : IDisposable
         var start = Stopwatch.GetTimestamp();
         Volatile.Write(ref _deadline, start + (long)(Timeout.TotalSeconds * Stopwatch.Frequency));
         Message? message;
+        bool timedOut;
         try
         {
             _protocol!.WriteRun(flags);
@@ -163,10 +169,18 @@ public sealed class AgentProcess : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _deadline, 0);
+            timedOut = Interlocked.Exchange(ref _deadline, 0) == DeadlineExpired;
         }
 
         var elapsed = Stopwatch.GetElapsedTime(start);
+        if (timedOut)
+        {
+            // The watchdog is killing the agent, even if the execution completed at the same time: it went past the
+            // timeout, and the agent can't be used for the next input
+            _killReason = KillReason.Timeout;
+            message = null;
+        }
+
         if (message is null)
             return new ExecutionResult { Status = ExecutionStatus.Crash, Duration = elapsed, Crash = HandleProcessDeath(crashReport: null) };
 
@@ -335,7 +349,12 @@ public sealed class AgentProcess : IDisposable
         }
         finally
         {
-            Volatile.Write(ref _deadline, 0);
+            if (Interlocked.Exchange(ref _deadline, 0) == DeadlineExpired)
+            {
+                // The watchdog is killing the agent, even if it became ready at the same time
+                _killReason = KillReason.Timeout;
+                message = null;
+            }
         }
 
         if (message is { Type: MessageType.Ready })
@@ -416,11 +435,21 @@ public sealed class AgentProcess : IDisposable
             return;
         }
 
-        if (_memoryLimit is null && MemoryLimitDescription.Length == 0)
+        var limitBytes = (long)settings.MemoryLimitMB * 1024 * 1024;
+        if (_memoryLimit is not null && _memoryLimit.LimitBytes != limitBytes)
         {
-            _memoryLimit = ProcessMemoryLimit.TryCreate((long)settings.MemoryLimitMB * 1024 * 1024, out var error);
+            // The target defines its own limit (only known once a first agent loaded it). The previous agent has
+            // exited, so the limit it was assigned to can be replaced.
+            _memoryLimit.Dispose();
+            _memoryLimit = null;
+        }
+
+        if (_memoryLimit is null && !_memoryLimitUnavailable)
+        {
+            _memoryLimit = ProcessMemoryLimit.TryCreate(limitBytes, out var error);
             if (_memoryLimit is null)
             {
+                _memoryLimitUnavailable = true;
                 AddWarning($"Hard memory limit not available ({error}): the memory of the agent is checked periodically instead");
             }
         }
@@ -434,6 +463,7 @@ public sealed class AgentProcess : IDisposable
             AddWarning($"Cannot apply the memory limit to the agent ({ex.Message}): the memory of the agent is checked periodically instead");
             _memoryLimit?.Dispose();
             _memoryLimit = null;
+            _memoryLimitUnavailable = true;
         }
 
         // Without a hard limit, native allocations are only stopped by the polling: check often
@@ -551,9 +581,9 @@ public sealed class AgentProcess : IDisposable
 
             var deadline = Volatile.Read(ref _deadline);
             var now = Stopwatch.GetTimestamp();
-            if (deadline != 0 && now > deadline)
+            // Claim the deadline: the execution may complete and clear it between the read and the kill
+            if (deadline > 0 && now > deadline && Interlocked.CompareExchange(ref _deadline, DeadlineExpired, deadline) == deadline)
             {
-                Volatile.Write(ref _deadline, 0);
                 _killReason = KillReason.Timeout;
                 KillProcess(process);
                 continue;

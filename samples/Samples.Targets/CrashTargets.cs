@@ -9,9 +9,22 @@ namespace Samples.Targets;
 public static class CrashTargets
 {
     private static readonly List<byte[]> Leaked = [];
+    private static readonly HashSet<string> Seen = new(StringComparer.Ordinal);
 
     [FuzzTarget]
     public static void Ok(FuzzInput input) => _ = input.ReadRemainingBytes();
+
+    /// <summary>The value provider writes to the standard output when it is created, i.e. when the target is listed.</summary>
+    [FuzzTarget]
+    public static void NoisyProvider([FuzzValueProvider(typeof(NoisyInt32Provider))] int value) => _ = value;
+
+    /// <summary>A crash that depends on the state of the process: an input crashes when it runs a second time.</summary>
+    [FuzzTarget]
+    public static void CrashOnSecondRun(ReadOnlySpan<byte> data)
+    {
+        if (data.Length > 0 && !Seen.Add(Convert.ToHexString(data)))
+            throw new InvalidOperationException("Second run of the same input");
+    }
 
     [FuzzTarget]
     public static void ThrowIfStartsWithX(ReadOnlySpan<byte> data)
@@ -100,6 +113,15 @@ public static class CrashTargets
         array.AsSpan().Fill(1);
     }
 
+    /// <summary>Allocates on a thread of the thread pool, after an await.</summary>
+    [FuzzTarget]
+    public static async Task AllocateAfterAwait(int size)
+    {
+        await Task.Yield();
+        var array = new byte[Math.Clamp(size, 0, int.MaxValue / 2)];
+        array.AsSpan().Fill(1);
+    }
+
     [FuzzTarget]
     public static void Leak(byte value)
     {
@@ -126,4 +148,11 @@ public static class CrashTargets
         _ = input.ReadString();
         _ = input.ReadBoolean();
     }
+}
+
+internal sealed class NoisyInt32Provider : IFuzzValueProvider<int>
+{
+    public NoisyInt32Provider() => Console.WriteLine("NoisyInt32Provider created");
+
+    public int Read(FuzzInput input) => input.ReadInt32();
 }

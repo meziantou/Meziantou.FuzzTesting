@@ -117,13 +117,18 @@ public sealed class Corpus
             var path = Path.Combine(_directory, entry.Id);
             if (!File.Exists(path))
             {
+                // The other workers of -j load the new files of the directory: write a hidden file (ignored by them),
+                // then rename it, so they never read a partial file
+                var temporaryPath = Path.Combine(_directory, "." + entry.Id + "." + Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
-                    File.WriteAllBytes(path, data);
+                    File.WriteAllBytes(temporaryPath, data);
+                    File.Move(temporaryPath, path, overwrite: false);
                 }
-                catch (IOException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     // Written at the same time by another worker
+                    TryDelete(temporaryPath);
                 }
             }
         }

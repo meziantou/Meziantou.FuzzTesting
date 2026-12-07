@@ -101,7 +101,7 @@ Crash kinds:
 | `access-violation` | Access violation or segmentation fault. |
 | `exit` | The process exited during the execution (e.g. `Environment.Exit`). |
 
-Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash.
+Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash. A crash already saved by a previous run is reported again (and stops the run, without `--keep-going`), but its files are kept.
 
 ### Status lines
 

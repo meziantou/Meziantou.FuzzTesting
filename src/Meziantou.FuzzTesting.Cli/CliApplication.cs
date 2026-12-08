@@ -318,7 +318,7 @@ internal sealed class CliApplication
                 crashCount++;
                 var crash = result.Crash!;
                 _output.WriteLine($"CRASH: {file} ({data.Length} bytes, {duration}ms)");
-                _output.WriteLine($"==={crash.Kind.ToFileName()}=== {crash.ExceptionType} {crash.Message}".TrimEnd());
+                _output.WriteLine($"=={crash.Kind.ToFileName()}== {crash.ExceptionType} {crash.Message}".TrimEnd());
                 if (!string.IsNullOrEmpty(crash.StackTrace))
                 {
                     _output.WriteLine(crash.StackTrace);

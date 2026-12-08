@@ -101,7 +101,8 @@ public sealed class FuzzRegressionCase : IXunitSerializable
             if (target.IsIgnoredException(ex))
                 return;
 
-            throw new FuzzRegressionException($"The input {this} crashes {target.FullName}: {ex.GetType().FullName}: {ex.Message}", ex);
+            // Report the stack trace of the target, without the frames of the invoker and of this method
+            throw new FuzzRegressionException($"The input {this} crashes {target.FullName}: {ex.GetType().FullName}: {ex.Message}", ex, CrashAnalyzer.RemoveFuzzerFrames(ex.StackTrace));
         }
     }
 

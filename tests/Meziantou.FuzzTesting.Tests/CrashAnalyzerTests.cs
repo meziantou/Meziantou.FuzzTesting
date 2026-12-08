@@ -46,6 +46,112 @@ public sealed class CrashAnalyzerTests
     }
 
     [Fact]
+    public void RemoveFuzzerFrames_Agent()
+    {
+        var stack = """
+            System.IndexOutOfRangeException: Index was outside the bounds of the array.
+               at Lib.Parser.Parse(String text) in /src/Parser.cs:line 65
+               at Targets.Planted(String text) in /src/Targets.cs:line 12
+               at FuzzTarget_Planted(Object[], FuzzInput)
+               at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.Invoke(FuzzInput input) in /_/src/Meziantou.FuzzTesting.Core/FuzzTargetInvoker.cs:line 100
+               at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.InvokeAndWait(FuzzInput input) in /_/src/Meziantou.FuzzTesting.Core/FuzzTargetInvoker.cs:line 106
+               at Meziantou.FuzzTesting.Agent.AgentHost.RunOne(ExecutionReport report) in /_/src/Meziantou.FuzzTesting.Agent/AgentHost.cs:line 197
+            """;
+        Assert.Equal("""
+            System.IndexOutOfRangeException: Index was outside the bounds of the array.
+               at Lib.Parser.Parse(String text) in /src/Parser.cs:line 65
+               at Targets.Planted(String text) in /src/Targets.cs:line 12
+            """, CrashAnalyzer.RemoveFuzzerFrames(stack));
+    }
+
+    [Fact]
+    public void RemoveFuzzerFrames_CrLf()
+    {
+        var stack = "System.Exception: boom\r\n   at Lib.A()\r\n   at DynamicClass.FuzzTarget_A(Object[], FuzzInput)\r\n   at Meziantou.FuzzTesting.Engine.InProcessExecutor.Run(ReadOnlySpan`1 data)";
+        Assert.Equal("System.Exception: boom\r\n   at Lib.A()", CrashAnalyzer.RemoveFuzzerFrames(stack));
+        Assert.Equal("System.Exception: boom\r\n   at Lib.A()\r\n", CrashAnalyzer.RemoveFuzzerFrames(stack + "\r\n"));
+    }
+
+    [Fact]
+    public void RemoveFuzzerFrames_Async()
+    {
+        var stack = """
+            System.Exception: boom
+               at Lib.Async.RunAsync() in C:\src\Async.cs:line 10
+            --- End of stack trace from previous location ---
+               at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.InvokeAndWait(FuzzInput input)
+               at Meziantou.FuzzTesting.Xunit.FuzzRegressionCase.RunInProcess(FuzzTargetDescriptor target, Byte[] input)
+            """;
+        Assert.Equal("""
+            System.Exception: boom
+               at Lib.Async.RunAsync() in C:\src\Async.cs:line 10
+            """, CrashAnalyzer.RemoveFuzzerFrames(stack));
+    }
+
+    [Fact]
+    public void RemoveFuzzerFrames_KeepsInnerExceptionsAndOtherLines()
+    {
+        var stack = """
+            Unhandled exception. System.InvalidOperationException: outer
+             ---> System.FormatException: inner
+               at Lib.Parser.ParseNumber(String s)
+               --- End of inner exception stack trace ---
+               at Lib.Parser.Wrap(String s)
+               at FuzzTarget_Wrap(Object[], FuzzInput)
+               at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.Invoke(FuzzInput input)
+            Output of the target
+            """;
+        Assert.Equal("""
+            Unhandled exception. System.InvalidOperationException: outer
+             ---> System.FormatException: inner
+               at Lib.Parser.ParseNumber(String s)
+               --- End of inner exception stack trace ---
+               at Lib.Parser.Wrap(String s)
+            Output of the target
+            """, CrashAnalyzer.RemoveFuzzerFrames(stack));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("System.Exception: boom\n   at Lib.A()")]
+    public void RemoveFuzzerFrames_Unchanged(string? stack)
+    {
+        Assert.Same(stack, CrashAnalyzer.RemoveFuzzerFrames(stack));
+    }
+
+    [Fact]
+    public void RemoveFuzzerFrames_ThrownByTheInvoker_KeepsItsFrame()
+    {
+        var stack = "System.Exception: thrown by the invoker\n   at FuzzTarget_A(Object[], FuzzInput)\n   at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.Invoke(FuzzInput input)";
+        Assert.Equal("System.Exception: thrown by the invoker\n   at FuzzTarget_A(Object[], FuzzInput)", CrashAnalyzer.RemoveFuzzerFrames(stack));
+    }
+
+    [Fact]
+    public void FromException_RemovesFuzzerFrames_HashUnchanged()
+    {
+        var withFuzzerFrames = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "boom", "System.Exception: boom\n   at Lib.A()\n   at Lib.B()\n   at FuzzTarget_B(Object[], FuzzInput)\n   at Meziantou.FuzzTesting.Agent.AgentHost.RunOne()");
+        var withoutFuzzerFrames = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "boom", "System.Exception: boom\n   at Lib.A()\n   at Lib.B()");
+        Assert.Equal("System.Exception: boom\n   at Lib.A()\n   at Lib.B()", withFuzzerFrames.StackTrace);
+        Assert.Equal(["Lib.A", "Lib.B"], withFuzzerFrames.Frames);
+        Assert.Equal(withoutFuzzerFrames.Hash, withFuzzerFrames.Hash);
+
+        // The hash of the crash files saved before the fuzzer frames were removed from the stack trace
+        Assert.Equal("f6f0e253da1e96b2", withFuzzerFrames.Hash);
+    }
+
+    [Fact]
+    public void FailFast_RemovesFuzzerFrames()
+    {
+        var output = "Process terminated. boom\n   at System.Environment.FailFast(String message)\n   at Lib.A()\n   at FuzzTarget_A(Object[], FuzzInput)\n   at Meziantou.FuzzTesting.Agent.AgentHost.RunOne()\n   at Meziantou.FuzzTesting.Agent.Program.Main(String[] args)";
+        var crash = CrashAnalyzer.FromProcessExit(134, output);
+        Assert.Equal(CrashKind.FailFast, crash.Kind);
+        Assert.Equal("Process terminated. boom\n   at System.Environment.FailFast(String message)\n   at Lib.A()", crash.StackTrace);
+        Assert.Equal(crash.StackTrace, crash.Output);
+        Assert.Equal(["System.Environment.FailFast", "Lib.A"], crash.Frames);
+    }
+
+    [Fact]
     public void SameFramesDifferentLines_SameHash()
     {
         var a = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "a", "System.Exception: a\n   at Lib.A() in a.cs:line 1\n   at Lib.B() in a.cs:line 2");

@@ -93,7 +93,14 @@ public sealed class RegressionTests
             if (exception is not null)
             {
                 var regression = Assert.IsType<FuzzRegressionException>(exception);
-                Assert.IsType<IndexOutOfRangeException>(regression.InnerException);
+                Assert.IsType<IndexOutOfRangeException>(regression.TargetException);
+
+                // The stack trace is the one of the target, without the frames of the fuzzer
+                Assert.Contains(nameof(SampleTargets.ParseNumber), regression.StackTrace, StringComparison.Ordinal);
+                Assert.DoesNotContain("FuzzTarget_", regression.StackTrace, StringComparison.Ordinal);
+                Assert.DoesNotContain("FuzzTargetInvoker", regression.StackTrace, StringComparison.Ordinal);
+                Assert.DoesNotContain("FuzzRegressionCase", regression.StackTrace, StringComparison.Ordinal);
+                Assert.DoesNotContain("FuzzTargetInvoker", regression.ToString(), StringComparison.Ordinal);
                 failures.Add(c.ToString());
             }
         }
@@ -108,6 +115,9 @@ public sealed class RegressionTests
         var attribute = new FuzzRegressionTheoryAttribute(typeof(SampleTargets), nameof(SampleTargets.ParseNumber)) { OutOfProcess = true, IncludeCorpus = false, IncludeSeeds = false };
         var exception = Assert.Throws<FuzzRegressionException>(Assert.Single(attribute.GetCases()).Run);
         Assert.Contains("(exception): System.IndexOutOfRangeException", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(SampleTargets.ParseNumber), exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("FuzzTargetInvoker", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentHost", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

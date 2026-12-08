@@ -21,7 +21,17 @@ Every command except `selftest` works on the targets of a project or an assembly
 | `--no-build` | Don't build the project. |
 | `--target`, `-t` | The fuzz target: method name, `Type.Method` or full name. Optional when there is only one target. |
 
-The project is built with `dotnet build`. The assemblies of its output folder are instrumented (into `<output>/.instrumented` for `run`), and the instrumented assemblies are reused when nothing changed.
+The project is built with `dotnet build`. The target is looked up first, like `list` does, so a wrong name (or a missing `--target` when the project has several targets) is reported before anything is instrumented.
+
+`run`, `cmin` and `coverage` instrument the assemblies of the output folder. The instrumented assemblies are cached in `<project>/.fuzz/.instrumented/`, one folder per build output and instrumentation options (`--include`, `--exclude`, `--no-cmplog`, concolic, coverage): all the targets of the project share it, and a new build gives a new folder. Several commands can start at the same time: the first one instruments, the others wait for it and use the result. A folder in use is kept when the project is rebuilt, and deleted by the next instrumentation once no command uses it. With `--assembly`, `run` caches them in `<output>/.instrumented/` when `--output` is given, and `cmin` and `coverage` use a temporary folder.
+
+They print one line about the instrumentation:
+
+```
+INFO: Instrumented 32 assemblies (32 from cache, 91751 blocks, 15408 comparisons) in 12ms; 41 package assemblies not instrumented (use --include to add them, -v to list them)
+```
+
+The list of the instrumented assemblies follows when it changed since the previous build, or with `--verbose` (`-v`), which also lists the package assemblies not instrumented and the folder of the instrumented assemblies.
 
 ## Limits
 
@@ -72,6 +82,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--concolic` | Also explore the corpus inputs with concolic execution: the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |
 | `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. Default: 1. `0` starts one worker per core. |
 | `--batch-size` | Maximum number of inputs the agent runs in one round trip (default: 64, at most 4096; `1` disables batches). Batches are smaller for slow targets, so a batch runs for about 1 ms. |
+| `--verbose`, `-v` | Show more details, such as the list of the instrumented assemblies. |
 | `--in-process` | Run the target in the fuzzer process, without an agent (see [In-process execution](how-it-works.md#in-process-execution)). Faster for fast targets, but a crash that ends the process (stack overflow, `FailFast`, access violation) ends the fuzzer: its input is saved as a crash at the next run with the same output directory. A timeout saves the input and exits. The memory limit is not enforced. The target must run on the runtime of the fuzzer, without another shared framework (ASP.NET Core). Not supported with `-j`. |
 
 `Ctrl+C` stops fuzzing and writes the statistics.
@@ -79,14 +90,13 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 ### Output
 
 ```
+.fuzz/.instrumented/           The instrumented assemblies, shared by the targets of the project (see Choosing the targets)
 .fuzz/<Type.Method>/
   corpus/                      Interesting inputs (named by their SHA-1)
   crashes/
     exception-1ad427114a7b521f      The input
     exception-1ad427114a7b521f.txt  The crash: kind, message, stack trace
   fuzzer-stats.json            Executions, coverage, corpus, crashes... (fuzzer-stats-<n>.json for the workers of -j)
-  .instrumented/               The instrumented assemblies (reused when the target didn't change)
-  .concolic/                   The assemblies instrumented for concolic execution (with --concolic)
   .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j), in-process.shm with --in-process
   .work-concolic/              Shared memory and logs of the concolic agent (with --concolic)
 ```
@@ -163,6 +173,7 @@ MyLib.Fuzzing/
   Corpus/ParserFuzzTargets.ParseHeader/        Seed inputs: valid samples of the format. Committed.
   Regressions/ParserFuzzTargets.ParseHeader/   Inputs of fixed crashes (dotnet fuzz promote). Committed.
   .fuzz/ParserFuzzTargets.ParseHeader/         The working directory of `run`: corpus, crashes, statistics. Not committed.
+  .fuzz/.instrumented/                         The instrumented assemblies, shared by the targets. Not committed.
 ```
 
 - `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before.
@@ -193,7 +204,7 @@ Selects a minimal set of inputs with the same coverage as all the inputs, like l
 dotnet fuzz cmin -t ParseHeader .fuzz/ParserFuzzTargets.ParseHeader/corpus other-corpus -o merged-corpus
 ```
 
-The output directory is required and must not be one of the inputs.
+The output directory is required and must not be one of the inputs. `-v` lists the instrumented assemblies.
 
 ## `coverage`
 
@@ -202,6 +213,8 @@ Runs inputs (e.g. the corpus) and reports the code they cover: `coverage.txt` (b
 ```shell
 dotnet fuzz coverage -t ParseHeader .fuzz/ParserFuzzTargets.ParseHeader/corpus -o fuzz-coverage
 ```
+
+`-v` lists the instrumented assemblies.
 
 ## `selftest`
 

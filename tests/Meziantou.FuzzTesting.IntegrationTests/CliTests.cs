@@ -283,6 +283,10 @@ public sealed class CliTests : IDisposable
         Assert.True(exitCode == CliApplication.ExitSuccess, error);
         Assert.Contains("INFO: Building", output, StringComparison.Ordinal);
         Assert.Contains("Samples.Targets.CrashTargets.Ok", output, StringComparison.Ordinal);
+
+        // The instrumented assemblies are shared by the targets of the project, in its working folder
+        Assert.True(Directory.Exists(Path.Combine(project, ".fuzz", ".instrumented")));
+        Assert.False(Directory.Exists(_directory.GetPath("output", ".instrumented")));
     }
 
     [Fact]
@@ -332,9 +336,42 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Run_UnknownTarget_Fails()
     {
-        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "DoesNotExist", "--output", _directory.GetPath("output"));
+        var (exitCode, output, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "DoesNotExist", "--output", _directory.GetPath("output"));
         Assert.Equal(CliApplication.ExitError, exitCode);
         Assert.Contains("'DoesNotExist' not found", error, StringComparison.Ordinal);
+
+        // Reported before instrumenting
+        Assert.DoesNotContain("Instrumented", output, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_directory.GetPath("output")));
+    }
+
+    [Theory]
+    [InlineData("cmin", "--output", "minimized")]
+    [InlineData("coverage", "--output", "report")]
+    public async Task Tools_UnknownTarget_FailBeforeInstrumenting(string command, string option, string value)
+    {
+        var (exitCode, output, error) = await RunAsync(command, "--assembly", _directory.SamplesPath, "--target", "DoesNotExist", option, _directory.GetPath(value), _directory.Path);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("'DoesNotExist' not found", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("Instrumented", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_InstrumentedAssemblies_SummaryAndVerboseList()
+    {
+        var outputDirectory = _directory.GetPath("output");
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", outputDirectory, "--runs", "10", "-v");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("INFO: Instrumented 1 assemblies (0 from cache, ", output, StringComparison.Ordinal);
+        Assert.Contains("INFO:   Samples.Targets.dll", output, StringComparison.Ordinal);
+        Assert.Contains("INFO: Instrumented assemblies: " + Path.Combine(outputDirectory, ".instrumented"), output, StringComparison.Ordinal);
+
+        // Same build and options: from the cache, and the list only with -v
+        (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", outputDirectory, "--runs", "10");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        Assert.Contains("INFO: Instrumented 1 assemblies (1 from cache, ", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("INFO:   ", output, StringComparison.Ordinal);
+        Assert.Single(Directory.GetDirectories(Path.Combine(outputDirectory, ".instrumented")));
     }
 
     [Fact]

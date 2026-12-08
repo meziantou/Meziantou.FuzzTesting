@@ -325,7 +325,11 @@ public static unsafe partial class CmpLog
     /// called in a loop would spend it on entries that overwrite each other, in every sampled execution.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool CanRecord(int site)
+    private static bool CanRecord(int site) => CanRecordSite(site);
+
+    /// <summary>See <see cref="CanRecord"/>; for the wrappers of Meziantou.FuzzTesting.Runtime.Json.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool CanRecordSite(int site)
     {
         var header = FuzzRuntime.CmpLogTable;
         if (header->Enabled == 0)
@@ -344,18 +348,33 @@ public static unsafe partial class CmpLog
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void ValueProfile(int site, ulong difference, int equalValue)
     {
-        var hash = (uint)site * 0x9E3779B1u;
-        Coverage.SetExtraFeature(Coverage.Mix(hash ^ (uint)BitOperations.PopCount(difference)));
+        // 8 slots for the distance (the number of different bits: 0, 1, 2, 3, 4-5, 6-8, 9-16, 17+), 8 for the equal values
+        var group = Coverage.Mix((uint)site) & ~(ValueProfileSlotsPerSite - 1);
+        var distance = BitOperations.PopCount(difference);
+        var bucket = distance switch
+        {
+            <= 3 => distance,
+            <= 5 => 4,
+            <= 8 => 5,
+            <= 16 => 6,
+            _ => 7,
+        };
+        Coverage.SetExtraFeature(group | (uint)bucket);
         if (difference == 0)
         {
-            Coverage.SetExtraFeature(Coverage.Mix(hash ^ (0x100u | ((uint)equalValue & 7))));
+            Coverage.SetExtraFeature(group | 8u | ((uint)equalValue & 7));
         }
     }
 
-    /// <summary>Value profile of a string or memory comparison: a feature for the length of the common prefix of the operands at this site (up to 64).</summary>
+    /// <summary>Value profile of a string or memory comparison: a feature for the length of the common prefix of the operands at this site (up to 15).</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void PrefixProfile(int site, int prefixLength)
-        => Coverage.SetExtraFeature(Coverage.Mix(((uint)site * 0x85EBCA77u) ^ (uint)Math.Min(prefixLength, 64)));
+    {
+        Coverage.SetExtraFeature((Coverage.Mix((uint)site) & ~(ValueProfileSlotsPerSite - 1)) | (uint)Math.Min(prefixLength, (int)ValueProfileSlotsPerSite - 1));
+    }
+
+    /// <summary>The number of extra features a comparison site can set: a parser has thousands of sites, they can't fill the extra features.</summary>
+    private const uint ValueProfileSlotsPerSite = 16;
 
     /// <summary>The comparisons whose operands are compared from their start: the length of the common prefix measures how close they are.</summary>
     private static bool HasPrefixProfile(CmpKind kind) => kind is CmpKind.StringEquals or CmpKind.StringStartsWith or CmpKind.StringCompare or CmpKind.MemoryEquals or CmpKind.MemoryStartsWith;

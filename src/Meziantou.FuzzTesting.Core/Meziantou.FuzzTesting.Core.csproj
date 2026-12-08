@@ -6,6 +6,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Meziantou.FuzzTesting.Runtime\Meziantou.FuzzTesting.Runtime.csproj" />
+    <!-- Loaded in the context of the fuzz target (see TargetLoadContext), next to the runtime -->
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Runtime.Json\Meziantou.FuzzTesting.Runtime.Json.csproj" />
     <ProjectReference Include="..\Meziantou.FuzzTesting.Abstractions\Meziantou.FuzzTesting.Abstractions.csproj" />
   </ItemGroup>
 </Project>

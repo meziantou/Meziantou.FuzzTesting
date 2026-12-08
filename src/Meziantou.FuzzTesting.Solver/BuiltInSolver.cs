@@ -526,6 +526,7 @@ public sealed class BuiltInSolver : IConstraintSolver
             ulong coefficient = 0;
             var assigned = form.Constant;
             var others = 0UL;
+            var othersAtMinimum = 0UL;
             foreach (var (term, c) in form.Terms)
             {
                 var id = LinearForm.GetVariable(term);
@@ -543,8 +544,11 @@ public sealed class BuiltInSolver : IConstraintSolver
                 }
                 else
                 {
-                    var current = new Dictionary<int, ulong> { [id] = problem.GetVariable(id).CurrentValue };
+                    var other = problem.GetVariable(id);
+                    var current = new Dictionary<int, ulong> { [id] = other.CurrentValue };
                     others = unchecked(others + (c * term.Evaluate(current))) & mask;
+                    var minimum = new Dictionary<int, ulong> { [id] = other.Minimum is > 0 and var min ? (ulong)min : 0 };
+                    othersAtMinimum = unchecked(othersAtMinimum + (c * term.Evaluate(minimum))) & mask;
                 }
             }
 
@@ -557,6 +561,14 @@ public sealed class BuiltInSolver : IConstraintSolver
             var signedRest = BitVector.ToSigned(rest, width);
             var signedCoefficient = BitVector.ToSigned(coefficient, width);
             values.Add(BitVector.FromSigned(signedCoefficient == -1 ? unchecked(0 - signedRest) : signedRest / signedCoefficient, width));
+
+            // The integer part, the other variables at their minimum: the digits of a number, from the most significant
+            // one (1000 * d0 + 100 * d1 + 10 * d2 + d3 == 4321 gives d0 = 4 with d1..d3 at 0, then d1 = 3...)
+            var remaining = unchecked(rest - othersAtMinimum) & mask;
+            if (BitVector.ToSigned(remaining, width) >= 0 && signedCoefficient > 0)
+            {
+                values.Add(remaining / coefficient);
+            }
 
             return values.SelectMany(v => InvertRelaxed(atom, v));
         }

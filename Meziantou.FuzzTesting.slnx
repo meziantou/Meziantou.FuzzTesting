@@ -8,6 +8,7 @@
     <Project Path="src/Meziantou.FuzzTesting.Instrumentation/Meziantou.FuzzTesting.Instrumentation.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Metadata/Meziantou.FuzzTesting.Metadata.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Runtime/Meziantou.FuzzTesting.Runtime.csproj" />
+    <Project Path="src/Meziantou.FuzzTesting.Runtime.Json/Meziantou.FuzzTesting.Runtime.Json.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.SelfTest/Meziantou.FuzzTesting.SelfTest.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Solver/Meziantou.FuzzTesting.Solver.csproj" />
     <Project Path="src/Meziantou.FuzzTesting.Xunit/Meziantou.FuzzTesting.Xunit.csproj" />

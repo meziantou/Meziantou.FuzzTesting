@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Runtime;
 using Meziantou.FuzzTesting.Solver;
@@ -43,7 +45,8 @@ public sealed class ConcolicTrace
 /// <summary>An input variable of a concolic problem.</summary>
 /// <param name="ReadIndex">The read of the input the variable comes from.</param>
 /// <param name="ByteIndex">For a byte of a byte array read or an ASCII character of a string read, the index of the byte in the read; otherwise -1 (the integer value of the read).</param>
-public readonly record struct ConcolicVariable(int ReadIndex, int ByteIndex);
+/// <param name="DigitCount">For a number parsed from the text of the read, the number of its digits from <paramref name="ByteIndex"/>.</param>
+public readonly record struct ConcolicVariable(int ReadIndex, int ByteIndex, int DigitCount = 0);
 
 /// <summary>A branch outcome to reach: a solver problem (the path to the branch and the negated branch).</summary>
 public sealed class ConcolicTarget
@@ -88,6 +91,11 @@ public sealed class ConcolicExplorer
     public const int MaxExpressionDepth = 100;
 
     private const int MaxSwitchCases = 16;
+
+    /// <summary>The most digits of a number parsed from the input (<c>int.Parse</c>): 9 digits never overflow.</summary>
+    private const int MaxParsedDigits = 9;
+
+    private const long MaxParsedNumber = 999_999_999;
 
     /// <summary>
     /// The occurrences of a branch in a trace (the iterations of a loop) are distinct targets up to this one; the later ones are one target.
@@ -167,13 +175,29 @@ public sealed class ConcolicExplorer
 
         var bytes = input.ToArray();
         var values = new Dictionary<int, long>();
+        var numbers = new List<(int Offset, int Length, string Text)>();
         foreach (var (id, value) in model)
         {
             if (!target.Variables.TryGetValue(id, out var variable) || (uint)variable.ReadIndex >= (uint)reads.Count)
                 continue;
 
             var read = reads[variable.ReadIndex];
-            if (variable.ByteIndex >= 0)
+            if (variable.DigitCount > 0)
+            {
+                // A parsed number: its digits are replaced, by a longer or shorter text in the remaining string (the last read)
+                var offset = read.Offset + variable.ByteIndex;
+                var text = (value & 0xFFFFFFFF).ToString(CultureInfo.InvariantCulture);
+                if (read.Kind != FuzzInputReadKind.RemainingString)
+                {
+                    text = text.PadLeft(variable.DigitCount, '0');
+                }
+
+                if (offset + variable.DigitCount > bytes.Length || (text.Length != variable.DigitCount && read.Kind != FuzzInputReadKind.RemainingString))
+                    return null;
+
+                numbers.Add((offset, variable.DigitCount, text));
+            }
+            else if (variable.ByteIndex >= 0)
             {
                 var offset = read.Offset + variable.ByteIndex;
                 if (variable.ByteIndex >= read.Length || offset >= bytes.Length)
@@ -190,6 +214,13 @@ public sealed class ConcolicExplorer
                 var signed = fieldSigned || read.Kind == FuzzInputReadKind.IntegerInRange;
                 values[variable.ReadIndex] = signed ? BitVector.ToSigned(value, Math.Min(width, fieldWidth)) : unchecked((long)(value & BitVector.Mask(Math.Min(width, fieldWidth))));
             }
+        }
+
+        // From the end: a number of another length moves the bytes after it, in the remaining string (the last read, so the
+        // integer fields re-encoded below don't move)
+        foreach (var (offset, length, text) in numbers.OrderByDescending(number => number.Offset))
+        {
+            bytes = [.. bytes.AsSpan(0, offset), .. Encoding.ASCII.GetBytes(text), .. bytes.AsSpan(offset + length)];
         }
 
         return values.Count == 0 ? bytes : InputFields.Apply(bytes, reads, values);
@@ -269,14 +300,54 @@ public sealed class ConcolicExplorer
         var problem = new SolverProblem();
         problem.Constraints.Add(constraint);
         problem.Constraints.AddRange(selected);
+        var ranges = GetRanges(problem.Constraints);
         var map = new Dictionary<int, ConcolicVariable>();
         foreach (var id in variables.Order())
         {
-            problem.Variables.Add(builder.GetVariable(id));
+            var variable = builder.GetVariable(id);
+            if (ranges.TryGetValue(id, out var range))
+            {
+                variable = variable with { Minimum = Math.Max(range.Minimum, variable.Minimum ?? long.MinValue), Maximum = Math.Min(range.Maximum, variable.Maximum ?? long.MaxValue) };
+            }
+
+            problem.Variables.Add(variable);
             map[id] = builder.GetVariableSource(id);
         }
 
         return new ConcolicTarget(site, outcome, problem, map);
+    }
+
+    /// <summary>
+    /// The ranges of the variables given by the constraints <c>(x - c) &lt;=u k</c> (the digits parsed by <c>int.Parse</c>):
+    /// <c>c &lt;= x &lt;= c + k</c>. The solver keeps its candidates in the range, and finds the digits of a number from the
+    /// most significant one.
+    /// </summary>
+    private static Dictionary<int, (long Minimum, long Maximum)> GetRanges(List<SolverConstraint> constraints)
+    {
+        var ranges = new Dictionary<int, (long Minimum, long Maximum)>();
+        foreach (var constraint in constraints)
+        {
+            if (constraint.Operator != ComparisonOperator.LessThanOrEqualUnsigned
+                || constraint.LeftExpression is not BinaryExpression { Operator: BinaryOperator.Subtract, Right: ConstantExpression offset } difference
+                || constraint.RightExpression is not ConstantExpression limit
+                || Unwrap(difference.Left) is not VariableExpression variable)
+            {
+                continue;
+            }
+
+            var mask = variable.VariableWidth >= 64 ? ulong.MaxValue : (1UL << variable.VariableWidth) - 1;
+            if (offset.Value > mask || limit.Value > mask || offset.Value + limit.Value > mask)
+                continue;
+
+            var range = ((long)offset.Value, (long)(offset.Value + limit.Value));
+            ranges[variable.VariableId] = ranges.TryGetValue(variable.VariableId, out var existing)
+                ? (Math.Max(existing.Minimum, range.Item1), Math.Min(existing.Maximum, range.Item2))
+                : range;
+        }
+
+        return ranges;
+
+        static SolverExpression Unwrap(SolverExpression expression) => expression is ExtendExpression { Signed: false } extend ? extend.Operand : expression;
     }
 
     /// <summary>Converts the nodes of a trace to solver expressions.</summary>
@@ -352,7 +423,7 @@ public sealed class ConcolicExplorer
         {
             switch (node.Op)
             {
-                case SymbolicOp.Variable or SymbolicOp.Constant or SymbolicOp.None:
+                case SymbolicOp.Variable or SymbolicOp.Constant or SymbolicOp.ParsedNumber or SymbolicOp.None:
                     yield break;
 
                 case SymbolicOp.Neg or SymbolicOp.Not or SymbolicOp.ZeroExtend or SymbolicOp.SignExtend or SymbolicOp.Truncate:
@@ -386,6 +457,9 @@ public sealed class ConcolicExplorer
 
                 case SymbolicOp.Variable:
                     return CreateVariable(node);
+
+                case SymbolicOp.ParsedNumber:
+                    return CreateParsedNumber(node);
             }
 
             return BuildOperation(node, index, ref depth);
@@ -502,6 +576,46 @@ public sealed class ConcolicExplorer
             var source = new ConcolicVariable(readIndex, byteIndex);
             var id = GetOrAddVariable(source, () => new SolverVariable(0, 7) { CurrentValue = _input[read.Offset + byteIndex] & 0x7FUL, Name = $"read{readIndex}[{byteIndex}]" });
             return SolverExpression.Variable(id, 7).Resize(node.Width, signed: false);
+        }
+
+        // A number parsed from the digits Left to Left + Right of a string read: a variable for the number, written back as
+        // decimal text (the digits must each come from one byte, in a row). Its range is the numbers of as many digits, or
+        // of up to 9 digits in the remaining string (nothing after it moves when it gets longer).
+        private SolverExpression? CreateParsedNumber(SymbolicNode node)
+        {
+            var readIndex = unchecked((int)node.Value);
+            if ((uint)readIndex >= (uint)_reads.Count || node.Width != 32 || node.Right is < 1 or > MaxParsedDigits)
+                return null;
+
+            var read = _reads[readIndex];
+            if (read.Kind is not (FuzzInputReadKind.String or FuzzInputReadKind.RemainingString))
+                return null;
+
+            if (!_strings.TryGetValue(readIndex, out var layout))
+            {
+                layout = StringReadLayout.Decode(_input, read);
+                _strings[readIndex] = layout;
+            }
+
+            var first = node.Left;
+            var count = node.Right;
+            if (first < 0 || first + count > layout.Text.Length || layout.ByteIndexes[first] < 0)
+                return null;
+
+            var byteIndex = layout.ByteIndexes[first];
+            var value = 0L;
+            for (var i = 0; i < count; i++)
+            {
+                if (!char.IsAsciiDigit(layout.Text[first + i]) || layout.ByteIndexes[first + i] != byteIndex + i)
+                    return null;
+
+                value = (value * 10) + (layout.Text[first + i] - '0');
+            }
+
+            var source = new ConcolicVariable(readIndex, byteIndex, count);
+            var maximum = read.Kind == FuzzInputReadKind.RemainingString ? MaxParsedNumber : (long)Math.Pow(10, count) - 1;
+            var id = GetOrAddVariable(source, () => new SolverVariable(0, 32) { CurrentValue = (ulong)value, Minimum = 0, Maximum = maximum, Name = $"read{readIndex}[{byteIndex}..{byteIndex + count}]" });
+            return SolverExpression.Variable(id, 32);
         }
 
         private int GetOrAddVariable(ConcolicVariable source, Func<SolverVariable> create)

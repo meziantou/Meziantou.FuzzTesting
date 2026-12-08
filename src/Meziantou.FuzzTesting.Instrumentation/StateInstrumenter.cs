@@ -29,7 +29,17 @@ internal sealed class StateInstrumenter(InstrumentedMethod method)
                 {
                     var index = ILCode.GetVariableIndex(instruction);
                     if (!method.IsStateLocal(index))
+                    {
+                        if (IsIncrement(instruction, index))
+                        {
+                            // [value] → dup → [value value], call → [value]
+                            var counterId = InstrumentationIds.Create(method.Mvid, method.Token, index, InstrumentationIds.StateSalt);
+                            body.InsertBefore(instruction, redirectReferences: true, ILCode.Dup(), ILCode.Ldc(counterId), ILCode.Call(references.Counter));
+                            map.States.Add(method.CreatePoint(counterId, instruction.OriginalOffset, kind: "Counter"));
+                        }
+
                         continue;
+                    }
 
                     // [value] → dup, ldloc → [value value previous]
                     var id = InstrumentationIds.Create(method.Mvid, method.Token, index, InstrumentationIds.StateSalt);
@@ -75,6 +85,32 @@ internal sealed class StateInstrumenter(InstrumentedMethod method)
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The store of <c>x++</c> to an <c>int</c> local: <c>ldloc x, [dup,] ldc.i4.1, add, stloc x</c>. A counter like the
+    /// position in a sequence of keywords: the values it reaches show the progress, where the code that runs is the same.
+    /// </summary>
+    private bool IsIncrement(ILInstruction store, int index)
+    {
+        if (method.GetLocalType(index) != StackType.Int32)
+            return false;
+
+        var add = method.GetOriginalPrevious(store);
+        if (add is null || add.OpCode is not (ILOpCode.Add or ILOpCode.Add_ovf))
+            return false;
+
+        var one = method.GetOriginalPrevious(add);
+        if (one is null || !ILCode.TryGetInt32(one, out var value) || value != 1)
+            return false;
+
+        var load = method.GetOriginalPrevious(one);
+        if (load is { OpCode: ILOpCode.Dup })
+        {
+            load = method.GetOriginalPrevious(load);
+        }
+
+        return load is not null && ILCode.Canonical(load) == ILOpCode.Ldloc && ILCode.GetVariableIndex(load) == index;
     }
 
     /// <summary>The id of a field is the same in every method that writes it: the transitions are those of the field, not of a store.</summary>

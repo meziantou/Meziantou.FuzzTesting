@@ -13,7 +13,10 @@ public static unsafe partial class CmpLog
 {
     private const int MaxRegexCandidates = 2;
     private const int MinEditContextBytes = 4;
-    private const int MaxRegexLiteralsPerCall = 4;
+    private const int MaxRegexLiteralsPerCall = MaxDictionaryWordsPerCall;
+
+    /// <summary>The dictionary words recorded by one call (the literals of a regex, the property names of a JSON type).</summary>
+    internal const int MaxDictionaryWordsPerCall = 4;
 
     private static readonly ConcurrentDictionary<(string Pattern, RegexOptions Options), Regex> RegexCache = new();
     private static readonly ConcurrentDictionary<int, int> RegexLiteralPositions = new();
@@ -296,7 +299,10 @@ public static unsafe partial class CmpLog
         }
     }
 
-    private static void RecordDictionaryWord(string word, int site, CmpKind kind)
+    private static void RecordDictionaryWord(string word, int site, CmpKind kind) => DictionaryWord(word, site, kind);
+
+    /// <summary>Records a word for the dictionary only (input-to-state ignores it).</summary>
+    internal static void DictionaryWord(string word, int site, CmpKind kind)
     {
         var entry = Allocate(site);
         if (entry is null)

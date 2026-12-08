@@ -43,6 +43,13 @@ public enum SymbolicOp : byte
 
     /// <summary>1 if <c>Left Comparison Right</c>, otherwise 0 (32 bits).</summary>
     Compare,
+
+    /// <summary>
+    /// A number parsed from the decimal digits of a string read from the input (<c>int.Parse</c>): <see cref="SymbolicNode.Value"/>
+    /// is the index of the read, <see cref="SymbolicNode.Left"/> the index of the first digit in the string that the read
+    /// returned, and <see cref="SymbolicNode.Right"/> the number of digits. A solution is written as decimal text.
+    /// </summary>
+    ParsedNumber,
 }
 
 /// <summary>A comparison of a <see cref="SymbolicOp.Compare"/> node. The values match the solver's comparison operators.</summary>

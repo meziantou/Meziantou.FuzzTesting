@@ -268,4 +268,20 @@ public static class PlantedBugs
 
         throw new InvalidOperationException("Planted bug: KeyValueEquations");
     }
+
+    /// <summary>Two equations on numbers parsed from the input (<c>a,b</c>): the operands are computed from the digits, input-to-state doesn't apply.</summary>
+    [FuzzTarget(MaxLength = 64)]
+    public static void ParsedEquations(FuzzInput input)
+    {
+        var parts = input.ReadRemainingString().Split(',');
+        if (parts.Length != 2
+            || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var a)
+            || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var b))
+        {
+            return;
+        }
+
+        if (a + b == 5555 && a - b == 3087)
+            throw new InvalidOperationException("Planted bug: ParsedEquations");
+    }
 }

@@ -6,5 +6,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Meziantou.FuzzTesting.Metadata\Meziantou.FuzzTesting.Metadata.csproj" />
     <ProjectReference Include="..\Meziantou.FuzzTesting.Runtime\Meziantou.FuzzTesting.Runtime.csproj" />
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Runtime.Json\Meziantou.FuzzTesting.Runtime.Json.csproj" />
   </ItemGroup>
 </Project>

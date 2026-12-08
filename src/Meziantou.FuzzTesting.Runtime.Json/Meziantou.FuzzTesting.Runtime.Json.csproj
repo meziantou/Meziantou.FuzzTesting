@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <Description>Comparison hooks of Meziantou.FuzzTesting for System.Text.Json. Loaded in the context of the fuzz target, so they use its System.Text.Json (an instrumented copy, or the one of the runtime).</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meziantou.FuzzTesting.Runtime\Meziantou.FuzzTesting.Runtime.csproj" />
+  </ItemGroup>
+</Project>

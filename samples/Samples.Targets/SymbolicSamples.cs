@@ -1,3 +1,4 @@
+using System.Globalization;
 using Meziantou.FuzzTesting;
 
 namespace Samples.Targets;
@@ -156,6 +157,21 @@ public static class SymbolicSamples
 
             return 1;
         }
+
+        return 0;
+    }
+
+    /// <summary>Conditions on numbers parsed from the input (<c>int.Parse</c> and <c>int.TryParse</c>): the solver works on their digits.</summary>
+    public static int ParsedNumbers(FuzzInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var parts = input.ReadRemainingString().Split(',');
+        if (parts.Length != 2 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var b))
+            return -1;
+
+        var a = int.Parse(parts[0], CultureInfo.InvariantCulture);
+        if (a + b == 5555 && a - b == 3087)
+            return 1;
 
         return 0;
     }

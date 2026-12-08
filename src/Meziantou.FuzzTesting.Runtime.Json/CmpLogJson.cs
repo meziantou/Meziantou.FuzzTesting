@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -11,12 +12,16 @@ namespace Meziantou.FuzzTesting.Runtime;
 // - JsonElement / JsonObject lookups that fail: the missing name compared with names of the object, and the quoted
 //   name for the dictionary;
 // - JsonSerializer.Deserialize<T>: the quoted names of the properties of T for the dictionary, a few per call.
-public static partial class CmpLog
+// The wrappers are in their own assembly, loaded in the context of the fuzz target (not shared with the agent like
+// Meziantou.FuzzTesting.Runtime): they bind to the System.Text.Json of the target, which is an instrumented copy with
+// --include System.Text.Json. They record through the shared CmpLog.
+[EditorBrowsable(EditorBrowsableState.Never)]
+public static class CmpLogJson
 {
     public static bool JsonReaderValueTextEquals(ref Utf8JsonReader reader, string? text, int site)
     {
         var result = reader.ValueTextEquals(text);
-        if (CanRecord(site) && text is not null)
+        if (CmpLog.CanRecordSite(site) && text is not null)
         {
             RecordJsonToken(ref reader, Encoding.UTF8.GetBytes(text), result, site);
         }
@@ -27,7 +32,7 @@ public static partial class CmpLog
     public static bool JsonReaderValueTextEqualsChars(ref Utf8JsonReader reader, ReadOnlySpan<char> text, int site)
     {
         var result = reader.ValueTextEquals(text);
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordJsonToken(ref reader, Encoding.UTF8.GetBytes(text.ToString()), result, site);
         }
@@ -38,7 +43,7 @@ public static partial class CmpLog
     public static bool JsonReaderValueTextEqualsBytes(ref Utf8JsonReader reader, ReadOnlySpan<byte> utf8Text, int site)
     {
         var result = reader.ValueTextEquals(utf8Text);
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordJsonToken(ref reader, utf8Text.ToArray(), result, site);
         }
@@ -49,7 +54,7 @@ public static partial class CmpLog
     public static bool JsonElementTryGetProperty(in JsonElement element, string propertyName, out JsonElement value, int site)
     {
         var result = element.TryGetProperty(propertyName, out value);
-        if (!result && CanRecord(site))
+        if (!result && CmpLog.CanRecordSite(site))
         {
             RecordJsonProperty(element, propertyName, site);
         }
@@ -60,7 +65,7 @@ public static partial class CmpLog
     public static bool JsonElementTryGetPropertyChars(in JsonElement element, ReadOnlySpan<char> propertyName, out JsonElement value, int site)
     {
         var result = element.TryGetProperty(propertyName, out value);
-        if (!result && CanRecord(site))
+        if (!result && CmpLog.CanRecordSite(site))
         {
             RecordJsonProperty(element, propertyName.ToString(), site);
         }
@@ -71,7 +76,7 @@ public static partial class CmpLog
     public static bool JsonElementTryGetPropertyBytes(in JsonElement element, ReadOnlySpan<byte> utf8PropertyName, out JsonElement value, int site)
     {
         var result = element.TryGetProperty(utf8PropertyName, out value);
-        if (!result && CanRecord(site))
+        if (!result && CmpLog.CanRecordSite(site))
         {
             RecordJsonProperty(element, Encoding.UTF8.GetString(utf8PropertyName), site);
         }
@@ -81,7 +86,7 @@ public static partial class CmpLog
 
     public static JsonElement JsonElementGetProperty(in JsonElement element, string propertyName, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordMissingJsonProperty(element, propertyName, static (e, name) => e.TryGetProperty(name, out _), site);
         }
@@ -91,7 +96,7 @@ public static partial class CmpLog
 
     public static JsonElement JsonElementGetPropertyChars(in JsonElement element, ReadOnlySpan<char> propertyName, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordMissingJsonProperty(element, propertyName.ToString(), static (e, name) => e.TryGetProperty(name.AsSpan(), out _), site);
         }
@@ -101,7 +106,7 @@ public static partial class CmpLog
 
     public static JsonElement JsonElementGetPropertyBytes(in JsonElement element, ReadOnlySpan<byte> utf8PropertyName, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             var bytes = utf8PropertyName.ToArray();
             RecordMissingJsonProperty(element, bytes, static (e, name) => e.TryGetProperty(name, out _), site);
@@ -113,7 +118,7 @@ public static partial class CmpLog
     public static JsonNode? JsonNodeGetItem(JsonNode node, string propertyName, int site)
     {
         var result = node[propertyName];
-        if (result is null && CanRecord(site) && node is JsonObject obj)
+        if (result is null && CmpLog.CanRecordSite(site) && node is JsonObject obj)
         {
             try
             {
@@ -133,7 +138,7 @@ public static partial class CmpLog
     public static bool JsonObjectTryGetPropertyValue(JsonObject obj, string propertyName, out JsonNode? jsonNode, int site)
     {
         var result = obj.TryGetPropertyValue(propertyName, out jsonNode);
-        if (!result && CanRecord(site))
+        if (!result && CmpLog.CanRecordSite(site))
         {
             RecordJsonObjectProperty(obj, propertyName, site);
         }
@@ -144,7 +149,7 @@ public static partial class CmpLog
     public static bool JsonObjectContainsKey(JsonObject obj, string propertyName, int site)
     {
         var result = obj.ContainsKey(propertyName);
-        if (!result && CanRecord(site))
+        if (!result && CmpLog.CanRecordSite(site))
         {
             RecordJsonObjectProperty(obj, propertyName, site);
         }
@@ -154,7 +159,7 @@ public static partial class CmpLog
 
     public static TValue? JsonDeserialize<TValue>(string json, JsonSerializerOptions? options, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordJsonPropertyNames(typeof(TValue), options, typeInfo: null, site);
         }
@@ -164,7 +169,7 @@ public static partial class CmpLog
 
     public static TValue? JsonDeserializeBytes<TValue>(ReadOnlySpan<byte> utf8Json, JsonSerializerOptions? options, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordJsonPropertyNames(typeof(TValue), options, typeInfo: null, site);
         }
@@ -174,7 +179,7 @@ public static partial class CmpLog
 
     public static TValue? JsonDeserializeTypeInfo<TValue>(string json, JsonTypeInfo<TValue> jsonTypeInfo, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordJsonPropertyNames(typeof(TValue), options: null, jsonTypeInfo, site);
         }
@@ -184,7 +189,7 @@ public static partial class CmpLog
 
     public static TValue? JsonDeserializeBytesTypeInfo<TValue>(ReadOnlySpan<byte> utf8Json, JsonTypeInfo<TValue> jsonTypeInfo, int site)
     {
-        if (CanRecord(site))
+        if (CmpLog.CanRecordSite(site))
         {
             RecordJsonPropertyNames(typeof(TValue), options: null, jsonTypeInfo, site);
         }
@@ -204,10 +209,10 @@ public static partial class CmpLog
 
             // The raw text, as it is in the input (escaped)
             var actual = reader.HasValueSequence ? reader.ValueSequence.ToArray() : reader.ValueSpan;
-            Memory(actual, expected, site, CmpKind.JsonProperty, result);
+            CmpLog.Memory(actual, expected, site, CmpKind.JsonProperty, result);
             if (!result)
             {
-                RecordDictionaryWord("\"" + Encoding.UTF8.GetString(expected) + "\"", site, CmpKind.JsonProperty);
+                CmpLog.DictionaryWord("\"" + Encoding.UTF8.GetString(expected) + "\"", site, CmpKind.JsonProperty);
             }
         }
         catch (Exception)
@@ -237,14 +242,14 @@ public static partial class CmpLog
             if (element.ValueKind != JsonValueKind.Object)
                 return;
 
-            RecordDictionaryWord("\"" + propertyName + "\":", site, CmpKind.JsonProperty);
+            CmpLog.DictionaryWord("\"" + propertyName + "\":", site, CmpKind.JsonProperty);
             var names = new List<string>();
             foreach (var property in element.EnumerateObject())
             {
                 if (TryGetName(property) is { } name)
                 {
                     names.Add(name);
-                    if (names.Count >= MaxEnumeratedKeys)
+                    if (names.Count >= CmpLog.MaxEnumeratedKeys)
                         break;
                 }
             }
@@ -273,12 +278,12 @@ public static partial class CmpLog
     {
         try
         {
-            RecordDictionaryWord("\"" + propertyName + "\":", site, CmpKind.JsonProperty);
+            CmpLog.DictionaryWord("\"" + propertyName + "\":", site, CmpKind.JsonProperty);
             var names = new List<string>();
             foreach (var property in obj)
             {
                 names.Add(property.Key);
-                if (names.Count >= MaxEnumeratedKeys)
+                if (names.Count >= CmpLog.MaxEnumeratedKeys)
                     break;
             }
 
@@ -293,11 +298,11 @@ public static partial class CmpLog
     {
         // An existing name of the object, replaced by the missing one. Fewer than the keys of a collection: the
         // quoted name above uses a slot of the site
-        foreach (var name in Rotate(names, site, MaxKeyCandidates - 1))
+        foreach (var name in CmpLog.Rotate(names, site, CmpLog.MaxKeyCandidates - 1))
         {
             if (name != propertyName)
             {
-                String(name, propertyName, site, CmpKind.JsonProperty, result: false);
+                CmpLog.String(name, propertyName, site, CmpKind.JsonProperty, result: false);
             }
         }
     }
@@ -311,9 +316,9 @@ public static partial class CmpLog
                 return;
 
             var names = typeInfo.Properties.Select(property => "\"" + property.Name + "\":").ToList();
-            foreach (var name in Rotate(names, site, MaxRegexLiteralsPerCall))
+            foreach (var name in CmpLog.Rotate(names, site, CmpLog.MaxDictionaryWordsPerCall))
             {
-                RecordDictionaryWord(name, site, CmpKind.JsonProperty);
+                CmpLog.DictionaryWord(name, site, CmpKind.JsonProperty);
             }
         }
         catch (Exception)

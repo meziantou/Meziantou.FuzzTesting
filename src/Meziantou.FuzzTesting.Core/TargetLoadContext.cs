@@ -17,6 +17,12 @@ public sealed class TargetLoadContext : AssemblyLoadContext
         "Meziantou.FuzzTesting.Runtime",
     };
 
+    /// <summary>
+    /// The wrappers of System.Text.Json calls: loaded in this context (from the folder of the runtime), so they bind to the
+    /// System.Text.Json of the target, an instrumented copy with <c>--include System.Text.Json</c>.
+    /// </summary>
+    private const string RuntimeJsonAssembly = "Meziantou.FuzzTesting.Runtime.Json";
+
     private const string InstrumentedAttributeNamespace = "Meziantou.FuzzTesting.Runtime";
     private const string InstrumentedAttributeName = "FuzzingInstrumentedAttribute";
 
@@ -41,6 +47,14 @@ public sealed class TargetLoadContext : AssemblyLoadContext
     {
         if (assemblyName.Name is null || SharedAssemblies.Contains(assemblyName.Name))
             return null;
+
+        if (string.Equals(assemblyName.Name, RuntimeJsonAssembly, StringComparison.OrdinalIgnoreCase)
+            && Path.GetDirectoryName(typeof(Runtime.Coverage).Assembly.Location) is { Length: > 0 } runtimeDirectory
+            && Path.Combine(runtimeDirectory, RuntimeJsonAssembly + ".dll") is var runtimeJsonPath
+            && File.Exists(runtimeJsonPath))
+        {
+            return LoadFromAssemblyPath(runtimeJsonPath);
+        }
 
         var path = _resolver?.ResolveAssemblyToPath(assemblyName);
         if (path is null)

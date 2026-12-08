@@ -48,6 +48,11 @@ public sealed class Fuzzer : IDisposable
     // comparison log, and are queued as mutants: a second replacement can then satisfy a check that depends on the first
     // one, like a checksum over a field the first replacement changed (the repair of RedQueen)
     private const int SecondOrderInputToStateCandidates = 8;
+
+    // The candidates of a second replacement are replaced again, up to this depth, with fewer candidates: a checksum
+    // repaired, then a magic value written in the payload, then the checksum repaired again
+    private const int MaxInputToStateDepth = 3;
+    private const int HigherOrderInputToStateCandidates = 4;
     private const long SolverCheckInterval = 1_000;
 
     // AutoConcolic: the coverage stalls after this number of executions, or this duration (with a minimum of executions),
@@ -106,7 +111,11 @@ public sealed class Fuzzer : IDisposable
     private FuzzerStopReason? _stopReason;
     private CancellationToken _cancellationToken;
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
-    private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons)> _mutantInputToStateQueue = new();
+    private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _mutantInputToStateQueue = new();
+
+    // The candidates of a second replacement (depth 1 and more) wait in their own queue, run before the sampled mutants:
+    // these come much more often, and would push them out of the queue before they run
+    private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _chainedInputToStateQueue = new();
 
     // Experiment switch of the benchmark (bench/README.md): input-to-state only on the new corpus entries
     private static readonly bool MutantInputToState = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTANT_I2S") != "off";
@@ -245,7 +254,7 @@ public sealed class Fuzzer : IDisposable
             _maxLength = Math.Clamp(options.MaxLength ?? targetMaxLength, 1, _agent.Memory.InputCapacity);
             _buffer = new byte[_maxLength];
 
-            _corpus = new Corpus(_corpusDirectory);
+            _corpus = new Corpus(_corpusDirectory, writeInBackground: true);
             _crashes = new CrashStore(_crashDirectory);
             _feedback = new CoverageFeedback(_agent.Memory.Coverage.Length, _agent.Memory.EdgeMapSize);
 
@@ -418,6 +427,7 @@ public sealed class Fuzzer : IDisposable
         var stopReason = _stopReason ?? FuzzerStopReason.Canceled;
         var knownCrashCount = _crashes.Crashes.Count(c => c.IsKnown);
         _log("INFO: Stopped: " + stopReason + ", " + _crashes.Crashes.Count.ToString(CultureInfo.InvariantCulture) + " unique crash(es)" + (knownCrashCount > 0 ? string.Create(CultureInfo.InvariantCulture, $" ({knownCrashCount} known, from Regressions/)") : ""));
+        _corpus.Flush();
         WriteStats();
         return new FuzzerResult
         {
@@ -676,10 +686,10 @@ public sealed class Fuzzer : IDisposable
             return;
         }
 
-        if (_mutantInputToStateQueue.Count > 0 && _stats.InputToStateExecutions <= _executions * InputToStateBudget)
+        if ((_chainedInputToStateQueue.Count > 0 || _mutantInputToStateQueue.Count > 0) && _stats.InputToStateExecutions <= _executions * InputToStateBudget)
         {
-            var pending = _mutantInputToStateQueue.Dequeue();
-            RunInputToState(pending.Parent, pending.Data, readLog: null, pending.Comparisons, MaxMutantInputToStateCandidates);
+            var pending = _chainedInputToStateQueue.Count > 0 ? _chainedInputToStateQueue.Dequeue() : _mutantInputToStateQueue.Dequeue();
+            RunInputToState(pending.Parent, pending.Data, readLog: null, pending.Comparisons, MaxMutantInputToStateCandidates, pending.Depth);
             return;
         }
 
@@ -892,6 +902,7 @@ public sealed class Fuzzer : IDisposable
     private void OnFatalCrash(ReadOnlyMemory<byte> input, CrashInfo crash)
     {
         HandleCrash(input.Span, crash);
+        _corpus.Flush();
         WriteStats();
     }
 
@@ -1049,17 +1060,18 @@ public sealed class Fuzzer : IDisposable
         if (parent is null || comparisons is null || comparisons.Count == 0 || _stage is not null || !MutantInputToState)
             return;
 
-        QueueMutantInputToState(parent, data.ToArray(), comparisons);
+        QueueMutantInputToState(parent, data.ToArray(), comparisons, depth: 0);
     }
 
-    private void QueueMutantInputToState(CorpusEntry parent, byte[] data, List<CmpLogEntry> comparisons)
+    private void QueueMutantInputToState(CorpusEntry parent, byte[] data, List<CmpLogEntry> comparisons, int depth)
     {
-        if (_mutantInputToStateQueue.Count >= MaxMutantInputToStateQueueLength)
+        var queue = depth > 0 ? _chainedInputToStateQueue : _mutantInputToStateQueue;
+        if (queue.Count >= MaxMutantInputToStateQueueLength)
         {
-            _mutantInputToStateQueue.Dequeue();
+            queue.Dequeue();
         }
 
-        _mutantInputToStateQueue.Enqueue((parent, data, comparisons));
+        queue.Enqueue((parent, data, comparisons, depth));
     }
 
     /// <summary>Identifies a comparison by its site and its operands (FNV-1a).</summary>
@@ -1100,7 +1112,13 @@ public sealed class Fuzzer : IDisposable
     /// Replaces the operands of comparisons that come from <paramref name="data"/> (the data of <paramref name="entry"/>, or
     /// a mutant of it) by the other operand.
     /// </summary>
-    private void RunInputToState(CorpusEntry entry, byte[] data, FuzzInputRead[]? readLog, List<CmpLogEntry> comparisons, int maxCandidates)
+    /// <param name="entry">The corpus entry the data comes from.</param>
+    /// <param name="data">The input whose comparisons are <paramref name="comparisons"/>.</param>
+    /// <param name="readLog">The reads of the input, when known.</param>
+    /// <param name="comparisons">The comparisons of the execution of <paramref name="data"/>.</param>
+    /// <param name="maxCandidates">The maximum number of candidates.</param>
+    /// <param name="depth">0 for a corpus entry or a sampled mutant, the number of replacements before for a candidate of a second replacement.</param>
+    private void RunInputToState(CorpusEntry entry, byte[] data, FuzzInputRead[]? readLog, List<CmpLogEntry> comparisons, int maxCandidates, int depth = 0)
     {
         var candidates = InputToState.GetCandidates(data, comparisons, readLog, _maxLength, maxCandidates);
         _stage = InputToStateStage;
@@ -1120,9 +1138,16 @@ public sealed class Fuzzer : IDisposable
                 RunAndProcess(candidates[next++], entry, isSeed: false);
             }
 
-            if (maxCandidates == MaxInputToStateCandidates && MutantInputToState)
+            if (MutantInputToState)
             {
-                QueueSecondOrderInputToState(entry, candidates);
+                if (maxCandidates == MaxInputToStateCandidates)
+                {
+                    QueueSecondOrderInputToState(entry, candidates, SecondOrderInputToStateCandidates, depth: 1);
+                }
+                else if (depth is > 0 and < MaxInputToStateDepth)
+                {
+                    QueueSecondOrderInputToState(entry, candidates, HigherOrderInputToStateCandidates, depth + 1);
+                }
             }
         }
         finally
@@ -1131,14 +1156,14 @@ public sealed class Fuzzer : IDisposable
         }
     }
 
-    /// <summary>Runs some candidates of input-to-state again with the comparison log, and queues them as mutants.</summary>
-    private void QueueSecondOrderInputToState(CorpusEntry entry, List<byte[]> candidates)
+    /// <summary>Runs some candidates of input-to-state again with the comparison log, and queues them as mutants of <paramref name="depth"/>.</summary>
+    private void QueueSecondOrderInputToState(CorpusEntry entry, List<byte[]> candidates, int count, int depth)
     {
-        for (var i = 0; i < SecondOrderInputToStateCandidates && candidates.Count > 0 && !ShouldStop(); i++)
+        for (var i = 0; i < count && candidates.Count > 0 && !ShouldStop(); i++)
         {
             // The candidates follow the order of the comparisons: the last ones come from the deepest comparisons of the
             // execution, the frontier (e.g. a magic value checked after a checksum). Half of them, then random ones.
-            var index = i < SecondOrderInputToStateCandidates / 2 ? candidates.Count - 1 : _random.Next(candidates.Count);
+            var index = i < count / 2 ? candidates.Count - 1 : _random.Next(candidates.Count);
             var candidate = candidates[index];
             candidates[index] = candidates[^1];
             candidates.RemoveAt(candidates.Count - 1);
@@ -1147,7 +1172,7 @@ public sealed class Fuzzer : IDisposable
             _stats.InputToStateExecutions++;
             if (RunAndProcess(candidate, entry, isSeed: false, comparisons) == false && comparisons.Count > 0)
             {
-                QueueMutantInputToState(entry, candidate, comparisons);
+                QueueMutantInputToState(entry, candidate, comparisons, depth);
             }
         }
     }
@@ -1507,7 +1532,8 @@ public sealed class Fuzzer : IDisposable
         _stage = ConcolicStage;
         try
         {
-            var result = agent.Run(entry.Data, RunFlags.Symbolic | RunFlags.TrackReads);
+            var data = entry.Data;
+            var result = agent.Run(data, RunFlags.Symbolic | RunFlags.TrackReads);
             _stats.ConcolicTraces++;
             if (result.IsCrash)
                 return;
@@ -1517,7 +1543,8 @@ public sealed class Fuzzer : IDisposable
                 return;
 
             var reads = agent.Memory.ReadLog.ToArray();
-            var targets = _concolicExplorer!.GetTargets(trace, entry.Data, reads);
+
+            var targets = _concolicExplorer!.GetTargets(trace, data, reads);
             if (targets.Count == 0)
                 return;
 
@@ -1525,7 +1552,6 @@ public sealed class Fuzzer : IDisposable
             var solver = _solver!;
             var timeout = _options.SolverTimeout;
             var maxLength = _maxLength;
-            var data = entry.Data;
             var cancellationToken = _cancellationToken;
             var task = RunInBackground(() =>
             {

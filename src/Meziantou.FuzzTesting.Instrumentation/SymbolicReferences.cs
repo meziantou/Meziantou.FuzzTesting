@@ -24,6 +24,8 @@ internal sealed class SymbolicReferences
         InputString = Create("InputString", v, obj);
         StringChar = Create("StringChar", i32, ElementString, i32, i32);
         DeriveString = Create("DeriveString", v, obj);
+        ParsedInt32 = Create("ParsedInt32", v, i32, i32);
+        TryParsedInt32 = Create("TryParsedInt32", v, i32, i32, i32);
         Copy = Create("Copy", v, i32, i32);
         Clear = Create("Clear", v, i32);
         LoadField = Create("LoadField", v, obj, i32, i32);
@@ -66,6 +68,8 @@ internal sealed class SymbolicReferences
     public MemberReferenceHandle InputString { get; }
     public MemberReferenceHandle StringChar { get; }
     public MemberReferenceHandle DeriveString { get; }
+    public MemberReferenceHandle ParsedInt32 { get; }
+    public MemberReferenceHandle TryParsedInt32 { get; }
     public MemberReferenceHandle Copy { get; }
     public MemberReferenceHandle Clear { get; }
     public MemberReferenceHandle LoadField { get; }

@@ -377,8 +377,31 @@ internal sealed class SymbolicInstrumenter
         {
             after.AddRange([ILCode.Dup(), Call(_hooks.DeriveString)]);
         }
+        else if (!isNewobj && TypeNameProvider.GetFullName(reader, called.DeclaringType) == "System.Int32")
+        {
+            // int.Parse(string...): the result derives from the digits of a string of the input
+            if (called.Name == "Parse" && returnType == StackType.Int32)
+            {
+                after.AddRange([ILCode.Dup(), Ldc(firstSlot), Call(_hooks.ParsedInt32)]);
+            }
+            else if (called.Name == "TryParse" && returnType == StackType.Int32 && GetOutLocal(instruction) is { } local)
+            {
+                after.AddRange([ILCode.Dup(), ILInstruction.LoadLocal(local), Ldc(_argumentCount + local), Call(_hooks.TryParsedInt32)]);
+            }
+        }
 
         After(instruction, [.. after]);
+    }
+
+    /// <summary>The local of the <c>out</c> argument of a call (the last argument), when it is loaded right before the call with <c>ldloca</c>.</summary>
+    private int? GetOutLocal(ILInstruction call)
+    {
+        var previous = _method.GetOriginalPrevious(call);
+        if (previous is null || previous.OpCode is not (ILOpCode.Ldloca or ILOpCode.Ldloca_s) || _method.IsPrefixed(call))
+            return null;
+
+        // The out argument of the Int32.TryParse overloads is an int
+        return ILCode.GetVariableIndex(previous);
     }
 
     private void RewriteField(ILInstruction instruction, StackType[] stack)

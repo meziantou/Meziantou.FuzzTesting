@@ -206,6 +206,40 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     }
 
     [Fact]
+    public void Json_WithInstrumentedSystemTextJson_IsRecorded()
+    {
+        // With --include System.Text.Json, the target loads an instrumented copy: the JSON wrappers are loaded in the same
+        // context (Meziantou.FuzzTesting.Runtime.Json) and take its types
+        var root = Directory.CreateTempSubdirectory("fuzz-json-").FullName;
+        try
+        {
+            var input = Path.Combine(root, "in");
+            var output = Path.Combine(root, "out");
+            Directory.CreateDirectory(input);
+            var samples = typeof(LookupSamples).Assembly.Location;
+            File.Copy(samples, Path.Combine(input, "Samples.Targets.dll"));
+            var options = new InstrumentationOptions();
+            options.Include.Add("System.Text.Json");
+            options.FrameworkDirectories.Add(Path.GetDirectoryName(typeof(object).Assembly.Location)!);
+            new AssemblyInstrumenter().InstrumentDirectory(input, output, options);
+
+            var context = new Core.TargetLoadContext(Path.Combine(output, "Samples.Targets.dll"));
+            var assembly = context.LoadFromAssemblyPath(Path.Combine(output, "Samples.Targets.dll"));
+            CmpLogHeader.Reset(_cmpLog);
+            assembly.GetType(typeof(LookupSamples).FullName!)!.GetMethod(nameof(LookupSamples.Json))!.Invoke(null, ["nam"]);
+
+            Assert.EndsWith(Path.Combine("out", "System.Text.Json.dll"), context.Assemblies.Single(a => a.GetName().Name == "System.Text.Json").Location, StringComparison.Ordinal);
+            Assert.Contains(context.Assemblies, a => a.GetName().Name == "Meziantou.FuzzTesting.Runtime.Json");
+            var json = CmpLogHeader.ReadEntries(_cmpLog).Where(e => e.Kind == CmpKind.JsonProperty).ToList();
+            Assert.Contains(json, e => Text(e.GetOperand1()) == "nam" && Text(e.GetOperand2()) == "name");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Parse_RecordsValuesThatParse()
     {
         var entries = RunLookup(nameof(LookupSamples.Parsing), "x", out _);
@@ -223,8 +257,8 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
         // JsonDocument accepts invalid UTF-8 in property names; reading such a name as a string throws
         using var document = System.Text.Json.JsonDocument.Parse(new byte[] { (byte)'{', (byte)'"', (byte)'a', 0xA8, (byte)'"', (byte)':', (byte)'1', (byte)'}' });
         CmpLogHeader.Reset(_cmpLog);
-        Assert.False(CmpLog.JsonElementTryGetProperty(document.RootElement, "name", out _, 1));
-        Assert.Throws<KeyNotFoundException>(() => CmpLog.JsonElementGetProperty(document.RootElement, "name", 1));
+        Assert.False(CmpLogJson.JsonElementTryGetProperty(document.RootElement, "name", out _, 1));
+        Assert.Throws<KeyNotFoundException>(() => CmpLogJson.JsonElementGetProperty(document.RootElement, "name", 1));
         Assert.Contains(CmpLogHeader.ReadEntries(_cmpLog), e => Text(e.GetOperand2()) == "\"name\":");
     }
 

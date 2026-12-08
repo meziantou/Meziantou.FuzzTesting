@@ -6,8 +6,8 @@ Measures whether a change of the fuzzing strategies (mutations, scheduling, solv
 
 [`benchmark.json`](benchmark.json) lists the targets of [`FuzzBench.Targets`](FuzzBench.Targets) (the name doesn't start with `Meziantou.FuzzTesting`, whose assemblies are never instrumented):
 
-- **Coverage targets** (`LibraryTargets`): open-source parsers, of text formats (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning) and binary formats (Google.Protobuf, System.Formats.Cbor, MessagePack), instrumented with `--include`. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
-- **Bug targets** (`PlantedBugs`): a bug behind a condition that each strategy of the fuzzer is meant to solve: a magic string compared in pieces (`Version`), a sequence of keywords found in a hash table (`KeywordSequence`), conditions in several sections of a file (`Ini`), a property of a nested JSON object with a seed (`JsonProperty`), a checksum (`Checksum`), affine conditions on bytes (`AffineBytes`), two equations on two integers (`CoupledEquations`), a state machine whose progress is in an enum, not in the code that runs (`TransactionStateMachine`), equations on the characters of a key and a value split from a string (`KeyValueEquations`). The score is the number of executions to find the bug, at most the budget of the target.
+- **Coverage targets** (`LibraryTargets`): open-source parsers, of text formats (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning) and binary formats (Google.Protobuf, System.Formats.Cbor, MessagePack, and System.Formats.Asn1, an assembly of the shared framework), instrumented with `--include`. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
+- **Bug targets** (`PlantedBugs`): a bug behind a condition that each strategy of the fuzzer is meant to solve: a magic string compared in pieces (`Version`), a sequence of keywords found in a hash table (`KeywordSequence`), conditions in several sections of a file (`Ini`), a property of a nested JSON object with a seed (`JsonProperty`), a checksum (`Checksum`), affine conditions on bytes (`AffineBytes`), two equations on two integers (`CoupledEquations`), a state machine whose progress is in an enum, not in the code that runs (`TransactionStateMachine`), equations on the characters of a key and a value split from a string (`KeyValueEquations`), equations on two numbers parsed from text with `int.TryParse` (`ParsedEquations`). The score is the number of executions to find the bug, at most the budget of the target.
 
 A fixed number of executions, rather than a duration, makes the results independent of the load of the machine. The executions per second are reported, but they depend on the load.
 
@@ -49,8 +49,9 @@ To compare strategies without rebuilding, the engine reads these environment var
 | --- | --- |
 | `MEZIANTOU_FUZZ_RARITY` | `sqrt` (default), `log`, `off`: the weight of the corpus entries that reach rare edges |
 | `MEZIANTOU_FUZZ_MUTATORS` | `uniform`: choose the mutators uniformly, instead of by their rate of success |
-| `MEZIANTOU_FUZZ_MUTANT_I2S` | `off`: input-to-state only on the new corpus entries (not on the sampled mutants, nor the second replacement) |
+| `MEZIANTOU_FUZZ_MUTANT_I2S` | `off`: input-to-state only on the new corpus entries (not on the sampled mutants, nor the chained replacements) |
 | `MEZIANTOU_FUZZ_TEXT` | `off`: don't use the mutators of text inputs (`SpliceLines`, `EditLines`, `Tokens`) |
+| `MEZIANTOU_FUZZ_COUNTERS` | `off`: don't use the values of the counters (`int` locals incremented by one) as coverage (read by the agent) |
 
 ## Results
 
@@ -68,7 +69,10 @@ macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, Decem
 | State transitions, text mutators, symbolic strings, faster batch triage (together) | +4.6 % (better on 6 targets, worse on none: TOML +16 %, JavaScript +13 %, Markdown +5 %, JSON +5 %); 12 % fewer executions per second, mostly from the longer inputs the text mutators build | 34/45 bugs found (22 before): `TransactionStateMachine` 5/5 in ~120,000 executions, `KeyValueEquations` 4/5 in ~220,000 (both never before), `Version` ~1.8× faster |
 | Text mutators (`MEZIANTOU_FUZZ_TEXT=off` against the row above) | +4.4 % (TOML +17 %, JavaScript +15 %, JSON +8 %) | `TransactionStateMachine` ~3× faster, `Version` ~2× faster |
 | State transitions without the 16 slots per variable | −14 % on Markdown, −19 % on JavaScript (a third of the executions per second left) | Same |
+| Counters, 16 slots per value profile site, `int.Parse` in concolic execution, input-to-state chained 3 times, background corpus writes (together, 3 seeds, two runs for the bugs) | +1.4 % (better on 3 targets, worse on 1: JSON +6 %, Cbor +6 %, Markdown +3 %, Asn1 −2 %); executions per second unchanged | 50/60 bugs found (38 before): `ParsedEquations` 3/3 in ~208,000 executions (never before), `Checksum` 5/6 (1/6), `KeywordSequence` 4/6 (1/6), `Ini` 2/6 (0/6) |
+| Counters (`MEZIANTOU_FUZZ_COUNTERS=off` against the row above) | +0.5 % (JSON +8 %, HTML +3 %, JavaScript −2 %, Protobuf −2.5 %); 10 % fewer executions per second | `KeywordSequence` 2/3 (0/3 without them) |
+| Value profile with 16 slots per site (`--value-profile`, off by default) | −3.8 % (−7.3 % before the slots) | `KeywordSequence` 1/3, like without it |
 
-`KeywordSequence` is not found by any configuration in 2,000,000 executions, and `Ini` rarely (1/5 seeds). In `KeywordSequence`, the progress through the keywords is not visible in the coverage: the same blocks count the matches, so `begin into begin` has the features of `begin transaction`, and the progress is in an `int`, not in a state variable. In `Ini`, the last condition combines values of two sections, and an input that has both brings no new coverage until the values are right. They are left as goals.
+`KeywordSequence` and `Ini` are not found on every seed in 2,000,000 executions. In `KeywordSequence`, the progress through the keywords is in an `int` counter: the counters make each step new coverage, but the search for the next keyword in a hash table still takes hundreds of thousands of executions. In `Ini`, the last condition combines values of two sections, and an input that has both brings no new coverage until the values are right. They are left as goals.
 
 [SharpFuzz comparison](sharpfuzz/README.md): the same targets with SharpFuzz and libFuzzer, in a Linux container.

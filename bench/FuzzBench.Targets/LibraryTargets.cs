@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Formats.Cbor;
 using Acornima;
 using Google.Protobuf;
@@ -129,6 +130,64 @@ public static class LibraryTargets
         }
         catch (Exception)
         {
+        }
+    }
+
+    /// <summary>
+    /// ASN.1 BER, every value read with its tag (System.Formats.Asn1). The assembly comes from the shared framework: with
+    /// <c>--include System.Formats.Asn1</c>, the framework copy is instrumented and loaded instead.
+    /// </summary>
+    [FuzzTarget(MaxLength = 1024)]
+    [FuzzSeed(0x30, 0x13, 0x02, 0x01, 0x05, 0x06, 0x03, 0x2A, 0x03, 0x04, 0x0C, 0x03, 0x61, 0x62, 0x63, 0xA0, 0x04, 0x01, 0x01, 0xFF, 0x05, 0x00)]
+    public static void Asn1(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            ReadAsn1(new AsnReader(data.ToArray(), AsnEncodingRules.BER), depth: 0);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static void ReadAsn1(AsnReader reader, int depth)
+    {
+        while (reader.HasData)
+        {
+            var tag = reader.PeekTag();
+            if (tag.TagClass != TagClass.Universal)
+            {
+                if (tag.IsConstructed && depth < 16)
+                {
+                    ReadAsn1(reader.ReadSequence(tag), depth + 1);
+                }
+                else
+                {
+                    _ = reader.ReadEncodedValue();
+                }
+
+                continue;
+            }
+
+            switch ((UniversalTagNumber)tag.TagValue)
+            {
+                case UniversalTagNumber.Sequence when depth < 16: ReadAsn1(reader.ReadSequence(), depth + 1); break;
+                case UniversalTagNumber.Set when depth < 16: ReadAsn1(reader.ReadSetOf(skipSortOrderValidation: true), depth + 1); break;
+                case UniversalTagNumber.Boolean: _ = reader.ReadBoolean(); break;
+                case UniversalTagNumber.Integer: _ = reader.ReadInteger(); break;
+                case UniversalTagNumber.Enumerated: _ = reader.ReadEnumeratedBytes(); break;
+                case UniversalTagNumber.BitString: _ = reader.ReadBitString(out _); break;
+                case UniversalTagNumber.OctetString: _ = reader.ReadOctetString(); break;
+                case UniversalTagNumber.Null: reader.ReadNull(); break;
+                case UniversalTagNumber.ObjectIdentifier: _ = reader.ReadObjectIdentifier(); break;
+                case UniversalTagNumber.UtcTime: _ = reader.ReadUtcTime(); break;
+                case UniversalTagNumber.GeneralizedTime: _ = reader.ReadGeneralizedTime(); break;
+                case UniversalTagNumber.UTF8String or UniversalTagNumber.PrintableString or UniversalTagNumber.IA5String or UniversalTagNumber.BMPString
+                    or UniversalTagNumber.T61String or UniversalTagNumber.VisibleString or UniversalTagNumber.NumericString or UniversalTagNumber.UniversalString:
+                    _ = reader.ReadCharacterString((UniversalTagNumber)tag.TagValue);
+                    break;
+                default: _ = reader.ReadEncodedValue(); break;
+            }
         }
     }
 

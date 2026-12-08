@@ -15,6 +15,7 @@ internal sealed class RuntimeReferences
 
     private readonly RewriteContext _context;
     private readonly TypeReferenceHandle _cmpLogType;
+    private TypeReferenceHandle _cmpLogJsonType;
     private readonly Dictionary<string, MemberReferenceHandle> _cmpLogMethods = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MethodSpecificationHandle> _cmpLogMethodSpecifications = new(StringComparer.Ordinal);
 
@@ -32,6 +33,7 @@ internal sealed class RuntimeReferences
         CoverageHit = CreateStatic(coverageType, traceBlocks ? "HitTraced" : "Hit", ElementVoid, ElementInt32);
         StateTransition = CreateStatic(coverageType, "StateTransition", ElementVoid, ElementInt32, ElementInt32, ElementInt32);
         StateTransitionTo = CreateStatic(coverageType, "StateTransitionTo", ElementVoid, ElementInt32, ElementInt32, ElementInt32);
+        Counter = CreateStatic(coverageType, "Counter", ElementVoid, ElementInt32, ElementInt32);
 
         _cmpLogType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "CmpLog");
         Compare4 = CreateStatic(_cmpLogType, "Compare4", ElementVoid, ElementInt32, ElementInt32, ElementInt32, ElementInt32);
@@ -59,6 +61,9 @@ internal sealed class RuntimeReferences
     /// <summary><c>Coverage.StateTransitionTo(value, previous, variable)</c>.</summary>
     public MemberReferenceHandle StateTransitionTo { get; }
 
+    /// <summary><c>Coverage.Counter(value, variable)</c>.</summary>
+    public MemberReferenceHandle Counter { get; }
+
     public MemberReferenceHandle Compare4 { get; }
 
     public MemberReferenceHandle Compare8 { get; }
@@ -69,13 +74,13 @@ internal sealed class RuntimeReferences
 
     public MemberReferenceHandle InstrumentedAttributeConstructor { get; }
 
-    /// <summary>A static method of CmpLog. The types of the signature must be in the scope of the module.</summary>
-    public MemberReferenceHandle GetOrAddCmpLogMethod(string name, BlobBuilder signature)
+    /// <summary>A static method of CmpLog (or of CmpLogJson). The types of the signature must be in the scope of the module.</summary>
+    public MemberReferenceHandle GetOrAddCmpLogMethod(string name, BlobBuilder signature, bool json = false)
     {
-        var key = name + ":" + Convert.ToHexString(signature.ToArray());
+        var key = (json ? "json:" : "") + name + ":" + Convert.ToHexString(signature.ToArray());
         if (!_cmpLogMethods.TryGetValue(key, out var handle))
         {
-            handle = _context.AddMemberReference(_cmpLogType, name, signature);
+            handle = _context.AddMemberReference(json ? GetCmpLogJsonType() : _cmpLogType, name, signature);
             _cmpLogMethods.Add(key, handle);
         }
 
@@ -95,6 +100,24 @@ internal sealed class RuntimeReferences
         }
 
         return handle;
+    }
+
+    /// <summary>CmpLogJson, in Meziantou.FuzzTesting.Runtime.Json (referenced only by the modules calling System.Text.Json).</summary>
+    private TypeReferenceHandle GetCmpLogJsonType()
+    {
+        if (_cmpLogJsonType.IsNil)
+        {
+            var assemblyName = typeof(Runtime.CmpLogJson).Assembly.GetName();
+            var assembly = _context.FindAssemblyReference(assemblyName.Name!);
+            if (assembly.IsNil)
+            {
+                assembly = _context.AddAssemblyReference(assemblyName.Name!, assemblyName.Version!);
+            }
+
+            _cmpLogJsonType = _context.AddTypeReference(assembly, RuntimeNamespace, "CmpLogJson");
+        }
+
+        return _cmpLogJsonType;
     }
 
     internal MemberReferenceHandle CreateStatic(EntityHandle declaringType, string name, byte returnType, params byte[] parameterTypes)

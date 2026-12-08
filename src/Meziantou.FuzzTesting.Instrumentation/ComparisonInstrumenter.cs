@@ -127,13 +127,15 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         _ => CmpKind.Unknown,
     };
 
-    /// <summary>Returns the CmpLog wrapper replacing a call, or <see langword="null"/>.</summary>
-    /// <summary>The assemblies of the types in the signatures of the CmpLog wrappers (e.g. <c>System.Text.Json</c> for the JSON wrappers).</summary>
-    internal static IEnumerable<string> GetWrapperAssemblies() => RedirectedMethods.Values.SelectMany(wrapper => GetWrapperAssemblies(wrapper.Name)).Distinct(StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// The assemblies of the types in the signatures of the wrappers of the shared runtime (e.g. <c>System.Text.RegularExpressions</c>).
+    /// The JSON wrappers are not shared: they are loaded in the context of the target and bind to its System.Text.Json.
+    /// </summary>
+    internal static IEnumerable<string> GetWrapperAssemblies() => RedirectedMethods.Values.Where(wrapper => !wrapper.Json).SelectMany(wrapper => GetWrapperAssemblies(wrapper.Name)).Distinct(StringComparer.OrdinalIgnoreCase);
 
     private static bool UsesIsolatedAssembly(Wrapper wrapper, ISet<string>? isolatedAssemblies)
     {
-        if (isolatedAssemblies is null || isolatedAssemblies.Count == 0)
+        if (wrapper.Json || isolatedAssemblies is null || isolatedAssemblies.Count == 0)
             return false;
 
         foreach (var assembly in GetWrapperAssemblies(wrapper.Name))
@@ -411,28 +413,28 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         Add(E, "TryParse", false, "*", [S, "T&"], nameof(CmpLog.EnumTryParseGeneric), WrapperKind.GenericMethod);
         Add(E, "TryParse", false, "*", [S, B, "T&"], nameof(CmpLog.EnumTryParseGenericIgnoreCase), WrapperKind.GenericMethod);
 
-        // System.Text.Json
+        // System.Text.Json: wrappers in Meziantou.FuzzTesting.Runtime.Json, loaded with the System.Text.Json of the target
         const string Reader = "System.Text.Json.Utf8JsonReader";
         const string Element = "System.Text.Json.JsonElement";
-        Add(Reader, "ValueTextEquals", true, null, [S], nameof(CmpLog.JsonReaderValueTextEquals), valueType: true);
-        Add(Reader, "ValueTextEquals", true, null, [ROSChar], nameof(CmpLog.JsonReaderValueTextEqualsChars), valueType: true);
-        Add(Reader, "ValueTextEquals", true, null, [ROSByte], nameof(CmpLog.JsonReaderValueTextEqualsBytes), valueType: true);
-        Add(Element, "TryGetProperty", true, null, [S, Element + "&"], nameof(CmpLog.JsonElementTryGetProperty), valueType: true);
-        Add(Element, "TryGetProperty", true, null, [ROSChar, Element + "&"], nameof(CmpLog.JsonElementTryGetPropertyChars), valueType: true);
-        Add(Element, "TryGetProperty", true, null, [ROSByte, Element + "&"], nameof(CmpLog.JsonElementTryGetPropertyBytes), valueType: true);
-        Add(Element, "GetProperty", true, null, [S], nameof(CmpLog.JsonElementGetProperty), valueType: true);
-        Add(Element, "GetProperty", true, null, [ROSChar], nameof(CmpLog.JsonElementGetPropertyChars), valueType: true);
-        Add(Element, "GetProperty", true, null, [ROSByte], nameof(CmpLog.JsonElementGetPropertyBytes), valueType: true);
-        Add("System.Text.Json.Nodes.JsonNode", "get_Item", true, null, [S], nameof(CmpLog.JsonNodeGetItem));
-        Add("System.Text.Json.Nodes.JsonObject", "TryGetPropertyValue", true, null, [S, "System.Text.Json.Nodes.JsonNode&"], nameof(CmpLog.JsonObjectTryGetPropertyValue));
-        Add("System.Text.Json.Nodes.JsonObject", "ContainsKey", true, null, [S], nameof(CmpLog.JsonObjectContainsKey));
+        Add(Reader, "ValueTextEquals", true, null, [S], nameof(CmpLogJson.JsonReaderValueTextEquals), valueType: true, json: true);
+        Add(Reader, "ValueTextEquals", true, null, [ROSChar], nameof(CmpLogJson.JsonReaderValueTextEqualsChars), valueType: true, json: true);
+        Add(Reader, "ValueTextEquals", true, null, [ROSByte], nameof(CmpLogJson.JsonReaderValueTextEqualsBytes), valueType: true, json: true);
+        Add(Element, "TryGetProperty", true, null, [S, Element + "&"], nameof(CmpLogJson.JsonElementTryGetProperty), valueType: true, json: true);
+        Add(Element, "TryGetProperty", true, null, [ROSChar, Element + "&"], nameof(CmpLogJson.JsonElementTryGetPropertyChars), valueType: true, json: true);
+        Add(Element, "TryGetProperty", true, null, [ROSByte, Element + "&"], nameof(CmpLogJson.JsonElementTryGetPropertyBytes), valueType: true, json: true);
+        Add(Element, "GetProperty", true, null, [S], nameof(CmpLogJson.JsonElementGetProperty), valueType: true, json: true);
+        Add(Element, "GetProperty", true, null, [ROSChar], nameof(CmpLogJson.JsonElementGetPropertyChars), valueType: true, json: true);
+        Add(Element, "GetProperty", true, null, [ROSByte], nameof(CmpLogJson.JsonElementGetPropertyBytes), valueType: true, json: true);
+        Add("System.Text.Json.Nodes.JsonNode", "get_Item", true, null, [S], nameof(CmpLogJson.JsonNodeGetItem), json: true);
+        Add("System.Text.Json.Nodes.JsonObject", "TryGetPropertyValue", true, null, [S, "System.Text.Json.Nodes.JsonNode&"], nameof(CmpLogJson.JsonObjectTryGetPropertyValue), json: true);
+        Add("System.Text.Json.Nodes.JsonObject", "ContainsKey", true, null, [S], nameof(CmpLogJson.JsonObjectContainsKey), json: true);
         const string Serializer = "System.Text.Json.JsonSerializer";
         const string JsonOptions = "System.Text.Json.JsonSerializerOptions";
         const string JsonTypeInfo = "System.Text.Json.Serialization.Metadata.JsonTypeInfo`1<T>";
-        Add(Serializer, "Deserialize", false, "*", [S, JsonOptions], nameof(CmpLog.JsonDeserialize), WrapperKind.GenericMethod);
-        Add(Serializer, "Deserialize", false, "*", [ROSByte, JsonOptions], nameof(CmpLog.JsonDeserializeBytes), WrapperKind.GenericMethod);
-        Add(Serializer, "Deserialize", false, "*", [S, JsonTypeInfo], nameof(CmpLog.JsonDeserializeTypeInfo), WrapperKind.GenericMethod);
-        Add(Serializer, "Deserialize", false, "*", [ROSByte, JsonTypeInfo], nameof(CmpLog.JsonDeserializeBytesTypeInfo), WrapperKind.GenericMethod);
+        Add(Serializer, "Deserialize", false, "*", [S, JsonOptions], nameof(CmpLogJson.JsonDeserialize), WrapperKind.GenericMethod, json: true);
+        Add(Serializer, "Deserialize", false, "*", [ROSByte, JsonOptions], nameof(CmpLogJson.JsonDeserializeBytes), WrapperKind.GenericMethod, json: true);
+        Add(Serializer, "Deserialize", false, "*", [S, JsonTypeInfo], nameof(CmpLogJson.JsonDeserializeTypeInfo), WrapperKind.GenericMethod, json: true);
+        Add(Serializer, "Deserialize", false, "*", [ROSByte, JsonTypeInfo], nameof(CmpLogJson.JsonDeserializeBytesTypeInfo), WrapperKind.GenericMethod, json: true);
 
         // Parsing with formats
         const string Provider = "System.IFormatProvider";
@@ -489,9 +491,9 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         Add("System.Linq.Enumerable", "SequenceEqual", false, "System.Byte", ["System.Collections.Generic.IEnumerable`1<T>", "System.Collections.Generic.IEnumerable`1<T>"], nameof(CmpLog.EnumerableBytesSequenceEqual));
         return result;
 
-        void Add(string type, string name, bool hasThis, string? genericArgument, string[] parameters, string wrapper, WrapperKind kind = WrapperKind.Simple, bool valueType = false)
+        void Add(string type, string name, bool hasThis, string? genericArgument, string[] parameters, string wrapper, WrapperKind kind = WrapperKind.Simple, bool valueType = false, bool json = false)
         {
-            result.Add(GetKey(type, name, hasThis, genericArgument, parameters), new Wrapper(wrapper, kind, valueType));
+            result.Add(GetKey(type, name, hasThis, genericArgument, parameters), new Wrapper(wrapper, kind, valueType, json));
         }
     }
 
@@ -565,7 +567,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         }
 
         signature.WriteByte(SignatureBlob.ElementInt32);
-        var reference = method.References.GetOrAddCmpLogMethod(wrapper.Name, signature);
+        var reference = method.References.GetOrAddCmpLogMethod(wrapper.Name, signature, wrapper.Json);
         if (instantiation is null)
             return reference;
 
@@ -691,4 +693,8 @@ internal enum WrapperKind
 }
 
 /// <summary>A CmpLog wrapper. <paramref name="ValueType"/>: the declaring type is a value type (the instance is passed by reference).</summary>
-internal sealed record Wrapper(string Name, WrapperKind Kind, bool ValueType);
+/// <param name="Name">Name of the static wrapper method.</param>
+/// <param name="Kind">How the wrapper is generic.</param>
+/// <param name="ValueType">The declaring type is a value type (the instance is passed by reference).</param>
+/// <param name="Json">The wrapper is a method of <c>CmpLogJson</c> (Meziantou.FuzzTesting.Runtime.Json) rather than <c>CmpLog</c>.</param>
+internal sealed record Wrapper(string Name, WrapperKind Kind, bool ValueType, bool Json = false);

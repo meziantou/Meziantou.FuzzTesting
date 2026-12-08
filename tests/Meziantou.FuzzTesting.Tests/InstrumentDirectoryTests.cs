@@ -130,9 +130,8 @@ public sealed class InstrumentDirectoryTests : IDisposable
             Assert.Equal(CorFlags.ILOnly, peReader.PEHeaders.CorHeader!.Flags & (CorFlags.ILOnly | CorFlags.ILLibrary));
         }
 
-        // The JSON wrappers take the types of the shared System.Text.Json: the calls to the instrumented copy are not redirected
-        Assert.DoesNotContain(LoadMap("System.Text.Json").Comparisons, point => point.Kind?.StartsWith("Utf8JsonReader.", StringComparison.Ordinal) == true);
-        Assert.DoesNotContain(LoadMap("Samples.Targets").Comparisons, point => point.Kind?.StartsWith("Utf8JsonReader.", StringComparison.Ordinal) == true);
+        // The JSON wrappers are loaded in the context of the target and bind to the instrumented copy: the calls are still redirected
+        Assert.Contains(LoadMap("Samples.Targets").Comparisons, point => point.Kind?.StartsWith("Utf8JsonReader.", StringComparison.Ordinal) == true);
     }
 
     [Fact]

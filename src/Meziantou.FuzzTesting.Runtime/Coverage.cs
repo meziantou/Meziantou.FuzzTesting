@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Meziantou.FuzzTesting.Runtime;
@@ -61,6 +62,26 @@ public static unsafe class Coverage
 
     /// <summary>The number of extra features a state variable can set: more transitions share them.</summary>
     private const uint StateSlotsPerVariable = 16;
+
+    /// <summary>
+    /// Records the value of a counter (an <c>int</c> local incremented by <c>x++</c>) as an extra feature, like the
+    /// annotations of IJON: 1 to 8, then by powers of 2. A counter that counts the keywords of a sequence found so far
+    /// shows the progress of an input, where the code that runs is the same for every keyword.
+    /// </summary>
+    /// <param name="value">The value of the counter after the increment.</param>
+    /// <param name="variable">The id of the counter.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Counter(int value, int variable)
+    {
+        if (value <= 0 || CountersDisabled)
+            return;
+
+        var bucket = value <= 8 ? (uint)value : Math.Min(8u + (uint)BitOperations.Log2((uint)value - 1) - 2, StateSlotsPerVariable - 1);
+        SetExtraFeature((Mix((uint)variable) & ~(StateSlotsPerVariable - 1)) | bucket);
+    }
+
+    // Experiment switch of the benchmark (bench/README.md), read in the agent
+    private static readonly bool CountersDisabled = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_COUNTERS") == "off";
 
     /// <summary><see cref="StateTransition"/> with the value first, the order of the stack for a local or a static field.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

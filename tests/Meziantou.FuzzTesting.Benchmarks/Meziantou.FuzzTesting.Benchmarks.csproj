@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Runtime\Meziantou.FuzzTesting.Runtime.csproj" />
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Runtime.Json\Meziantou.FuzzTesting.Runtime.Json.csproj" />
   </ItemGroup>
 </Project>

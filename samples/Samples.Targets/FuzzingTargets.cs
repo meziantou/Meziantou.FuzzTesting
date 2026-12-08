@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Meziantou.FuzzTesting;
 
@@ -143,6 +144,27 @@ public static class FuzzingTargets
                     throw new InvalidOperationException("Found the string equations solution");
             }
         }
+    }
+
+    /// <summary>
+    /// Two equations on numbers parsed from the input: the operands are computed from the digits, so input-to-state
+    /// doesn't find them; concolic execution solves them on the digits (<c>int.Parse</c> is modeled).
+    /// </summary>
+    [FuzzTarget]
+    [FuzzSeed("1000,2000")]
+    public static void ParsedEquations(FuzzInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var parts = input.ReadRemainingString().Split(',');
+        if (parts.Length != 2 || !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var b))
+            return;
+
+        if (parts[0].Length is 0 or > 9 || !parts[0].All(char.IsAsciiDigit))
+            return;
+
+        var a = int.Parse(parts[0], CultureInfo.InvariantCulture);
+        if (a + b == 5555 && a - b == 3087)
+            throw new InvalidOperationException("Found the parsed equations solution");
     }
 
     /// <summary>A switch on a value read from the input.</summary>

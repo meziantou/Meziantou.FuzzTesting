@@ -21,6 +21,9 @@ public static unsafe class Symbolic
     private const int MaxFrames = 1_000_000;
     private const int MaxTrackedStrings = 64;
 
+    // int.Parse: at most 9 digits, so the number doesn't overflow
+    private const int MaxParsedDigits = 9;
+
     private static readonly SymbolicTraceHeader* DummyTrace = CreateDummyTrace();
     private static SymbolicTraceHeader* s_trace = DummyTrace;
 
@@ -261,17 +264,78 @@ public static unsafe class Symbolic
         var node = 0;
         if (state.Strings.TryGetValue(s, out var shadow) && index < shadow.Tracked)
         {
-            shadow.Nodes ??= new int[shadow.Tracked];
-            node = shadow.Nodes[index];
-            if (node == 0)
-            {
-                node = Resize(NewNode(SymbolicOp.Variable, 16, left: shadow.Offset + index, right: value, value: shadow.ReadIndex), 32, signed: false);
-                shadow.Nodes[index] = node;
-            }
+            node = GetCharacterNode(shadow, index, value);
         }
 
         state.Set(slot, node);
         return value;
+    }
+
+    /// <summary>The expression of the character <paramref name="index"/> of a string of the input (created on first use).</summary>
+    private static int GetCharacterNode(StringShadow shadow, int index, char value)
+    {
+        shadow.Nodes ??= new int[shadow.Tracked];
+        var node = shadow.Nodes[index];
+        if (node == 0)
+        {
+            node = Resize(NewNode(SymbolicOp.Variable, 16, left: shadow.Offset + index, right: value, value: shadow.ReadIndex), 32, signed: false);
+            shadow.Nodes[index] = node;
+        }
+
+        return node;
+    }
+
+    /// <summary>
+    /// Called after <c>int.Parse</c> with its result: when it is the value of a string of the input made of decimal digits
+    /// (the most recent such string), the result is a <see cref="SymbolicOp.ParsedNumber"/> node. Then a condition on the
+    /// parsed number is solved on the number, and the solution is written as text in place of its digits.
+    /// </summary>
+    public static void ParsedInt32(int value, int slot)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(slot, state.RecentStrings.Count == 0 ? 0 : CreateParsedNumber(state, value));
+    }
+
+    /// <summary><see cref="ParsedInt32"/> after <c>int.TryParse</c>: <paramref name="slot"/> is the slot of the local of the <c>out</c> argument.</summary>
+    public static void TryParsedInt32(int success, int value, int slot)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        state.Set(slot, success == 0 || state.RecentStrings.Count == 0 ? 0 : CreateParsedNumber(state, value));
+    }
+
+    private static int CreateParsedNumber(State state, int value)
+    {
+        for (var i = state.RecentStrings.Count - 1; i >= 0; i--)
+        {
+            var text = state.RecentStrings[i];
+            var shadow = state.Strings[text];
+            if (text.Length is 0 or > MaxParsedDigits || shadow.Tracked < text.Length || !IsNumber(text, value))
+                continue;
+
+            return NewNode(SymbolicOp.ParsedNumber, 32, left: shadow.Offset, right: text.Length, value: shadow.ReadIndex);
+        }
+
+        return 0;
+
+        static bool IsNumber(string text, int value)
+        {
+            var number = 0;
+            foreach (var c in text)
+            {
+                if (!char.IsAsciiDigit(c))
+                    return false;
+
+                number = (number * 10) + (c - '0');
+            }
+
+            return number == value;
+        }
     }
 
     /// <summary>

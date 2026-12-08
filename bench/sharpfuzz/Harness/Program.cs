@@ -27,6 +27,7 @@ ReadOnlySpanAction target = args[0] switch
             PlantedBugs.CoupledEquations(BinaryPrimitives.ReadInt32LittleEndian(s), BinaryPrimitives.ReadInt32LittleEndian(s[4..]));
     },
     "PlantedBugs.KeyValueEquations" => s => PlantedBugs.KeyValueEquations(new FuzzInput(s.ToArray())),
+    "PlantedBugs.ParsedEquations" => s => PlantedBugs.ParsedEquations(new FuzzInput(s.ToArray())),
     _ => throw new ArgumentException("Unknown target " + args[0]),
 };
 

@@ -9,8 +9,8 @@ namespace Meziantou.FuzzTesting.Runtime;
 // The wrappers are generic over the type arguments of the collection; they are only used when the key type is string.
 public static partial class CmpLog
 {
-    private const int MaxKeyCandidates = 4;
-    private const int MaxEnumeratedKeys = 4096;
+    internal const int MaxKeyCandidates = 4;
+    internal const int MaxEnumeratedKeys = 4096;
 
     private static readonly ConcurrentDictionary<int, int> RotationPositions = new();
 
@@ -445,7 +445,7 @@ public static partial class CmpLog
     }
 
     /// <summary>Returns <paramref name="count"/> items, starting after the items returned by the previous call for the site.</summary>
-    private static IEnumerable<T> Rotate<T>(IReadOnlyList<T> items, int site, int count)
+    internal static IEnumerable<T> Rotate<T>(IReadOnlyList<T> items, int site, int count)
     {
         if (items.Count == 0)
             yield break;

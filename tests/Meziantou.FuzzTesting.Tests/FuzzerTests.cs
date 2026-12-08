@@ -833,6 +833,35 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void ParsedEquations_IsFound_WithConcolicExecution()
+    {
+        // int.Parse and int.TryParse are modeled: the solver works on the digits
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true, "FuzzingTargets.ParsedEquations", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the parsed equations solution", Assert.Single(result.Crashes).Crash.Message);
+    }
+
+    [Fact]
+    public void ParsedEquations_IsNotFound_WithoutConcolicExecution()
+    {
+        var options = CreateConcolicOptions(concolic: false, "FuzzingTargets.ParsedEquations", maxExecutions: 100_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            AutoConcolic = false,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+    }
+
+    [Fact]
     public void CoupledEquations_IsNotFound_WithoutConcolicExecution()
     {
         var result = Fuzzer.Run(CreateConcolicOptions(concolic: false), TestContext.Current.CancellationToken);

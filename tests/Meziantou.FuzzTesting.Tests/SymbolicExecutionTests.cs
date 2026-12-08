@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Meziantou.FuzzTesting.Runtime;
 using Meziantou.FuzzTesting.Solver;
@@ -257,6 +258,66 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         });
 
         Assert.Contains(2, reached);
+    }
+
+    [Fact]
+    public void Explore_ParsedNumbers()
+    {
+        var reached = ExploreBytes("1000,2000"u8.ToArray(), RunParsedNumbers);
+        Assert.Contains(1, reached);
+        Assert.DoesNotContain(-2, reached);
+    }
+
+    [Fact]
+    public void Explore_ParsedNumbers_OfAnotherLength()
+    {
+        // b has one digit in "5555,0": the solution (4321, 1234) is written with more digits
+        var reached = ExploreBytes("5555,0"u8.ToArray(), RunParsedNumbers);
+        Assert.Contains(1, reached);
+        Assert.DoesNotContain(-2, reached);
+    }
+
+    [Fact]
+    public void ApplyModel_WritesParsedNumbersAsText()
+    {
+        var (trace, reads, _) = RunParsedNumbers("5555,0"u8.ToArray());
+        var explorer = new ConcolicExplorer();
+        var target = explorer.GetTargets(trace, "5555,0"u8, reads).First(target => target.Variables.Count == 2);
+        Assert.All(target.Variables.Values, variable => Assert.True(variable.DigitCount > 0));
+        var a = target.Variables.Single(pair => pair.Value.ByteIndex == 0).Key;
+        var b = target.Variables.Single(pair => pair.Value.ByteIndex == 5).Key;
+
+        var candidate = ConcolicExplorer.ApplyModel("5555,0"u8, reads, target, new Dictionary<int, ulong> { [a] = 7, [b] = 123456 });
+        Assert.Equal("7,123456", Encoding.UTF8.GetString(candidate!));
+    }
+
+    private (ConcolicTrace Trace, FuzzInputRead[] Reads, int Result) RunParsedNumbers(byte[] data)
+    {
+        var original = typeof(SymbolicSamples).GetMethod(nameof(SymbolicSamples.ParsedNumbers))!;
+        var instrumented = GetInstrumented(typeof(SymbolicSamples), nameof(SymbolicSamples.ParsedNumbers));
+        var input = new FuzzInput(data.ToArray(), trackReads: true);
+        Symbolic.BeginExecution(() => input.Reads.Length);
+        try
+        {
+            Symbolic.SetArguments([0], Symbolic.GetMethodKey(nameof(SymbolicSamples.ParsedNumbers), 1));
+            instrumented.Invoke(null, [input]);
+        }
+        finally
+        {
+            Symbolic.EndExecution();
+        }
+
+        int result;
+        try
+        {
+            result = (int)original.Invoke(null, [new FuzzInput(data.ToArray())])!;
+        }
+        catch (TargetInvocationException)
+        {
+            result = -2; // int.Parse failed: a solution that isn't a number
+        }
+
+        return (ConcolicTrace.Read(Header)!, input.Reads.ToArray(), result);
     }
 
     [Fact]

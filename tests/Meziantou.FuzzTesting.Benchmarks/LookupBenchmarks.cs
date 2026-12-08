@@ -244,7 +244,7 @@ public unsafe class LookupBenchmarks
         var sum = 0;
         foreach (var key in _hits)
         {
-            if (CmpLog.JsonElementTryGetProperty(root, key, out var value, 1))
+            if (CmpLogJson.JsonElementTryGetProperty(root, key, out var value, 1))
                 sum += value.ValueKind == JsonValueKind.Number ? 1 : 0;
         }
 
@@ -260,7 +260,7 @@ public unsafe class LookupBenchmarks
         var sum = 0;
         foreach (var key in _misses)
         {
-            if (!CmpLog.JsonElementTryGetProperty(root, key, out _, 1))
+            if (!CmpLogJson.JsonElementTryGetProperty(root, key, out _, 1))
                 sum++;
         }
 

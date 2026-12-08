@@ -61,6 +61,7 @@ public sealed class Corpus
     private readonly HashSet<string> _ids = new(StringComparer.Ordinal);
     private readonly Dictionary<int, CorpusEntry> _owners = [];
     private readonly string? _directory;
+    private readonly CorpusWriter? _writer;
     private double[] _weights = [];
     private bool _weightsDirty = true;
     private double _medianRarestEdgeHits;
@@ -73,13 +74,30 @@ public sealed class Corpus
     };
 
     public Corpus(string? directory)
+        : this(directory, writeInBackground: false)
+    {
+    }
+
+    /// <param name="directory">The directory of the corpus files, or <see langword="null"/> to keep the corpus in memory.</param>
+    /// <param name="writeInBackground">
+    /// Write and delete the files on a background thread, in order: a text target that finds a new input every few
+    /// hundred executions spends a part of its time in file operations. Call <see cref="Flush"/> before reading the directory.
+    /// </param>
+    public Corpus(string? directory, bool writeInBackground)
     {
         _directory = directory;
         if (directory is not null)
         {
             Directory.CreateDirectory(directory);
+            if (writeInBackground)
+            {
+                _writer = new CorpusWriter();
+            }
         }
     }
+
+    /// <summary>Waits until the files of the entries added and removed so far are written and deleted.</summary>
+    public void Flush() => _writer?.Flush();
 
     public IReadOnlyList<CorpusEntry> Entries => _entries;
 
@@ -134,22 +152,15 @@ public sealed class Corpus
 
         if (writeToDisk && _directory is not null)
         {
-            var path = Path.Combine(_directory, entry.Id);
-            if (!File.Exists(path))
+            var directory = _directory;
+            var id = entry.Id;
+            if (_writer is not null)
             {
-                // The other workers of -j load the new files of the directory: write a hidden file (ignored by them),
-                // then rename it, so they never read a partial file
-                var temporaryPath = Path.Combine(_directory, "." + entry.Id + "." + Guid.NewGuid().ToString("N") + ".tmp");
-                try
-                {
-                    File.WriteAllBytes(temporaryPath, data);
-                    File.Move(temporaryPath, path, overwrite: false);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // Written at the same time by another worker
-                    TryDelete(temporaryPath);
-                }
+                _writer.Enqueue(() => WriteFile(directory, id, data));
+            }
+            else
+            {
+                WriteFile(directory, id, data);
             }
         }
 
@@ -201,7 +212,36 @@ public sealed class Corpus
         TotalSize -= entry.Data.Length;
         if (_directory is not null)
         {
-            TryDelete(Path.Combine(_directory, entry.Id));
+            var path = Path.Combine(_directory, entry.Id);
+            if (_writer is not null)
+            {
+                _writer.Enqueue(() => TryDelete(path));
+            }
+            else
+            {
+                TryDelete(path);
+            }
+        }
+    }
+
+    private static void WriteFile(string directory, string id, byte[] data)
+    {
+        var path = Path.Combine(directory, id);
+        if (File.Exists(path))
+            return;
+
+        // The other workers of -j load the new files of the directory: write a hidden file (ignored by them), then
+        // rename it, so they never read a partial file
+        var temporaryPath = Path.Combine(directory, "." + id + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllBytes(temporaryPath, data);
+            File.Move(temporaryPath, path, overwrite: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Written at the same time by another worker
+            TryDelete(temporaryPath);
         }
     }
 
@@ -322,6 +362,58 @@ public sealed class Corpus
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+}
+
+/// <summary>Runs the file operations of the corpus on a background thread, in the order they are queued.</summary>
+internal sealed class CorpusWriter
+{
+    private readonly Queue<Action> _operations = new();
+    private readonly object _lock = new();
+    private bool _running;
+
+    public void Enqueue(Action operation)
+    {
+        lock (_lock)
+        {
+            _operations.Enqueue(operation);
+            if (_running)
+                return;
+
+            _running = true;
+        }
+
+        ThreadPool.UnsafeQueueUserWorkItem(_ => Drain(), state: null);
+    }
+
+    public void Flush()
+    {
+        lock (_lock)
+        {
+            while (_running)
+            {
+                Monitor.Wait(_lock);
+            }
+        }
+    }
+
+    private void Drain()
+    {
+        while (true)
+        {
+            Action operation;
+            lock (_lock)
+            {
+                if (!_operations.TryDequeue(out operation!))
+                {
+                    _running = false;
+                    Monitor.PulseAll(_lock);
+                    return;
+                }
+            }
+
+            operation();
         }
     }
 }

@@ -11,6 +11,7 @@
     { "name": "LibraryTargets.Protobuf", "kind": "coverage", "runs": 300000, "include": [ "Google.Protobuf" ] },
     { "name": "LibraryTargets.Cbor", "kind": "coverage", "runs": 300000, "include": [ "System.Formats.Cbor" ] },
     { "name": "LibraryTargets.MessagePack", "kind": "coverage", "runs": 300000, "include": [ "MessagePack" ] },
+    { "name": "LibraryTargets.Asn1", "kind": "coverage", "runs": 300000, "include": [ "System.Formats.Asn1" ] },
     { "name": "PlantedBugs.Version", "kind": "bug", "runs": 2000000 },
     { "name": "PlantedBugs.KeywordSequence", "kind": "bug", "runs": 2000000 },
     { "name": "PlantedBugs.TransactionStateMachine", "kind": "bug", "runs": 2000000 },
@@ -19,6 +20,7 @@
     { "name": "PlantedBugs.Checksum", "kind": "bug", "runs": 2000000 },
     { "name": "PlantedBugs.AffineBytes", "kind": "bug", "runs": 2000000 },
     { "name": "PlantedBugs.CoupledEquations", "kind": "bug", "runs": 2000000 },
-    { "name": "PlantedBugs.KeyValueEquations", "kind": "bug", "runs": 2000000 }
+    { "name": "PlantedBugs.KeyValueEquations", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.ParsedEquations", "kind": "bug", "runs": 2000000 }
   ]
 }

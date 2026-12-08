@@ -11,6 +11,12 @@ public sealed class InstrumentationResult
     /// <summary>Assemblies copied without instrumentation (excluded, native, reference assemblies...).</summary>
     public List<string> SkippedAssemblies { get; } = [];
 
+    /// <summary>Package assemblies not instrumented because only user code is instrumented by default. A subset of <see cref="SkippedAssemblies"/>.</summary>
+    public List<string> SkippedDependencies { get; } = [];
+
+    /// <summary>The <c>.deps.json</c> file used to find the user code, or <see langword="null"/> when the folder has none.</summary>
+    public string? DependencyManifestPath { get; set; }
+
     public List<string> Warnings { get; } = [];
 
     /// <summary>Number of blocks instrumented by this call.</summary>

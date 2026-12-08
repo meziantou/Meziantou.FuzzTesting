@@ -75,25 +75,153 @@ public sealed class InstrumentDirectoryTests : IDisposable
     }
 
     [Fact]
-    public void Include_RestrictsInstrumentedAssemblies()
+    public void Include_DoesNotRestrictUserCode()
     {
         var options = new InstrumentationOptions();
         options.Include.Add("Other*");
         var result = new AssemblyInstrumenter().InstrumentDirectory(_input, _output, options);
-        Assert.Empty(result.InstrumentedAssemblies);
+        Assert.Equal(["Samples.Targets.dll"], result.InstrumentedAssemblies);
+    }
+
+    [Fact]
+    public void DependencyManifest_OnlyUserCodeIsInstrumented()
+    {
+        File.Copy(Path.Combine(_input, "Samples.Targets.dll"), Path.Combine(_input, "ThirdParty.dll"));
+        File.Copy(Path.Combine(_input, "Samples.Targets.dll"), Path.Combine(_input, "Unlisted.dll"));
+        WriteManifest();
+
+        var result = new AssemblyInstrumenter().InstrumentDirectory(_input, _output, options: null, Path.Combine(_input, "App.dll"));
+
+        Assert.Equal(Path.Combine(_input, "App.deps.json"), result.DependencyManifestPath);
+        Assert.Equal(["Samples.Targets.dll"], result.InstrumentedAssemblies);
+        Assert.Equal(["ThirdParty.dll", "Unlisted.dll"], result.SkippedDependencies.Order(StringComparer.Ordinal));
+        Assert.Equal(File.ReadAllBytes(Path.Combine(_input, "ThirdParty.dll")), File.ReadAllBytes(Path.Combine(_output, "ThirdParty.dll")));
+    }
+
+    [Fact]
+    public void DependencyManifest_IncludeAddsDependencies()
+    {
+        File.Copy(Path.Combine(_input, "Samples.Targets.dll"), Path.Combine(_input, "ThirdParty.dll"));
+        WriteManifest();
+        var options = new InstrumentationOptions();
+        options.Include.Add("Third*");
+
+        var result = new AssemblyInstrumenter().InstrumentDirectory(_input, _output, options);
+
+        Assert.Equal(["Samples.Targets.dll", "ThirdParty.dll"], result.InstrumentedAssemblies.Order(StringComparer.Ordinal));
+        Assert.Empty(result.SkippedDependencies);
+    }
+
+    [Fact]
+    public void IncludedSharedFrameworkAssembly_Warns()
+    {
+        File.Copy(Path.Combine(_input, "Samples.Targets.dll"), Path.Combine(_input, "System.Text.Json.dll"));
+        var options = new InstrumentationOptions();
+        options.Include.Add("System.Text.Json");
+
+        var result = new AssemblyInstrumenter().InstrumentDirectory(_input, _output, options);
+
+        Assert.Contains("System.Text.Json.dll", result.InstrumentedAssemblies);
+        Assert.Contains(result.Warnings, warning => warning.Contains("System.Text.Json.dll", StringComparison.Ordinal) && warning.Contains("shared framework", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DependencyManifest_Load()
+    {
+        WriteManifest();
+        var manifest = DependencyManifest.Load(Path.Combine(_input, "App.deps.json"));
+
+        Assert.NotNull(manifest);
+        Assert.Equal(AssemblyOrigin.Project, manifest.GetOrigin("Samples.Targets"));
+        Assert.Equal(AssemblyOrigin.Project, manifest.GetOrigin("samples.targets"));
+        Assert.Equal(AssemblyOrigin.Package, manifest.GetOrigin("ThirdParty"));
+        Assert.Equal(AssemblyOrigin.Reference, manifest.GetOrigin("Direct"));
+        Assert.Equal(AssemblyOrigin.Package, manifest.GetOrigin("NativeLib"));
+        Assert.Equal(AssemblyOrigin.NotListed, manifest.GetOrigin("Unlisted"));
+    }
+
+    [Fact]
+    public void DependencyManifest_Find()
+    {
+        Assert.Null(DependencyManifest.Find(_input, mainAssemblyPath: null));
+
+        WriteManifest();
+        Assert.NotNull(DependencyManifest.Find(_input, mainAssemblyPath: null));
+        Assert.NotNull(DependencyManifest.Find(_input, Path.Combine(_input, "App.dll")));
+        Assert.Null(DependencyManifest.Find(_input, Path.Combine(_input, "Other.dll")));
+
+        File.WriteAllText(Path.Combine(_input, "Other.deps.json"), "{}");
+        Assert.Null(DependencyManifest.Find(_input, mainAssemblyPath: null));
+        Assert.Null(DependencyManifest.Find(_input, Path.Combine(_input, "Other.dll")));
+    }
+
+    private void WriteManifest()
+    {
+        File.WriteAllText(Path.Combine(_input, "App.deps.json"), """
+            {
+              "runtimeTarget": { "name": ".NETCoreApp,Version=v10.0", "signature": "" },
+              "targets": {
+                ".NETCoreApp,Version=v10.0": {
+                  "App/1.0.0": { "runtime": { "App.dll": {} } },
+                  "Samples.Targets/1.0.0": { "runtime": { "Samples.Targets.dll": {} } },
+                  "ThirdParty/2.0.0": { "runtime": { "lib/net8.0/ThirdParty.dll": {} } },
+                  "Meziantou.FuzzTesting.Abstractions/1.0.0": { "runtime": { "lib/net10.0/Meziantou.FuzzTesting.Abstractions.dll": {} } },
+                  "NativeLib/1.0.0": { "runtimeTargets": { "runtimes/linux-x64/native/NativeLib.so": { "rid": "linux-x64", "assetType": "native" } } },
+                  "Direct/1.0.0.0": { "runtime": { "Direct.dll": {} } }
+                }
+              },
+              "libraries": {
+                "App/1.0.0": { "type": "project" },
+                "Samples.Targets/1.0.0": { "type": "project" },
+                "ThirdParty/2.0.0": { "type": "package" },
+                "Meziantou.FuzzTesting.Abstractions/1.0.0": { "type": "package" },
+                "NativeLib/1.0.0": { "type": "package" },
+                "Direct/1.0.0.0": { "type": "reference" }
+              }
+            }
+            """);
     }
 
     [Theory]
-    [InlineData("System.Text.Json", true)]
-    [InlineData("System", true)]
-    [InlineData("Microsoft.Extensions.Logging", true)]
-    [InlineData("Meziantou.FuzzTesting.Abstractions", true)]
-    [InlineData("netstandard", true)]
-    [InlineData("MyLibrary", false)]
-    [InlineData("SystemX", false)]
-    public void DefaultExcludes(string name, bool excluded)
+    [InlineData("MyLibrary", AssemblyOrigin.Unknown, null, true)]
+    [InlineData("MyLibrary", AssemblyOrigin.Project, null, true)]
+    [InlineData("MyLibrary", AssemblyOrigin.Reference, null, true)]
+    [InlineData("MyLibrary", AssemblyOrigin.Package, null, false)]
+    [InlineData("MyLibrary", AssemblyOrigin.NotListed, null, false)]
+    [InlineData("MyLibrary", AssemblyOrigin.Runtime, null, false)]
+    [InlineData("MyLibrary", AssemblyOrigin.Package, "My*", true)]
+    [InlineData("MyLibrary", AssemblyOrigin.Package, "*", true)]
+    [InlineData("System.Text.Json", AssemblyOrigin.Package, null, false)]
+    [InlineData("System.Text.Json", AssemblyOrigin.Package, "*", false)]
+    [InlineData("System.Text.Json", AssemblyOrigin.Package, "Sys*", false)]
+    [InlineData("System.Text.Json", AssemblyOrigin.Package, "System.Text.Json", true)]
+    [InlineData("System.Text.Json", AssemblyOrigin.Package, "system.text.*", true)]
+    [InlineData("System.Text.Json", AssemblyOrigin.Package, "System.*", true)]
+    [InlineData("Microsoft.Extensions.Logging", AssemblyOrigin.Package, "Microsoft.Extensions.*", true)]
+    [InlineData("System", AssemblyOrigin.Unknown, "System", true)]
+    [InlineData("xunit.v3.core", AssemblyOrigin.Package, "xunit.v3.core", true)]
+    [InlineData("Meziantou.FuzzTesting.Abstractions", AssemblyOrigin.Project, "Meziantou.FuzzTesting.Abstractions", false)]
+    [InlineData("System.Private.CoreLib", AssemblyOrigin.Unknown, "System.Private.CoreLib", false)]
+    [InlineData("netstandard", AssemblyOrigin.Unknown, "netstandard", false)]
+    public void IsIncluded(string name, AssemblyOrigin origin, string? include, bool expected)
     {
-        Assert.Equal(!excluded, AssemblyInstrumenter.IsIncluded(name, new InstrumentationOptions()));
+        var options = new InstrumentationOptions();
+        if (include is not null)
+        {
+            options.Include.Add(include);
+        }
+
+        Assert.Equal(expected, AssemblyInstrumenter.IsIncluded(name, options, origin));
+    }
+
+    [Fact]
+    public void Exclude_WinsOverInclude()
+    {
+        var options = new InstrumentationOptions();
+        options.Include.Add("System.Text.Json");
+        options.Exclude.Add("System.*");
+        Assert.False(AssemblyInstrumenter.IsIncluded("System.Text.Json", options, AssemblyOrigin.Package));
+        Assert.False(AssemblyInstrumenter.IsIncluded("MyLibrary", new InstrumentationOptions { Exclude = { "My*" } }, AssemblyOrigin.Project));
     }
 
     [Theory]

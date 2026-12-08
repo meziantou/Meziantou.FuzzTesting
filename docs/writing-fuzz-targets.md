@@ -223,7 +223,15 @@ Outside of xUnit, `dotnet fuzz repro --target Parse --dir Regressions/Parse` run
 
 ## What is instrumented
 
-By default, all the assemblies of the target folder are instrumented, except the framework (`System.*`, `Microsoft.*`, …) and the fuzzing assemblies. Use `--include` and `--exclude` (globs on the assembly name) to focus on the code under test: coverage of unrelated libraries makes the corpus bigger without finding more bugs in your code.
+By default, only your code is instrumented: the fuzzing project and the projects it references, plus the assemblies referenced by path (`<Reference Include="..." />`). They are found in the `.deps.json` file of the target. NuGet packages are not instrumented: coverage of unrelated libraries makes the corpus bigger without finding more bugs in your code. When the target has no `.deps.json` file, every assembly of its folder is instrumented except the framework, the test frameworks and the fuzzing assemblies.
+
+`--include` and `--exclude` take globs on the assembly name:
+
+- `--include` instruments more assemblies, in addition to your code. Use it for a dependency whose code takes part in parsing the input: `--include Newtonsoft.Json`.
+- Framework assemblies (`System.*`, `Microsoft.*`) and test frameworks (`xunit*`) are instrumented only when the pattern names them explicitly: `--include System.Text.Json` or `--include Microsoft.Extensions.*` work, `--include *` doesn't instrument them. This only works for the assemblies copied to the target folder (NuGet packages); the assemblies of the shared framework are always loaded from the runtime, and a warning says so when one of them is included. The fuzzing assemblies, `System.Private.*` and `System.Runtime` are never instrumented.
+- `--exclude` wins over everything else: `--exclude MyApp.Cli` skips a project that doesn't handle the input.
+
+The log of `dotnet fuzz run` lists the instrumented assemblies and how many package assemblies were left out.
 
 ## Tips
 

@@ -15,16 +15,37 @@ public sealed class AssemblyInstrumenter
     private const string CacheFileName = ".fuzz-instrumentation-cache.json";
     private const string InstrumentedAttributeFullName = RuntimeReferences.RuntimeNamespace + ".FuzzingInstrumentedAttribute";
 
-    /// <summary>Assemblies never instrumented.</summary>
+    /// <summary>
+    /// Assemblies not instrumented by default (framework, test frameworks...). An include pattern that names one of them
+    /// explicitly (e.g. <c>System.Text.Json</c> or <c>Microsoft.Extensions.*</c>, but not <c>*</c>) instruments it anyway.
+    /// </summary>
     public static IReadOnlyList<string> DefaultExcludes { get; } =
     [
-        "System", "System.*", "Microsoft.*", "netstandard", "mscorlib", "WindowsBase",
-        "Meziantou.FuzzTesting.*", "Mono.Cecil", "Mono.Cecil.*", "xunit*", "testhost*", "NuGet.*",
+        "System", "System.*", "Microsoft.*", "WindowsBase",
+        "Mono.Cecil", "Mono.Cecil.*", "xunit*", "testhost*", "NuGet.*",
+    ];
+
+    /// <summary>Assemblies never instrumented: the fuzzing assemblies and the core of the runtime.</summary>
+    public static IReadOnlyList<string> AlwaysExcluded { get; } =
+    [
+        "Meziantou.FuzzTesting.*", "System.Private.*", "System.Runtime", "mscorlib", "netstandard",
     ];
 
     /// <summary>Instruments the assemblies of <paramref name="inputDirectory"/> into <paramref name="outputDirectory"/>. Other files are copied.</summary>
     /// <remarks>Assemblies are not instrumented again when they didn't change since the previous call with the same options.</remarks>
     public InstrumentationResult InstrumentDirectory(string inputDirectory, string outputDirectory, InstrumentationOptions? options = null)
+        => InstrumentDirectory(inputDirectory, outputDirectory, options, mainAssemblyPath: null);
+
+    /// <summary>Instruments the assemblies of <paramref name="inputDirectory"/> into <paramref name="outputDirectory"/>. Other files are copied.</summary>
+    /// <param name="inputDirectory">The folder of the target.</param>
+    /// <param name="outputDirectory">The folder receiving the instrumented assemblies and the copy of the other files.</param>
+    /// <param name="options">The instrumentation options.</param>
+    /// <param name="mainAssemblyPath">
+    /// The assembly whose <c>.deps.json</c> file tells which assemblies are user code (only those are instrumented by default).
+    /// When <see langword="null"/>, the only <c>.deps.json</c> file of the folder is used, if any.
+    /// </param>
+    /// <remarks>Assemblies are not instrumented again when they didn't change since the previous call with the same options.</remarks>
+    public InstrumentationResult InstrumentDirectory(string inputDirectory, string outputDirectory, InstrumentationOptions? options, string? mainAssemblyPath)
     {
         options ??= new InstrumentationOptions();
         inputDirectory = Path.GetFullPath(inputDirectory);
@@ -32,6 +53,8 @@ public sealed class AssemblyInstrumenter
         Directory.CreateDirectory(outputDirectory);
 
         var result = new InstrumentationResult();
+        var manifest = DependencyManifest.Find(inputDirectory, mainAssemblyPath);
+        result.DependencyManifestPath = manifest?.Path;
         var cachePath = Path.Combine(outputDirectory, CacheFileName);
         var cache = LoadCache(cachePath);
         var newCache = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -51,11 +74,22 @@ public sealed class AssemblyInstrumenter
             var outputPath = GetOutputPath(file);
             var relativePath = Path.GetRelativePath(inputDirectory, file);
             var name = Path.GetFileNameWithoutExtension(file);
-            if (!IsIncluded(name, options))
+            var origin = manifest?.GetOrigin(name) ?? AssemblyOrigin.Unknown;
+            if (!IsIncluded(name, options, origin))
             {
                 CopyAssemblyIfChanged(file, outputPath);
                 result.SkippedAssemblies.Add(relativePath);
+                if (origin is AssemblyOrigin.Package or AssemblyOrigin.NotListed && !IsDefaultExcluded(name) && !IsAlwaysExcluded(name) && IsManagedAssembly(file))
+                {
+                    result.SkippedDependencies.Add(relativePath);
+                }
+
                 continue;
+            }
+
+            if (IsDefaultExcluded(name) && IsSharedFrameworkAssembly(name, origin))
+            {
+                result.Warnings.Add($"'{relativePath}' is loaded from the shared framework, not from the target folder: instrumenting it has no effect.");
             }
 
             var key = ComputeCacheKey(file, options);
@@ -145,19 +179,74 @@ public sealed class AssemblyInstrumenter
         return new AssemblyInstrumentationResult(IsInstrumented: true, map.Blocks.Count, map.Comparisons.Count);
     }
 
-    /// <summary>Returns <see langword="true"/> if an assembly with this name is instrumented with these options.</summary>
-    public static bool IsIncluded(string assemblyName, InstrumentationOptions options)
+    /// <summary>Returns <see langword="true"/> if an assembly with this name is instrumented with these options, when its origin is unknown.</summary>
+    public static bool IsIncluded(string assemblyName, InstrumentationOptions options) => IsIncluded(assemblyName, options, AssemblyOrigin.Unknown);
+
+    /// <summary>Returns <see langword="true"/> if an assembly with this name and origin is instrumented with these options.</summary>
+    /// <remarks>
+    /// <list type="number">
+    /// <item><see cref="AlwaysExcluded"/> and <see cref="InstrumentationOptions.Exclude"/> win.</item>
+    /// <item>Assemblies matching <see cref="InstrumentationOptions.Include"/> are instrumented, except the <see cref="DefaultExcludes"/> that the pattern doesn't name explicitly.</item>
+    /// <item>Otherwise, user code (projects and direct references) is instrumented, not packages. When the origin is unknown, every assembly but the <see cref="DefaultExcludes"/> is.</item>
+    /// </list>
+    /// </remarks>
+    public static bool IsIncluded(string assemblyName, InstrumentationOptions options, AssemblyOrigin origin)
     {
+        ArgumentNullException.ThrowIfNull(assemblyName);
         ArgumentNullException.ThrowIfNull(options);
-        if (DefaultExcludes.Any(pattern => Glob.IsMatch(assemblyName, pattern)))
+        if (IsAlwaysExcluded(assemblyName))
             return false;
 
         if (options.Exclude.Any(pattern => Glob.IsMatch(assemblyName, pattern)))
             return false;
 
-        return options.Include.Count == 0 || options.Include.Any(pattern => Glob.IsMatch(assemblyName, pattern));
+        var defaultExcludes = DefaultExcludes.Where(pattern => Glob.IsMatch(assemblyName, pattern)).ToList();
+        foreach (var include in options.Include)
+        {
+            if (!Glob.IsMatch(assemblyName, include))
+                continue;
+
+            // "System.Text.Json" or "System.*" name the excluded assemblies explicitly; "*" or "Sys*" don't
+            if (defaultExcludes.TrueForAll(exclude => Glob.IsMatch(include, exclude)))
+                return true;
+        }
+
+        if (defaultExcludes.Count > 0)
+            return false;
+
+        return origin is AssemblyOrigin.Unknown or AssemblyOrigin.Project or AssemblyOrigin.Reference;
     }
 
+    private static bool IsDefaultExcluded(string assemblyName) => DefaultExcludes.Any(pattern => Glob.IsMatch(assemblyName, pattern));
+
+    private static bool IsAlwaysExcluded(string assemblyName) => AlwaysExcluded.Any(pattern => Glob.IsMatch(assemblyName, pattern));
+
+    private static bool IsManagedAssembly(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var peReader = new PEReader(stream);
+            return peReader.HasMetadata && peReader.GetMetadataReader().IsAssembly;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The target load context resolves the assemblies listed in the dependency manifest from the target folder. The other
+    /// ones are loaded from the shared framework when it has an assembly with the same name.
+    /// </summary>
+    private static bool IsSharedFrameworkAssembly(string assemblyName, AssemblyOrigin origin)
+    {
+        if (origin is AssemblyOrigin.Project or AssemblyOrigin.Reference or AssemblyOrigin.Package)
+            return false;
+
+        var frameworkDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location);
+        return !string.IsNullOrEmpty(frameworkDirectory) && File.Exists(Path.Combine(frameworkDirectory, assemblyName + ".dll"));
+    }
 
     private static bool CanInstrument(PEReader peReader, MetadataReader reader)
     {

@@ -27,7 +27,7 @@ internal sealed class CliApplication
     private readonly Option<int?> _memoryLimit = new("--memory-limit") { Description = "Memory limit of the agent process (e.g. 2GB, 512MB).", CustomParser = ValueParsers.ParseSizeMB };
     private readonly Option<int?> _mallocLimit = new("--malloc-limit") { Description = "Maximum memory allocated by one execution (e.g. 512MB).", CustomParser = ValueParsers.ParseSizeMB };
     private readonly Option<int?> _stackSize = new("--stack-size") { Description = "Stack size of the thread running the target (e.g. 256KB, 1MB).", CustomParser = ValueParsers.ParseSizeKB };
-    private readonly Option<string[]> _include = new("--include") { Description = "Assemblies to instrument (glob on the assembly name). Default: all but the framework.", AllowMultipleArgumentsPerToken = true };
+    private readonly Option<string[]> _include = new("--include") { Description = "Assemblies to instrument in addition to the user code, such as dependencies (glob on the assembly name). Framework assemblies must be named explicitly (System.Text.Json, Microsoft.Extensions.*).", AllowMultipleArgumentsPerToken = true };
     private readonly Option<string[]> _exclude = new("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
 
     public CliApplication(TextWriter output, TextWriter error)

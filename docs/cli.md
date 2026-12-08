@@ -64,7 +64,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--max-time` | Stop after this duration (`30s`, `10m`, `2h`). |
 | `--runs` | Stop after this number of executions. |
 | `--seed` | Seed of the random generator, to make a run reproducible (with `-j 1`). |
-| `--include`, `--exclude` | Assemblies to instrument or not (globs on the assembly name). Default: all but the framework. |
+| `--include`, `--exclude` | Assemblies to instrument in addition to the user code, or not to instrument (globs on the assembly name). Default: the projects of the target (see [What is instrumented](writing-fuzz-targets.md#what-is-instrumented)). |
 | `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |

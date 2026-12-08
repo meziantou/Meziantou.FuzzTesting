@@ -3,8 +3,9 @@ namespace Meziantou.FuzzTesting.Instrumentation;
 public sealed class InstrumentationOptions
 {
     /// <summary>
-    /// Glob patterns (<c>*</c> and <c>?</c>) matched against assembly names. When empty, all assemblies are instrumented
-    /// except the ones excluded by default (<c>System.*</c>, <c>Microsoft.*</c>, ...).
+    /// Glob patterns (<c>*</c> and <c>?</c>) matched against assembly names of assemblies to instrument in addition to the user code
+    /// (the projects listed in the <c>.deps.json</c> file of the target). Use it to instrument dependencies. A framework assembly
+    /// (<c>System.*</c>, <c>Microsoft.*</c>, ...) is instrumented only when the pattern names it explicitly (<c>System.Text.Json</c>, <c>Microsoft.Extensions.*</c>).
     /// </summary>
     public IList<string> Include { get; } = [];
 

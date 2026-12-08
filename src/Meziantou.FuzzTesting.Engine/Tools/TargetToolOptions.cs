@@ -88,7 +88,7 @@ internal static class TargetInstrumentation
     public static string Instrument(string targetPath, string instrumentedDirectory, InstrumentationOptions options, Action<string> log)
     {
         var watch = Stopwatch.StartNew();
-        var result = new AssemblyInstrumenter().InstrumentDirectory(Path.GetDirectoryName(targetPath)!, instrumentedDirectory, options);
+        var result = new AssemblyInstrumenter().InstrumentDirectory(Path.GetDirectoryName(targetPath)!, instrumentedDirectory, options, targetPath);
         foreach (var warning in result.Warnings)
         {
             log("WARNING: " + warning);
@@ -98,6 +98,15 @@ internal static class TargetInstrumentation
         foreach (var assembly in result.InstrumentedAssemblies.Concat(result.CachedAssemblies))
         {
             log("INFO:   " + assembly);
+        }
+
+        if (result.DependencyManifestPath is null)
+        {
+            log("INFO: no .deps.json file found for the target: all the assemblies but the framework are instrumented");
+        }
+        else if (result.SkippedDependencies.Count > 0)
+        {
+            log(string.Create(CultureInfo.InvariantCulture, $"INFO: {result.SkippedDependencies.Count} package assemblies not instrumented (only user code is instrumented by default, use --include to add dependencies)"));
         }
 
         if (result.InstrumentedAssemblies.Count == 0 && result.CachedAssemblies.Count == 0)

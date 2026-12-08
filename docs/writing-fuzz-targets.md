@@ -137,6 +137,8 @@ Fuzzing starts from seed inputs. Valid inputs (e.g. sample files of a file forma
 - the files of the `--seeds` directories;
 - the working corpus of the previous runs (`.fuzz/<Type.Method>/corpus`).
 
+`Type` is the simple name of the type, without the namespace. `dotnet fuzz run` prints each seed directory with its number of inputs, or `not found`, and warns about the subfolders of `Corpus/` and `Regressions/` that match no target (e.g. named with the namespace): check these lines when the seeds seem ignored. A seed of `Regressions/` that still crashes is reported as a known crash and doesn't stop the run (see [Crashes](cli.md#crashes)).
+
 ```csharp
 [FuzzTarget]
 [FuzzSeed("""{"name":"value","items":[1,2,3]}""")]           // text, encoded as UTF-8

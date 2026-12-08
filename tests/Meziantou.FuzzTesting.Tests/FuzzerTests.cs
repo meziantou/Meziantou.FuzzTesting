@@ -713,6 +713,9 @@ public sealed class FuzzerTests : IDisposable
 
         var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
         Assert.Contains(_log, line => line.Contains("INFO: Loading 2 seed input(s)", StringComparison.Ordinal));
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Corpus", "FuzzingTargets.MagicBytes") + " (1 input(s))", _log);
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes") + " (1 input(s))", _log);
+        Assert.Contains("INFO: Seeds: " + Path.Combine(".fuzz", "FuzzingTargets.MagicBytes", "corpus") + " (working corpus, 0 input(s))", _log);
 
         // The regression is not fixed: it is a known crash, reported without stopping the run
         Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
@@ -728,6 +731,35 @@ public sealed class FuzzerTests : IDisposable
         // The working directory of the project is the default output
         Assert.Equal(FuzzProjectLayout.GetWorkingDirectory(_directory, "FuzzingTargets.MagicBytes"), result.OutputDirectory);
         Assert.Contains("*", File.ReadAllLines(Path.Combine(_directory, ".fuzz", ".gitignore")));
+    }
+
+    [Fact]
+    public void ProjectFolders_MatchingNoTarget_Warn()
+    {
+        // The folders are named Type.Method: with the namespace, the seeds are ignored
+        var wrong = Path.Combine(_directory, "Corpus", "Samples.Targets.FuzzingTargets.MagicBytes");
+        Directory.CreateDirectory(wrong);
+        File.WriteAllText(Path.Combine(wrong, "sample"), "FUZ");
+
+        var options = CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 10);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            ProjectDirectory = _directory,
+            MaxExecutions = 10,
+            UseCmpLog = false,
+            Log = options.Log,
+        };
+
+        Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Corpus", "FuzzingTargets.MagicBytes") + " (not found)", _log);
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes") + " (not found)", _log);
+        Assert.Contains(_log, line => line.Contains("INFO: Loading 0 seed input(s)", StringComparison.Ordinal));
+        Assert.Contains(_log, line =>
+            line.StartsWith("WARNING: " + Path.Combine("Corpus", "Samples.Targets.FuzzingTargets.MagicBytes") + " matches no fuzz target", StringComparison.Ordinal) &&
+            line.EndsWith("(rename it to " + Path.Combine("Corpus", "FuzzingTargets.MagicBytes") + "?)", StringComparison.Ordinal));
     }
 
     [Fact]

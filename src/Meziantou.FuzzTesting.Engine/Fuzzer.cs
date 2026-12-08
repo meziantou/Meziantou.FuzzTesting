@@ -423,19 +423,30 @@ public sealed class Fuzzer : IDisposable
 
     private void LoadSeeds()
     {
+        // Only the first worker reports the seed directories: they are the same for all the workers
+        var report = _options.WorkerIndex == 0;
         var files = new List<SeedFile>();
-        AddFiles(_corpusDirectory, isCorpus: true);
+        var projectDirectory = Path.GetFullPath(_options.ProjectDirectory ?? Environment.CurrentDirectory);
+        AddFiles(_corpusDirectory, isCorpus: true, "working corpus");
         foreach (var directory in _options.SeedDirectories)
         {
-            AddFiles(directory, isCorpus: false);
+            AddFiles(directory, isCorpus: false, "--seeds");
         }
 
         // The committed inputs of the project: seeds and regressions (a regression that crashes again doesn't stop the
         // run: it is a known crash, see HandleCrash)
-        var projectDirectory = Path.GetFullPath(_options.ProjectDirectory ?? Environment.CurrentDirectory);
         var folderName = FuzzProjectLayout.GetTargetFolderName(TargetInfo.FullName);
-        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
-        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false, IsRegression: true)));
+        AddProjectFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName), isRegression: false);
+        AddProjectFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName), isRegression: true);
+        if (report)
+        {
+            if (TargetInfo.Seeds.Length > 0)
+            {
+                _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seeds: [FuzzSeed] attributes ({TargetInfo.Seeds.Length} input(s))"));
+            }
+
+            CheckProjectLayout(projectDirectory, folderName);
+        }
 
         // Smallest first, so the smallest inputs own the features. The files are read one at a time: the seed
         // directories may be large.
@@ -480,11 +491,15 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        void AddFiles(string directory, bool isCorpus)
+        void AddFiles(string directory, bool isCorpus, string description)
         {
             if (!Directory.Exists(directory))
+            {
+                ReportDirectory(directory, description, count: -1);
                 return;
+            }
 
+            var count = 0;
             foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
             {
                 var name = Path.GetFileName(file);
@@ -497,7 +512,61 @@ public sealed class Fuzzer : IDisposable
                 }
 
                 files.Add(new SeedFile(file, isCorpus));
+                count++;
             }
+
+            ReportDirectory(directory, description, count);
+        }
+
+        void AddProjectFiles(string directory, bool isRegression)
+        {
+            var count = files.Count;
+            files.AddRange(FuzzProjectLayout.EnumerateInputFiles(directory).Select(path => new SeedFile(path, IsCorpus: false, isRegression)));
+            ReportDirectory(directory, description: null, Directory.Exists(directory) ? files.Count - count : -1);
+        }
+
+        void ReportDirectory(string directory, string? description, int count)
+        {
+            if (!report)
+                return;
+
+            var details = count < 0 ? "not found" : count.ToString(CultureInfo.InvariantCulture) + " input(s)";
+            if (description is not null)
+            {
+                details = description + ", " + details;
+            }
+
+            _log("INFO: Seeds: " + FuzzProjectLayout.GetDisplayPath(projectDirectory, directory) + " (" + details + ")");
+        }
+    }
+
+    /// <summary>
+    /// Warns about the folders of the project that are ignored (<c>Corpus/</c> or <c>Regressions/</c> subfolders that
+    /// match no target, likely a naming mistake), and about the targets sharing their folders with this one.
+    /// The targets are listed by an agent process: only when the folders of the project are used.
+    /// </summary>
+    private void CheckProjectLayout(string projectDirectory, string folderName)
+    {
+        if (_options.OutputDirectory is not null &&
+            !Directory.Exists(Path.Combine(projectDirectory, FuzzProjectLayout.CorpusFolderName)) &&
+            !Directory.Exists(Path.Combine(projectDirectory, FuzzProjectLayout.RegressionsFolderName)))
+        {
+            return;
+        }
+
+        IReadOnlyList<FuzzTargetInfo> targets;
+        try
+        {
+            targets = FuzzTargetLister.List(_options.TargetAssemblyPath, _options.AgentPath);
+        }
+        catch (Exception ex) when (ex is FuzzTargetException or IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        foreach (var warning in FuzzProjectLayout.GetLayoutWarnings(projectDirectory, targets, folderName))
+        {
+            _log("WARNING: " + warning);
         }
     }
 

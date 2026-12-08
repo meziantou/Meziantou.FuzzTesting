@@ -114,6 +114,12 @@ internal sealed class CliApplication
                 _output.WriteLine(line);
             }
 
+            // Seed folders ignored because of their name, and targets sharing their folders (Type.Method)
+            foreach (var warning in FuzzProjectLayout.GetLayoutWarnings(GetProjectDirectory(parseResult), targets))
+            {
+                _output.WriteLine("WARNING: " + warning);
+            }
+
             return targets.Any(t => t.Error is not null) ? ExitError : ExitSuccess;
         }));
 

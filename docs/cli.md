@@ -38,6 +38,11 @@ The project is built with `dotnet build`. The assemblies of its output folder ar
 
 Lists the targets, with their parameters and their [custom mutator](writing-fuzz-targets.md#custom-mutators), if any. Invalid targets (e.g. a `FuzzInput` that is not the last parameter) are listed with the reason, and the exit code is 2.
 
+It also checks the folders of the project (see [Project layout](#project-layout)) and prints a warning for:
+
+- each subfolder of `Corpus/` and `Regressions/` that matches no target: its inputs are ignored. It is usually a naming mistake, e.g. `Corpus/MyLib.Fuzzing.ParserFuzzTargets.ParseHeader` instead of `Corpus/ParserFuzzTargets.ParseHeader`; the warning suggests the folder of the target when it can guess it;
+- the targets that share their folders: types with the same name in different namespaces (`A.Parsers.Parse` and `B.Parsers.Parse` both use `Parsers.Parse`), or overloads of a method. Rename a type or a method so each target has its own seeds, regressions and corpus.
+
 ```shell
 dotnet fuzz list -p tests/MyLib.Fuzzing
 ```
@@ -113,7 +118,16 @@ When the crashing input is a seed, the output names it (`INFO: The crashing inpu
 
 ### Messages
 
-Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Hard memory limit not available` on macOS: the memory of the agent is then checked periodically). Each warning is printed once, by every command.
+Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Hard memory limit not available` on macOS: the memory of the agent is then checked periodically). Each warning is printed once, by every command. Before the seeds are loaded, `run` prints where it looks for them, and how many inputs each directory has:
+
+```
+INFO: Seeds: .fuzz/ParserFuzzTargets.ParseHeader/corpus (working corpus, 120 input(s))
+INFO: Seeds: Corpus/ParserFuzzTargets.ParseHeader (12 input(s))
+INFO: Seeds: Regressions/ParserFuzzTargets.ParseHeader (not found)
+INFO: Loading 132 seed input(s)
+```
+
+It also prints the warnings of [`list`](#list) about the folders of the project that concern the target.
 
 ### Status lines
 
@@ -173,8 +187,9 @@ MyLib.Fuzzing/
   .fuzz/ParserFuzzTargets.ParseHeader/         The working directory of `run`: corpus, crashes, statistics. Not committed.
 ```
 
-- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before. A regression that crashes again doesn't stop the run (see [Crashes](#crashes)).
-- The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders.
+- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before. It prints the directories it looks for (see [Messages](#messages)). A regression that crashes again doesn't stop the run (see [Crashes](#crashes)).
+- `Type` is the simple name of the type, without its namespace (nor its declaring types): `Corpus/MyLib.ParserFuzzTargets.ParseHeader/` is not used. `run` and `list` warn about the subfolders of `Corpus/` and `Regressions/` that match no target.
+- The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders, but types with the same name in different namespaces (`A.Parsers.Parse`, `B.Parsers.Parse`) share them: `run` and `list` warn about it.
 - Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs. Inputs named like source files (e.g. `*.cs`) are not compiled by the test project.
 - `run` writes a `.gitignore` into `.fuzz/`, so the working files are never committed.
 - With `Meziantou.FuzzTesting.Xunit`, `Corpus/` and `Regressions/` are copied to the output of the test project, and each input is a test case.

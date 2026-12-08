@@ -112,6 +112,82 @@ public sealed class FuzzProjectLayoutTests : IDisposable
     }
 
     [Fact]
+    public void FindUnmatchedFolders_SuggestsTheFolderOfTheTarget()
+    {
+        Core.FuzzTargetInfo[] targets =
+        [
+            new() { Name = "CsvReader", FullName = "MyLib.Fuzzing.CsvTargets.CsvReader" },
+            new() { Name = "header", FullName = "MyLib.Fuzzing.HttpTargets.ParseHeader" },
+        ];
+
+        Directory.CreateDirectory(Path.Combine(_directory, "Corpus", "CsvTargets.CsvReader"));
+        Directory.CreateDirectory(Path.Combine(_directory, "Corpus", "MyLib.Fuzzing.CsvTargets.CsvReader")); // With the namespace
+        Directory.CreateDirectory(Path.Combine(_directory, "Corpus", "Other.CsvTargets.CsvReader")); // With another namespace
+        Directory.CreateDirectory(Path.Combine(_directory, "Corpus", "header")); // The name of the target
+        Directory.CreateDirectory(Path.Combine(_directory, "Corpus", ".hidden"));
+        Directory.CreateDirectory(Path.Combine(_directory, "Regressions", "HttpTargets.ParseHeader"));
+        Directory.CreateDirectory(Path.Combine(_directory, "Regressions", "Removed.Target"));
+
+        var folders = FuzzProjectLayout.FindUnmatchedFolders(_directory, targets);
+        Assert.Equal(
+            [
+                (Path.Combine("Corpus", "MyLib.Fuzzing.CsvTargets.CsvReader"), "CsvTargets.CsvReader"),
+                (Path.Combine("Corpus", "Other.CsvTargets.CsvReader"), "CsvTargets.CsvReader"),
+                (Path.Combine("Corpus", "header"), "HttpTargets.ParseHeader"),
+                (Path.Combine("Regressions", "Removed.Target"), null),
+            ],
+            folders.Select(folder => (folder.RelativePath, folder.Suggestion)));
+        Assert.Equal(Path.Combine(_directory, "Regressions", "Removed.Target"), folders[^1].Path);
+
+        var warnings = FuzzProjectLayout.GetLayoutWarnings(_directory, targets);
+        Assert.Equal(4, warnings.Count);
+        Assert.StartsWith(Path.Combine("Corpus", "MyLib.Fuzzing.CsvTargets.CsvReader") + " matches no fuzz target: its inputs are not used.", warnings[0], StringComparison.Ordinal);
+        Assert.EndsWith("(rename it to " + Path.Combine("Corpus", "CsvTargets.CsvReader") + "?)", warnings[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("rename it", warnings[3], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FindUnmatchedFolders_NoProjectFolders()
+    {
+        Assert.Empty(FuzzProjectLayout.FindUnmatchedFolders(_directory, [new() { Name = "Parse", FullName = "MyLib.Parser.Parse" }]));
+        Assert.Empty(FuzzProjectLayout.GetLayoutWarnings(_directory, [new() { Name = "Parse", FullName = "MyLib.Parser.Parse" }]));
+    }
+
+    [Fact]
+    public void FindTargetsSharingFolders()
+    {
+        Core.FuzzTargetInfo[] targets =
+        [
+            new() { Name = "Parse", FullName = "A.Parsers.Parse", Parameters = "(string)" },
+            new() { Name = "Parse", FullName = "B.Parsers.Parse", Parameters = "(string)" },
+            new() { Name = "Parse", FullName = "B.Other.Parse", Parameters = "(string)" },
+            new() { Name = "Read", FullName = "B.Parsers.Read", Parameters = "(int)" },
+            new() { Name = "Read", FullName = "B.Parsers.Read", Parameters = "(long)" }, // Overload
+        ];
+
+        var groups = FuzzProjectLayout.FindTargetsSharingFolders(targets);
+        Assert.Equal(2, groups.Count);
+        Assert.Equal([targets[0], targets[1]], groups[0]);
+        Assert.Equal([targets[3], targets[4]], groups[1]);
+
+        var warnings = FuzzProjectLayout.GetLayoutWarnings(_directory, targets);
+        Assert.Equal(2, warnings.Count);
+        Assert.StartsWith("The targets A.Parsers.Parse(string), B.Parsers.Parse(string) share the folders " + Path.Combine("Corpus", "Parsers.Parse") + ", ", warnings[0], StringComparison.Ordinal);
+
+        // Only the targets sharing the folder of the target being fuzzed
+        Assert.Single(FuzzProjectLayout.GetLayoutWarnings(_directory, targets, "Parsers.Read"));
+        Assert.Empty(FuzzProjectLayout.GetLayoutWarnings(_directory, targets, "Other.Parse"));
+    }
+
+    [Fact]
+    public void GetDisplayPath()
+    {
+        Assert.Equal(Path.Combine("Corpus", "Parser.Parse"), FuzzProjectLayout.GetDisplayPath(_directory, Path.Combine(_directory, "Corpus", "Parser.Parse")));
+        var outside = Path.Combine(Path.GetTempPath(), "seeds");
+        Assert.Equal(outside, FuzzProjectLayout.GetDisplayPath(_directory, outside));
+    }
+
+    [Fact]
     public void IgnoreWorkingDirectory_DoesNotOverwrite()
     {
         var working = Path.Combine(_directory, ".fuzz");

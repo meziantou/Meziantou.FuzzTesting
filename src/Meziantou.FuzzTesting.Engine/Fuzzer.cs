@@ -88,6 +88,8 @@ public sealed class Fuzzer : IDisposable
     private readonly HashSet<string> _knownCorpusFiles = new(StringComparer.Ordinal);
     private TimeSpan _lastCorpusSync;
     private long _stageNewInputs;
+    private RunningSeed? _runningSeed;
+    private int _regressionCrashCount;
 
     private Fuzzer(FuzzerOptions options)
     {
@@ -349,7 +351,7 @@ public sealed class Fuzzer : IDisposable
         }
 
         var stopReason = _stopReason ?? FuzzerStopReason.Canceled;
-        _log("INFO: Stopped: " + stopReason + ", " + _crashes.Crashes.Count.ToString(CultureInfo.InvariantCulture) + " unique crash(es)");
+        _log("INFO: Stopped: " + stopReason + ", " + _crashes.Crashes.Count.ToString(CultureInfo.InvariantCulture) + " unique crash(es)" + (_regressionCrashCount > 0 ? string.Create(CultureInfo.InvariantCulture, $" ({_regressionCrashCount} known, from Regressions/)") : ""));
         WriteStats();
         return new FuzzerResult
         {
@@ -428,11 +430,12 @@ public sealed class Fuzzer : IDisposable
             AddFiles(directory, isCorpus: false);
         }
 
-        // The committed inputs of the project: seeds and regressions (a regression that crashes again stops the run early)
-        var projectDirectory = _options.ProjectDirectory ?? Environment.CurrentDirectory;
+        // The committed inputs of the project: seeds and regressions (a regression that crashes again doesn't stop the
+        // run: it is a known crash, see HandleCrash)
+        var projectDirectory = Path.GetFullPath(_options.ProjectDirectory ?? Environment.CurrentDirectory);
         var folderName = FuzzProjectLayout.GetTargetFolderName(TargetInfo.FullName);
         files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
-        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false)));
+        files.AddRange(FuzzProjectLayout.EnumerateInputFiles(FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName)).Select(path => new SeedFile(path, IsCorpus: false, IsRegression: true)));
 
         // Smallest first, so the smallest inputs own the features. The files are read one at a time: the seed
         // directories may be large.
@@ -460,9 +463,11 @@ public sealed class Fuzzer : IDisposable
                 data = data[.._maxLength];
             }
 
+            _runningSeed = new RunningSeed(seed.File is null ? seed.Name : FuzzProjectLayout.GetDisplayPath(projectDirectory, seed.File.Path), data, seed.File?.IsRegression ?? false);
             RunAndProcess(data, parent: null, isSeed: true);
         }
 
+        _runningSeed = null;
         if (_corpus.Count == 0 && !ShouldStop())
         {
             // Start from the empty input, even if it hits nothing interesting
@@ -496,8 +501,14 @@ public sealed class Fuzzer : IDisposable
         }
     }
 
-    /// <summary>A seed input file. <paramref name="IsCorpus"/>: the file is in the corpus directory, shared with the other workers.</summary>
-    private sealed record SeedFile(string Path, bool IsCorpus);
+    /// <summary>
+    /// A seed input file. <paramref name="IsCorpus"/>: the file is in the corpus directory, shared with the other workers.
+    /// <paramref name="IsRegression"/>: the file is in the <c>Regressions/</c> folder of the project, a known crash.
+    /// </summary>
+    private sealed record SeedFile(string Path, bool IsCorpus, bool IsRegression = false);
+
+    /// <summary>The seed being run, to name it when it crashes.</summary>
+    private sealed record RunningSeed(string Name, byte[] Data, bool IsRegression);
 
     private void FuzzOne()
     {
@@ -1227,6 +1238,7 @@ public sealed class Fuzzer : IDisposable
 
     private void HandleCrash(ReadOnlySpan<byte> data, CrashInfo crash)
     {
+        var seed = _runningSeed is { } running && data.SequenceEqual(running.Data) ? running : null;
         var record = _crashes.Add(data, crash);
         if (record is null)
             return;
@@ -1239,6 +1251,20 @@ public sealed class Fuzzer : IDisposable
         }
 
         _log(record.IsFromPreviousRun ? "INFO: Crash already saved by a previous run to " + record.InputPath : "INFO: Crash saved to " + record.InputPath);
+        if (seed is { IsRegression: true })
+        {
+            // A promoted crash that is not fixed (yet, or on this branch): it is known by definition, so it doesn't
+            // stop the run, which would otherwise end at startup until the bug is fixed. It is still reported.
+            _regressionCrashCount++;
+            _log("INFO: The crashing input is the seed " + seed.Name + ": a known crash of Regressions/, not fixed yet. Fuzzing continues.");
+            return;
+        }
+
+        if (seed is not null)
+        {
+            _log("INFO: The crashing input is the seed " + seed.Name + (_options.StopOnFirstCrash ? ". Fix the bug, remove the seed, or use --keep-going to keep fuzzing after a crash." : "."));
+        }
+
         if (_options.StopOnFirstCrash)
         {
             _stopReason = FuzzerStopReason.Crash;
@@ -1317,7 +1343,12 @@ public sealed class Fuzzer : IDisposable
         if (newFeatures > 0)
             sb.Append(CultureInfo.InvariantCulture, $" new: {newFeatures}");
 
-        sb.Append(CultureInfo.InvariantCulture, $" lim: {_currentMaxLength}");
+        if (_currentMaxLength > 0)
+        {
+            // Not set before INITED: the length control starts after the seeds
+            sb.Append(CultureInfo.InvariantCulture, $" lim: {_currentMaxLength}");
+        }
+
         sb.Append(CultureInfo.InvariantCulture, $" exec/s: {_stats.ExecutionsPerSecond:F0}");
         sb.Append(CultureInfo.InvariantCulture, $" rss: {_stats.PeakAgentMemoryMB}Mb");
         if (_crashes.Crashes.Count > 0)

@@ -91,6 +91,8 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
   .work-concolic/              Shared memory and logs of the concolic agent (with --concolic)
 ```
 
+### Crashes
+
 Crash kinds:
 
 | Kind | Description |
@@ -106,6 +108,8 @@ Crash kinds:
 | `exit` | The process exited during the execution (e.g. `Environment.Exit`). |
 
 Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash. A crash already saved by a previous run is reported again (and stops the run, without `--keep-going`), but its files are kept.
+
+When the crashing input is a seed, the output names it (`INFO: The crashing input is the seed ...`). A seed of `Regressions/<Type.Method>/` that crashes is a known crash: a crash promoted before its fix, or whose fix is on another branch. It doesn't stop the run, even without `--keep-going`, otherwise every run would end at startup until the bug is fixed: fuzzing continues, and the crash is reported at the end (`INFO: Stopped: MaxTime, 1 unique crash(es) (1 known, from Regressions/)`) and in the exit code (1), like any crash. A crash of another seed (`Corpus/`, `--seeds`, the corpus) stops the run, without `--keep-going`.
 
 ### Messages
 
@@ -125,7 +129,7 @@ Lines starting with `INFO:` describe the run, and lines starting with `WARNING:`
 | `ft` | Features: edges and hit-count buckets. |
 | `corp` | Number of inputs in the corpus / total size. |
 | `new` | Number of new features of this input. |
-| `lim` | Current maximum length (it grows when the corpus stops growing). |
+| `lim` | Current maximum length (it grows when the corpus stops growing). Not shown before `INITED`: the length control starts after the seeds. |
 | `exec/s`, `rss` | Speed and memory of the agent. |
 | `L` | Length of the input / maximum length. |
 | `MS` | Mutations that produced the input. `Custom` and `CustomCrossOver` are mutations of the custom mutator. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `CONCOLIC` an input from concolic execution, `SYNC` an input of another worker. |
@@ -169,7 +173,7 @@ MyLib.Fuzzing/
   .fuzz/ParserFuzzTargets.ParseHeader/         The working directory of `run`: corpus, crashes, statistics. Not committed.
 ```
 
-- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before.
+- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before. A regression that crashes again doesn't stop the run (see [Crashes](#crashes)).
 - The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders.
 - Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs. Inputs named like source files (e.g. `*.cs`) are not compiled by the test project.
 - `run` writes a `.gitignore` into `.fuzz/`, so the working files are never committed.

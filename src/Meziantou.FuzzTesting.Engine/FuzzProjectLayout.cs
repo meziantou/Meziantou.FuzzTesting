@@ -107,6 +107,15 @@ public static class FuzzProjectLayout
         return string.IsNullOrEmpty(targetName) ? Path.GetFileNameWithoutExtension(assemblyPath) : GetTargetFolderName(targetName);
     }
 
+    /// <summary>Makes a path relative to the project directory, to print it, when it is in the project directory.</summary>
+    public static string GetDisplayPath(string projectDirectory, string path)
+    {
+        ArgumentNullException.ThrowIfNull(projectDirectory);
+        ArgumentNullException.ThrowIfNull(path);
+        var relativePath = Path.GetRelativePath(Path.GetFullPath(projectDirectory), Path.GetFullPath(path));
+        return relativePath == ".." || relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relativePath) ? path : relativePath;
+    }
+
     /// <summary>Writes a <c>.gitignore</c> file ignoring everything into the working directory (<c>.fuzz/</c>), if there is none.</summary>
     public static void IgnoreWorkingDirectory(string workingDirectory)
     {

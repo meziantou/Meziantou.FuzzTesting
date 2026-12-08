@@ -538,6 +538,7 @@ public sealed class FuzzerTests : IDisposable
         Assert.Equal(crash.InputPath, again.InputPath);
         Assert.Equal(crash.Input, File.ReadAllBytes(crash.InputPath));
         Assert.Contains(_log, line => line.Contains("INFO: Crash already saved by a previous run to " + crash.InputPath, StringComparison.Ordinal));
+        Assert.Contains("INFO: The crashing input is the seed " + Path.Combine(seeds, "crash") + ". Fix the bug, remove the seed, or use --keep-going to keep fuzzing after a crash.", _log);
     }
 
     [Fact]
@@ -711,8 +712,18 @@ public sealed class FuzzerTests : IDisposable
         };
 
         var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
-        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Contains(_log, line => line.Contains("INFO: Loading 2 seed input(s)", StringComparison.Ordinal));
+
+        // The regression is not fixed: it is a known crash, reported without stopping the run
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal("FUZZ"u8.ToArray(), Assert.Single(result.Crashes).Input);
+        Assert.Contains("INFO: The crashing input is the seed " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes", "exception-0123456789abcdef") + ": a known crash of Regressions/, not fixed yet. Fuzzing continues.", _log);
+        Assert.Contains(_log, line => line.StartsWith("INFO: Stopped: MaxExecutions, 1 unique crash(es) (1 known, from Regressions/)", StringComparison.Ordinal));
+
+        // The length control starts after the seeds
+        Assert.Contains(_log, line => line.Contains("\tCRASH ", StringComparison.Ordinal) && !line.Contains(" lim:", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("\tINITED ", StringComparison.Ordinal) && line.Contains(" lim: ", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log, line => line.Contains(" lim: 0 ", StringComparison.Ordinal));
 
         // The working directory of the project is the default output
         Assert.Equal(FuzzProjectLayout.GetWorkingDirectory(_directory, "FuzzingTargets.MagicBytes"), result.OutputDirectory);

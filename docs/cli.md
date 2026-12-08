@@ -136,6 +136,19 @@ dotnet fuzz repro -t ParseHeader .fuzz/ParserFuzzTargets.ParseHeader/crashes   #
 dotnet fuzz repro -t ParseHeader --dir Regressions/ParserFuzzTargets.ParseHeader  # the regressions of the target
 ```
 
+```
+INFO: Target: ParserFuzzTargets.ParseHeader (runtime 10.0.0)
+CRASH: .fuzz/ParserFuzzTargets.ParseHeader/crashes/exception-1ad427114a7b521f (14 bytes, 0.4ms)
+==exception== System.IndexOutOfRangeException Index was outside the bounds of the array.
+System.IndexOutOfRangeException: Index was outside the bounds of the array.
+   at MyParser.Parse(String text) in /src/MyParser/MyParser.cs:line 42
+   at ParserFuzzTargets.ParseHeader(String text) in /src/MyParser.Fuzz/ParserFuzzTargets.cs:line 12
+Hash: 1ad427114a7b521f
+Executed 1 input(s), 1 crash(es)
+```
+
+The stack trace stops at the fuzz target: the frames of the fuzzer that call it are removed, here and in the crash reports (`*.txt`).
+
 The files of the directories (and their subdirectories) are run in order, except the crash reports (`*.txt`) and the hidden files. The exit code is 1 when an input crashes, so `repro --dir` can check the regressions in a script.
 
 ## `promote`

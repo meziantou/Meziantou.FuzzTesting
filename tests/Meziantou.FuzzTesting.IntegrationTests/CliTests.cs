@@ -40,10 +40,16 @@ public sealed class CliTests : IDisposable
         Assert.Contains("NEW", output, StringComparison.Ordinal);
         Assert.Contains("Reproduce with: dotnet fuzz repro --assembly", output, StringComparison.Ordinal);
 
+        Assert.Contains("==exception== System.InvalidOperationException Found FUZZ", output, StringComparison.Ordinal);
+
         var crash = Assert.Single(Directory.GetFiles(Path.Combine(outputDirectory, "crashes"), "exception-*"), f => !f.EndsWith(".txt", StringComparison.Ordinal));
+        AssertNoFuzzerFrames(File.ReadAllText(crash + ".txt"));
         (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", crash);
         Assert.Equal(CliApplication.ExitCrash, exitCode);
         Assert.Contains("Found FUZZ", output, StringComparison.Ordinal);
+        Assert.Contains("==exception== System.InvalidOperationException Found FUZZ", output, StringComparison.Ordinal);
+        Assert.Contains("at Samples.Targets.FuzzingTargets.MagicBytes(", output, StringComparison.Ordinal);
+        AssertNoFuzzerFrames(output);
         Assert.Contains("1 crash(es)", output, StringComparison.Ordinal);
 
         // The corpus doesn't crash
@@ -60,6 +66,8 @@ public sealed class CliTests : IDisposable
         Assert.Equal(CliApplication.ExitCrash, exitCode);
         Assert.Contains("INFO: Execution: in process", output, StringComparison.Ordinal);
         Assert.Contains("Found FUZZ", output, StringComparison.Ordinal);
+        var report = Assert.Single(Directory.GetFiles(Path.Combine(_directory.GetPath("output"), "crashes"), "exception-*.txt"));
+        AssertNoFuzzerFrames(File.ReadAllText(report));
     }
 
     [Fact]
@@ -411,7 +419,7 @@ public sealed class CliTests : IDisposable
         File.WriteAllBytes(input, [1]);
         var (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.StackOverflow", input);
         Assert.Equal(CliApplication.ExitCrash, exitCode);
-        Assert.Contains("===stackoverflow===", output, StringComparison.Ordinal);
+        Assert.Contains("==stackoverflow==", output, StringComparison.Ordinal);
         Assert.Contains("Recurse", output, StringComparison.Ordinal);
     }
 
@@ -422,5 +430,13 @@ public sealed class CliTests : IDisposable
         Assert.Equal(CliApplication.ExitSuccess, exitCode);
         Assert.Contains("run", output, StringComparison.Ordinal);
         Assert.Contains("repro", output, StringComparison.Ordinal);
+    }
+
+    private static void AssertNoFuzzerFrames(string text)
+    {
+        Assert.DoesNotContain("FuzzTarget_", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("FuzzTargetInvoker", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("AgentHost", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("InProcessExecutor", text, StringComparison.Ordinal);
     }
 }

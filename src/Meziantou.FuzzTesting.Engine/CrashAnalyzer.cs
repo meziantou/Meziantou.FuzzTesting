@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -28,6 +29,20 @@ public static class CrashAnalyzer
         "System.Reflection.",
     ];
 
+    // Frames from which the rest of a stack trace is the fuzzer calling the target: the generated invoker
+    // ("FuzzTarget_<Name>"), the invoker, and the hosts that run it (agent, in-process executor, xUnit regression case)
+    private static readonly string[] FuzzerEntryFramePrefixes =
+    [
+        "FuzzTarget_",
+        "DynamicClass.FuzzTarget_",
+        "Meziantou.FuzzTesting.Core.FuzzTargetInvoker.",
+        "Meziantou.FuzzTesting.Agent.AgentHost.",
+        "Meziantou.FuzzTesting.Engine.InProcessExecutor.",
+        "Meziantou.FuzzTesting.Xunit.FuzzRegressionCase.",
+    ];
+
+    private const string EndOfPreviousLocation = "--- End of stack trace from previous location ---";
+
     /// <summary>Creates the crash of an exception thrown by the target.</summary>
     public static CrashInfo FromException(CrashKind kind, string? exceptionType, string? message, string? stackTrace, string? output = null)
     {
@@ -37,7 +52,7 @@ public static class CrashAnalyzer
             Kind = kind,
             ExceptionType = exceptionType,
             Message = message,
-            StackTrace = stackTrace,
+            StackTrace = RemoveFuzzerFrames(stackTrace),
             Frames = frames,
             Output = output,
             Hash = ComputeHash(kind, exceptionType, frames.Take(FrameCountForHash)),
@@ -174,6 +189,69 @@ public static class CrashAnalyzer
         return frames;
     }
 
+    /// <summary>
+    /// Removes the frames of the fuzzer from a stack trace (as printed by <see cref="Exception.ToString"/> or by the
+    /// runtime): from the generated invoker of the target (<c>FuzzTarget_&lt;Name&gt;</c>) or the invoker, down to the
+    /// last frame of the block. Other lines (messages, inner exceptions, output of the target) are kept. The frames of
+    /// <see cref="CrashInfo.Frames"/> and the hash don't depend on it: they ignore those frames anyway.
+    /// </summary>
+    [return: NotNullIfNotNull(nameof(stackTrace))]
+    public static string? RemoveFuzzerFrames(string? stackTrace)
+    {
+        if (string.IsNullOrEmpty(stackTrace))
+            return stackTrace;
+
+        var lines = stackTrace.Split('\n');
+        var result = new List<string>(lines.Length);
+        var changed = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (!IsFuzzerEntryFrame(lines[i]))
+            {
+                result.Add(lines[i]);
+                continue;
+            }
+
+            // An async target: "--- End of stack trace from previous location ---" before the frames of the fuzzer
+            var blockStart = result.Count;
+            while (blockStart > 0 && IsEndOfPreviousLocation(result[blockStart - 1]))
+            {
+                blockStart--;
+            }
+
+            // Keep the frames when no frame of the target precedes them (e.g. an exception thrown by the invoker itself)
+            if (blockStart == 0 || NormalizeFrame(result[blockStart - 1].Trim()) is null)
+            {
+                result.Add(lines[i]);
+                continue;
+            }
+
+            result.RemoveRange(blockStart, result.Count - blockStart);
+            changed = true;
+
+            // Skip the rest of the frames of the block
+            while (i + 1 < lines.Length && (NormalizeFrame(lines[i + 1].Trim()) is not null || IsEndOfPreviousLocation(lines[i + 1])))
+            {
+                i++;
+            }
+        }
+
+        if (!changed)
+            return stackTrace;
+
+        // With "\r\n" line endings, the last line kept may now end with the "\r" of its line ending
+        var trimmed = string.Join('\n', result);
+        return stackTrace.EndsWith('\r') ? trimmed : trimmed.TrimEnd('\r');
+    }
+
+    private static bool IsEndOfPreviousLocation(string line) => line.Trim().Equals(EndOfPreviousLocation, StringComparison.Ordinal);
+
+    private static bool IsFuzzerEntryFrame(string line)
+    {
+        var frame = NormalizeFrame(line.Trim());
+        return frame is not null && FuzzerEntryFramePrefixes.Any(prefix => frame.StartsWith(prefix, StringComparison.Ordinal));
+    }
+
     /// <summary>"at Namespace.Type.Method(Int32 value) in file.cs:line 12" => "Namespace.Type.Method".</summary>
     internal static string? NormalizeFrame(string line)
     {
@@ -218,7 +296,9 @@ public static class CrashAnalyzer
 
     private static CrashInfo Create(CrashKind kind, string? exceptionType, string? message, string output, int? exitCode)
     {
+        // The frames (and the hash) come from the whole output, like before the fuzzer frames were removed from it
         var frames = GetExceptionFrames(output);
+        output = RemoveFuzzerFrames(output);
         return new CrashInfo
         {
             Kind = kind,

@@ -186,10 +186,17 @@ public sealed class BranchSolver
     /// to be affine.
     /// </summary>
     public static List<ComparisonModel> Infer(byte[] input, IReadOnlyList<FuzzInputRead> reads, IReadOnlyList<CmpLogEntry> baseline, Func<byte[], IReadOnlyList<CmpLogEntry>?> run, Random random)
+        => Infer(input, reads, InputFields.GetIntegerFields(input, reads).Take(MaxFields), baseline, run, random);
+
+    /// <summary>
+    /// Same as <see cref="Infer(byte[], IReadOnlyList{FuzzInputRead}, IReadOnlyList{CmpLogEntry}, Func{byte[], IReadOnlyList{CmpLogEntry}?}, Random)"/>,
+    /// trying only the given fields (see <see cref="SelectFields"/>).
+    /// </summary>
+    public static List<ComparisonModel> Infer(byte[] input, IReadOnlyList<FuzzInputRead> reads, IEnumerable<InputField> fields, IReadOnlyList<CmpLogEntry> baseline, Func<byte[], IReadOnlyList<CmpLogEntry>?> run, Random random)
     {
         var baselineIndex = Index(baseline);
         var dependencies = baselineIndex.ToDictionary(e => e.Key, _ => (Operand1: new List<OperandModel>(), Operand2: new List<OperandModel>()));
-        foreach (var field in InputFields.GetIntegerFields(input, reads).Take(MaxFields))
+        foreach (var field in fields)
         {
             var probes = GetProbeValues(field, random);
             if (probes is null)
@@ -237,6 +244,59 @@ public sealed class BranchSolver
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Returns at most <see cref="MaxFields"/> integer fields to try for the comparisons of <paramref name="site"/>: the
+    /// fields whose value is an operand of one of these comparisons first (the operand is likely this field, unchanged),
+    /// then the other fields in the order of the input. When the input has more fields than that (the bytes of a long
+    /// text), the other bytes are left out: the first bytes of the text would be tried while the comparison is likely
+    /// about another byte.
+    /// </summary>
+    public static List<InputField> SelectFields(ReadOnlySpan<byte> input, IReadOnlyList<FuzzInputRead> reads, IReadOnlyList<CmpLogEntry> baseline, int site)
+    {
+        var operands = new HashSet<ulong>();
+        foreach (var comparison in baseline)
+        {
+            if (comparison.Site == site && IsIntegerComparison(comparison))
+            {
+                // Sign-extended to 64 bits too, like the values of the signed fields
+                var width = comparison.IntegerSize * 8;
+                for (var operand = 0; operand < 2; operand++)
+                {
+                    var value = GetOperand(comparison, operand);
+                    operands.Add(value);
+                    operands.Add(unchecked((ulong)BitVector.ToSigned(value, width)));
+                }
+            }
+        }
+
+        var fields = InputFields.GetIntegerFields(input, reads);
+        var result = new List<InputField>(MaxFields);
+        foreach (var matching in (ReadOnlySpan<bool>)[true, false])
+        {
+            foreach (var field in fields)
+            {
+                if (result.Count >= MaxFields)
+                    return result;
+
+                // Too many fields (a long text): the bytes that are not an operand are left out, trying the first ones
+                // would cost executions for comparisons that are likely about other bytes
+                if (IsOperand(field) == matching && (matching || fields.Count <= MaxFields || field.Width > 8))
+                {
+                    result.Add(field);
+                }
+            }
+        }
+
+        return result;
+
+        bool IsOperand(InputField field)
+        {
+            // The operand may be extended to the width of the comparison (e.g. a byte compared as an int)
+            var value = unchecked((ulong)field.Value) & BitVector.Mask(field.Width);
+            return operands.Contains(value) || operands.Contains(unchecked((ulong)BitVector.ToSigned(value, field.Width)));
+        }
     }
 
     /// <summary>
@@ -366,6 +426,19 @@ public sealed class BranchSolver
             }
 
             return far == field.Value || far == neighbor ? null : [neighbor, far];
+        }
+
+        if (field.Width == 8 && field.Value is >= 0 and < 0x80)
+        {
+            // A byte of text (likely): stay in ASCII, a change to another byte could make the UTF-8 invalid
+            var neighbor = field.Value < 0x7F ? field.Value + 1 : field.Value - 1;
+            var far = (field.Value + 0x20 + random.Next(0x40)) & 0x7F;
+            if (far == field.Value || far == neighbor)
+            {
+                far = (far + 0x40) & 0x7F;
+            }
+
+            return [neighbor, far];
         }
 
         var next = Wrap(unchecked(field.Value + 1));

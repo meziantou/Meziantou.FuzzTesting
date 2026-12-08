@@ -562,6 +562,18 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void AffineBytes_IsFound_WithSolver_OnSpanTarget()
+    {
+        // The comparisons of a ReadOnlySpan<byte> target are solved on the bytes of the span
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.AffineBytes", maxExecutions: 200_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the affine bytes", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.SolverSuccesses >= 1, $"{result.Stats.SolverSuccesses} solver successes");
+        Assert.True(result.Stats.SolverAnalyses >= result.Stats.SolverAttempts);
+        Assert.Contains(_log, line => line.StartsWith("INFO: Solver: ", StringComparison.Ordinal) && line.Contains(" stuck comparison(s) analyzed, ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Arithmetic_IsNotFound_WithoutSolver()
     {
         var options = CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget);

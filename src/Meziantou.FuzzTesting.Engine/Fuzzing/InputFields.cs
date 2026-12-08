@@ -32,6 +32,57 @@ public static class InputFields
         return result;
     }
 
+    /// <summary>
+    /// Returns the reads of the input as integer fields where possible, for the comparison-guided solver: the reads of
+    /// enum values, choices and lengths are ranges (same encoding as <see cref="FuzzInputReadKind.IntegerInRange"/>),
+    /// and the reads of bytes and strings are split into one read per byte, so the solver can change the bytes of
+    /// <c>ReadOnlySpan&lt;byte&gt;</c> and <c>string</c> parameters. The bytes of strings are ASCII ranges [0, 127] (a
+    /// change keeps the UTF-8 valid; the other bytes are left out), the escapes of variable-length reads are left out.
+    /// The other reads are unchanged. The result can be used in place of the read log with <see cref="Apply"/>.
+    /// </summary>
+    public static List<FuzzInputRead> GetSolverReads(ReadOnlySpan<byte> input, IReadOnlyList<FuzzInputRead> reads)
+    {
+        var result = new List<FuzzInputRead>(reads.Count);
+        foreach (var read in reads)
+        {
+            switch (read.Kind)
+            {
+                case FuzzInputReadKind.Enum or FuzzInputReadKind.Choice or FuzzInputReadKind.Length or FuzzInputReadKind.FlagsEnum:
+                    result.Add(read with { Kind = FuzzInputReadKind.IntegerInRange });
+                    break;
+
+                case FuzzInputReadKind.Bytes or FuzzInputReadKind.RemainingBytes or FuzzInputReadKind.VariableLengthBytes or FuzzInputReadKind.String or FuzzInputReadKind.RemainingString:
+                    var isString = read.Kind is FuzzInputReadKind.String or FuzzInputReadKind.RemainingString;
+                    var isVariableLength = read.Kind is FuzzInputReadKind.VariableLengthBytes or FuzzInputReadKind.String;
+                    var end = Math.Min(read.Offset + read.Length, input.Length);
+                    for (var offset = read.Offset; offset < end; offset++)
+                    {
+                        var value = input[offset];
+                        if (isVariableLength && value == (byte)'\\')
+                        {
+                            offset++; // An escaped backslash, or the end of the value
+                            continue;
+                        }
+
+                        if (isString && value >= 0x80)
+                            continue;
+
+                        result.Add(isString
+                            ? new FuzzInputRead(offset, 1, FuzzInputReadKind.IntegerInRange, 0, 127)
+                            : new FuzzInputRead(offset, 1, FuzzInputReadKind.Byte));
+                    }
+
+                    break;
+
+                default:
+                    result.Add(read);
+                    break;
+            }
+        }
+
+        return result;
+    }
+
     public static bool TryGetIntegerType(FuzzInputReadKind kind, out int width, out bool signed)
     {
         (width, signed) = kind switch

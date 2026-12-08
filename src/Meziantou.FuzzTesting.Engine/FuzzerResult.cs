@@ -87,8 +87,13 @@ public sealed class FuzzerStats
 
     public long InputToStateNewInputs { get; set; }
 
+    /// <summary>Stuck comparisons analyzed by the solver stage (colorization of the input fields).</summary>
+    public long SolverAnalyses { get; set; }
+
+    /// <summary>Problems sent to the solver: analyzed comparisons with an operand that is an affine function of an input field.</summary>
     public long SolverAttempts { get; set; }
 
+    /// <summary>Solutions that flipped the comparison or added coverage.</summary>
     public long SolverSuccesses { get; set; }
 
     /// <summary>Executions of the concolic agent (symbolic traces of corpus inputs).</summary>

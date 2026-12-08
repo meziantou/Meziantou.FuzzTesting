@@ -353,6 +353,11 @@ public sealed class Fuzzer : IDisposable
         }
 
         PrintStatus("DONE");
+        if (_branchSolver is not null)
+        {
+            LogSolverSummary();
+        }
+
         if (_concolicExplorer is not null)
         {
             _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic: {_stats.ConcolicTraces} trace(s), {_stats.ConcolicTargets} branch(es) targeted, {_stats.ConcolicSolved} solved, {_stats.ConcolicNewInputs} new input(s)"));
@@ -1113,11 +1118,24 @@ public sealed class Fuzzer : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Says what the solver did. When it analyzed stuck comparisons without sending any to the solver, says why, so an
+    /// idle solver is not mistaken for a broken one.
+    /// </summary>
+    private void LogSolverSummary()
+    {
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Solver: {_stats.SolverAnalyses} stuck comparison(s) analyzed, {_stats.SolverAttempts} solver query(ies), {_stats.SolverSuccesses} solved"));
+        if (_stats.SolverAnalyses > 0 && _stats.SolverAttempts == 0)
+        {
+            _log("INFO: Solver: no stuck comparison has an operand computed from one integer value or one byte of the input as a * x + b (constants, values parsed from several bytes, hashes...): nothing to solve");
+        }
+    }
+
     /// <summary>Infers how the comparisons depend on the input (runs in the agent), then solves in the background.</summary>
     private void StartSolve(ComparisonSite site)
     {
         var entry = site.Entry!;
-        var reads = entry.ReadLog!;
+        var reads = InputFields.GetSolverReads(entry.Data, entry.ReadLog!);
         _stage = SolverStage;
         try
         {
@@ -1128,7 +1146,9 @@ public sealed class Fuzzer : IDisposable
                 return;
             }
 
-            var models = BranchSolver.Infer(entry.Data, reads, baseline, data => ShouldStop() ? null : RunForComparisons(data, entry), _random);
+            _stats.SolverAnalyses++;
+            var fields = BranchSolver.SelectFields(entry.Data, reads, baseline, site.Site);
+            var models = BranchSolver.Infer(entry.Data, reads, fields, baseline, data => ShouldStop() ? null : RunForComparisons(data, entry), _random);
             var stuckOutcome = site.SeenTrue;
             var target = models.Find(m => m.Key.Site == site.Site && m.IsSolvable && (m.Entry.Result != 0) == stuckOutcome);
             if (target is null || !site.IsStuck)
@@ -1163,7 +1183,7 @@ public sealed class Fuzzer : IDisposable
 
                 return result;
             });
-            _pendingSolve = new PendingSolve(site, entry, task);
+            _pendingSolve = new PendingSolve(site, entry, reads, task);
         }
         finally
         {
@@ -1185,7 +1205,7 @@ public sealed class Fuzzer : IDisposable
             result = SolverResult.Unknown;
         }
 
-        var candidate = result is { Status: SolverStatus.Satisfiable, Model: { } model } ? BranchSolver.ApplyModel(pending.Entry.Data, pending.Entry.ReadLog!, model) : null;
+        var candidate = result is { Status: SolverStatus.Satisfiable, Model: { } model } ? BranchSolver.ApplyModel(pending.Entry.Data, pending.Reads, model) : null;
         if (candidate is null || candidate.Length > _maxLength)
         {
             BranchSolver.Backoff(site, _executions);
@@ -1221,7 +1241,7 @@ public sealed class Fuzzer : IDisposable
         return RunAndProcess(data, parent, isSeed: false, comparisons) is null ? null : comparisons;
     }
 
-    private sealed record PendingSolve(ComparisonSite Site, CorpusEntry Entry, Task<SolverResult> Task);
+    private sealed record PendingSolve(ComparisonSite Site, CorpusEntry Entry, List<FuzzInputRead> Reads, Task<SolverResult> Task);
 
     private sealed record PendingConcolic(CorpusEntry Entry, Task<ConcolicResult> Task);
 

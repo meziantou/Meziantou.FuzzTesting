@@ -88,6 +88,26 @@ public static class FuzzingTargets
     }
 
     /// <summary>
+    /// A text parser that checks characters through arithmetic (like <c>c - '0'</c>): input-to-state doesn't find the
+    /// operands in the input, the solver changes the bytes of the span.
+    /// </summary>
+    [FuzzTarget]
+    public static void AffineBytes(ReadOnlySpan<byte> data)
+    {
+        if (data.Length >= 4 && (data[0] * 7) + 13 == 503)
+        {
+            if ((data[1] * 5) - 9 == 416)
+            {
+                if (data[2] - 'A' == 25)
+                {
+                    if ((data[3] * 3) + 1 == 271)
+                        throw new InvalidOperationException("Found the affine bytes");
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Each comparison depends on both values: the comparison-guided solver can't model them (it fits one field at a
     /// time), concolic execution tracks the expressions and solves them.
     /// </summary>

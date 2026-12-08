@@ -75,6 +75,48 @@ public sealed class InputFieldsTests
     }
 
     [Fact]
+    public void GetSolverReads_SplitsBytesAndStrings()
+    {
+        // int, enum, "a\\b" (escaped backslash) + terminator, then "x" é "y" as the remaining string
+        var data = new byte[] { 1, 0, 0, 0, 2, (byte)'a', (byte)'\\', (byte)'\\', (byte)'b', (byte)'\\', (byte)'#', (byte)'x', 0xC3, 0xA9, (byte)'y' };
+        var input = new FuzzInput(data, trackReads: true);
+        input.ReadInt32();
+        input.ReadEnum<DayOfWeek>();
+        Assert.Equal("a\\b", input.ReadString());
+        input.ReadRemainingString();
+
+        var reads = InputFields.GetSolverReads(data, input.Reads.ToArray());
+        Assert.Equal(FuzzInputReadKind.Int32, reads[0].Kind);
+        Assert.Equal(new FuzzInputRead(4, 1, FuzzInputReadKind.IntegerInRange, 0, 6), reads[1]);
+
+        // The bytes of the strings, except the escapes and the non-ASCII bytes, as ASCII ranges
+        Assert.Equal(new[] { 5, 8, 11, 14 }, reads.Skip(2).Select(r => r.Offset));
+        Assert.All(reads.Skip(2), r => Assert.Equal(new FuzzInputRead(r.Offset, 1, FuzzInputReadKind.IntegerInRange, 0, 127), r));
+
+        var fields = InputFields.GetIntegerFields(data, reads);
+        Assert.Equal(new long[] { 1, 2, 'a', 'b', 'x', 'y' }, fields.Select(f => f.Value));
+
+        var result = InputFields.Apply(data, reads, new Dictionary<int, long> { [1] = 5, [3] = 'c', [5] = 'z' })!;
+        var check = new FuzzInput(result);
+        Assert.Equal(1, check.ReadInt32());
+        Assert.Equal(DayOfWeek.Friday, check.ReadEnum<DayOfWeek>());
+        Assert.Equal("a\\c", check.ReadString());
+        Assert.Equal("xéz", check.ReadRemainingString());
+    }
+
+    [Fact]
+    public void GetSolverReads_SplitsBytesOfSpan()
+    {
+        var data = new byte[] { 0x10, 0xFF, 0x20 };
+        var input = new FuzzInput(data, trackReads: true);
+        input.ReadRemainingBytes();
+
+        var reads = InputFields.GetSolverReads(data, input.Reads.ToArray());
+        Assert.Equal(new FuzzInputRead[] { new(0, 1, FuzzInputReadKind.Byte), new(1, 1, FuzzInputReadKind.Byte), new(2, 1, FuzzInputReadKind.Byte) }, reads);
+        Assert.Equal(new byte[] { 0x10, 0x42, 0x20 }, InputFields.Apply(data, reads, new Dictionary<int, long> { [1] = 0x42 }));
+    }
+
+    [Fact]
     public void Apply_Range_EncodesOffsetFromMinimum()
     {
         var data = new byte[] { 0 };
@@ -222,6 +264,64 @@ public sealed unsafe class BranchSolverTests
         comparisons = RunTarget(step2);
         Assert.Contains(comparisons, c => c.Site == SiteEquation && c.Result == 1);
         Assert.Contains(comparisons, c => c.Site == SiteOrder && c.Result == 1);
+    }
+
+    private const int DigitPosition = 20;
+
+    /// <summary>Simulates a text parser: <c>if (text[20] - '0' == 7)</c>.</summary>
+    private static List<CmpLogEntry> RunDigitTarget(byte[] data)
+    {
+        var digit = data[DigitPosition] - '0';
+        return [Entry(SiteEquation, digit, 7, CmpKind.Equal, digit == 7)];
+    }
+
+    [Fact]
+    public void SelectFields_PrefersTheOperands()
+    {
+        // The compared byte is far in the input: the other bytes would fill the fields before it
+        var data = new byte[100];
+        data.AsSpan().Fill((byte)'5');
+        data[0] = 80;
+        data[80] = (byte)'x';
+        var reads = InputFields.GetSolverReads(data, [new FuzzInputRead(0, data.Length, FuzzInputReadKind.RemainingBytes)]);
+        var baseline = new List<CmpLogEntry> { Entry(SiteEquation, 'x', 'y', CmpKind.Equal, result: false) };
+
+        // Only the compared byte: the other bytes are too many to try
+        var fields = BranchSolver.SelectFields(data, reads, baseline, SiteEquation);
+        Assert.Equal(80, Assert.Single(fields).Read.Offset);
+
+        // A short input: all its bytes, the operand first
+        var shortData = data.AsSpan(0, 20).ToArray();
+        shortData[10] = (byte)'x';
+        reads = InputFields.GetSolverReads(shortData, [new FuzzInputRead(0, shortData.Length, FuzzInputReadKind.RemainingBytes)]);
+        fields = BranchSolver.SelectFields(shortData, reads, baseline, SiteEquation);
+        Assert.Equal(20, fields.Count);
+        Assert.Equal(10, fields[0].Read.Offset);
+        Assert.Equal(0, fields[1].Read.Offset);
+    }
+
+    [Fact]
+    public void Solve_ByteOfSpan()
+    {
+        // The operand (digit) is not a byte of the input: in a short input, all the bytes are tried
+        var data = new byte[BranchSolver.MaxFields];
+        data.AsSpan().Fill((byte)' ');
+        data[DigitPosition] = (byte)'3';
+        var reads = InputFields.GetSolverReads(data, [new FuzzInputRead(0, data.Length, FuzzInputReadKind.RemainingBytes)]);
+        var baseline = RunDigitTarget(data);
+        var fields = BranchSolver.SelectFields(data, reads, baseline, SiteEquation);
+        var models = BranchSolver.Infer(data, reads, fields, baseline, RunDigitTarget, new Random(1));
+
+        var target = Assert.Single(models);
+        var linear = Assert.IsType<OperandModel.Linear>(target.Operand1);
+        Assert.Equal((DigitPosition, 1UL), (linear.Field.Read.Offset, linear.Coefficient));
+
+        var problem = BranchSolver.BuildProblem(target, models, includePath: true)!;
+        var result = new BuiltInSolver().Solve(problem, TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(SolverStatus.Satisfiable, result.Status);
+        var solved = BranchSolver.ApplyModel(data, reads, result.Model!)!;
+        Assert.Equal((byte)'7', solved[DigitPosition]);
+        Assert.Equal(1, RunDigitTarget(solved)[0].Result);
     }
 
     [Fact]

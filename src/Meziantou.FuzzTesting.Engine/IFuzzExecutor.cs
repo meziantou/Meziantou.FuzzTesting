@@ -15,6 +15,10 @@ public interface IFuzzExecutor : IDisposable
     /// <summary>The coverage map, cmp log and read log of the last execution.</summary>
     SharedMemory Memory { get; }
 
+    /// <summary>
+    /// The warnings of the executor. They are written to <see cref="AgentProcessOptions.Log"/> (with the <c>WARNING:</c>
+    /// prefix) when they occur: don't log them again.
+    /// </summary>
     IReadOnlyList<string> Warnings { get; }
 
     TimeSpan Timeout { get; }

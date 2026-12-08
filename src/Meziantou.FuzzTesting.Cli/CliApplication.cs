@@ -115,6 +115,12 @@ internal sealed class CliApplication
                 _output.WriteLine(line);
             }
 
+            // Seed folders ignored because of their name, and targets sharing their folders (Type.Method)
+            foreach (var warning in FuzzProjectLayout.GetLayoutWarnings(GetProjectDirectory(parseResult), targets))
+            {
+                _output.WriteLine("WARNING: " + warning);
+            }
+
             return targets.Any(t => t.Error is not null) ? ExitError : ExitSuccess;
         }));
 
@@ -303,6 +309,7 @@ internal sealed class CliApplication
                 MallocLimitMB = parseResult.GetValue(_mallocLimit),
                 StackSizeKB = parseResult.GetValue(_stackSize),
                 MaxInputLength = Math.Max(1024 * 1024, files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), Array.MaxLength)),
+                Log = _output.WriteLine,
             });
 
             _output.WriteLine("INFO: Target: " + agent.TargetInfo.FullName);

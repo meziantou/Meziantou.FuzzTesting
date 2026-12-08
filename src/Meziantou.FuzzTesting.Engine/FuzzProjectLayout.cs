@@ -107,6 +107,124 @@ public static class FuzzProjectLayout
         return string.IsNullOrEmpty(targetName) ? Path.GetFileNameWithoutExtension(assemblyPath) : GetTargetFolderName(targetName);
     }
 
+    /// <summary>
+    /// Checks the folders of a project against its targets: the subfolders of <c>Corpus/</c> and <c>Regressions/</c>
+    /// that match no target (their inputs are ignored, e.g. <c>Corpus/Namespace.Type.Method</c> instead of
+    /// <c>Corpus/Type.Method</c>), and the targets that share their folders (same type name in different namespaces,
+    /// or overloads). Returns the warning messages, without the <c>WARNING:</c> prefix.
+    /// </summary>
+    /// <param name="projectDirectory">The directory of the project, containing <c>Corpus/</c> and <c>Regressions/</c>.</param>
+    /// <param name="targets">All the targets of the project.</param>
+    /// <param name="targetFolderName">When set, only report the targets sharing this folder (the target being fuzzed).</param>
+    public static IReadOnlyList<string> GetLayoutWarnings(string projectDirectory, IReadOnlyCollection<FuzzTargetInfo> targets, string? targetFolderName = null)
+    {
+        ArgumentNullException.ThrowIfNull(projectDirectory);
+        ArgumentNullException.ThrowIfNull(targets);
+
+        var warnings = new List<string>();
+        foreach (var folder in FindUnmatchedFolders(projectDirectory, targets))
+        {
+            var message = folder.RelativePath + " matches no fuzz target: its inputs are not used. The folders are named Type.Method, with the simple name of the type";
+            if (folder.Suggestion is not null)
+            {
+                message += " (rename it to " + Path.Combine(Path.GetDirectoryName(folder.RelativePath)!, folder.Suggestion) + "?)";
+            }
+
+            warnings.Add(message);
+        }
+
+        foreach (var group in FindTargetsSharingFolders(targets))
+        {
+            var folderName = GetTargetFolderName(group[0].FullName);
+            if (targetFolderName is not null && !string.Equals(folderName, targetFolderName, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            warnings.Add(
+                "The targets " + string.Join(", ", group.Select(target => target.FullName + target.Parameters)) +
+                " share the folders " + Path.Combine(CorpusFolderName, folderName) + ", " + Path.Combine(RegressionsFolderName, folderName) + " and " + Path.Combine(WorkingFolderName, folderName) +
+                " (named Type.Method, without the namespace nor the parameters): rename a type or a method so each target has its own seeds, regressions and corpus");
+        }
+
+        return warnings;
+    }
+
+    /// <summary>
+    /// Groups the targets whose folders have the same name (<see cref="GetTargetFolderName"/>): types with the same
+    /// name in different namespaces, or overloads. The names are compared ignoring case, as on Windows and macOS.
+    /// </summary>
+    public static IReadOnlyList<IReadOnlyList<FuzzTargetInfo>> FindTargetsSharingFolders(IEnumerable<FuzzTargetInfo> targets)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        return targets
+            .GroupBy(target => GetTargetFolderName(target.FullName), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Skip(1).Any())
+            .Select(group => (IReadOnlyList<FuzzTargetInfo>)[.. group])
+            .ToList();
+    }
+
+    /// <summary>
+    /// Lists the subfolders of <c>Corpus/</c> and <c>Regressions/</c> that match no target. The hidden folders (starting
+    /// with <c>.</c>) are ignored.
+    /// </summary>
+    public static IReadOnlyList<UnmatchedTargetFolder> FindUnmatchedFolders(string projectDirectory, IReadOnlyCollection<FuzzTargetInfo> targets)
+    {
+        ArgumentNullException.ThrowIfNull(projectDirectory);
+        ArgumentNullException.ThrowIfNull(targets);
+
+        // The fuzzer finds the folder as the file system does: ignoring case on Windows and macOS
+        var comparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var folderNames = targets.Select(target => GetTargetFolderName(target.FullName)).ToHashSet(comparer);
+        var result = new List<UnmatchedTargetFolder>();
+        foreach (var root in (ReadOnlySpan<string>)[CorpusFolderName, RegressionsFolderName])
+        {
+            var rootPath = Path.Combine(projectDirectory, root);
+            if (!Directory.Exists(rootPath))
+                continue;
+
+            foreach (var directory in Directory.EnumerateDirectories(rootPath).Order(StringComparer.Ordinal))
+            {
+                var name = Path.GetFileName(directory);
+                if (name.StartsWith('.') || folderNames.Contains(name))
+                    continue;
+
+                result.Add(new UnmatchedTargetFolder(directory, Path.Combine(root, name), SuggestFolderName(name, targets)));
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>The folder name of the target a mistaken folder name likely designates, or <see langword="null"/>.</summary>
+    private static string? SuggestFolderName(string folderName, IReadOnlyCollection<FuzzTargetInfo> targets)
+    {
+        // Namespace.Type.Method, the name of the target, the method name, or a name with another case
+        var target = FindTarget([.. targets], folderName);
+        if (target is null && TryGetTargetFolderName(folderName, out var simpleName))
+        {
+            target = FindTarget([.. targets], simpleName);
+        }
+
+        if (target is null)
+        {
+            var matches = targets.Where(t => string.Equals(GetTargetFolderName(t.FullName), folderName, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+            if (matches.Count == 1)
+            {
+                target = matches[0];
+            }
+        }
+
+        return target is null ? null : GetTargetFolderName(target.FullName);
+    }
+
+    /// <summary>Makes a path relative to the project directory, to print it, when it is in the project directory.</summary>
+    public static string GetDisplayPath(string projectDirectory, string path)
+    {
+        ArgumentNullException.ThrowIfNull(projectDirectory);
+        ArgumentNullException.ThrowIfNull(path);
+        var relativePath = Path.GetRelativePath(Path.GetFullPath(projectDirectory), Path.GetFullPath(path));
+        return relativePath == ".." || relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relativePath) ? path : relativePath;
+    }
+
     /// <summary>Writes a <c>.gitignore</c> file ignoring everything into the working directory (<c>.fuzz/</c>), if there is none.</summary>
     public static void IgnoreWorkingDirectory(string workingDirectory)
     {
@@ -182,3 +300,9 @@ public static class FuzzProjectLayout
     /// </summary>
     public static bool RequiresAgent(CrashKind kind) => kind != CrashKind.Exception;
 }
+
+/// <summary>A subfolder of <c>Corpus/</c> or <c>Regressions/</c> that matches no target (see <see cref="FuzzProjectLayout.FindUnmatchedFolders"/>).</summary>
+/// <param name="Path">The full path of the folder.</param>
+/// <param name="RelativePath">The path relative to the project directory, e.g. <c>Corpus/Namespace.Type.Method</c>.</param>
+/// <param name="Suggestion">The folder name of the target it likely designates (e.g. <c>Type.Method</c>), or <see langword="null"/>.</param>
+public sealed record UnmatchedTargetFolder(string Path, string RelativePath, string? Suggestion);

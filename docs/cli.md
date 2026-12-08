@@ -48,6 +48,11 @@ The list of the instrumented assemblies follows when it changed since the previo
 
 Lists the targets, with their parameters and their [custom mutator](writing-fuzz-targets.md#custom-mutators), if any. Invalid targets (e.g. a `FuzzInput` that is not the last parameter) are listed with the reason, and the exit code is 2.
 
+It also checks the folders of the project (see [Project layout](#project-layout)) and prints a warning for:
+
+- each subfolder of `Corpus/` and `Regressions/` that matches no target: its inputs are ignored. It is usually a naming mistake, e.g. `Corpus/MyLib.Fuzzing.ParserFuzzTargets.ParseHeader` instead of `Corpus/ParserFuzzTargets.ParseHeader`; the warning suggests the folder of the target when it can guess it;
+- the targets that share their folders: types with the same name in different namespaces (`A.Parsers.Parse` and `B.Parsers.Parse` both use `Parsers.Parse`), or overloads of a method. Rename a type or a method so each target has its own seeds, regressions and corpus.
+
 ```shell
 dotnet fuzz list -p tests/MyLib.Fuzzing
 ```
@@ -101,6 +106,8 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
   .work-concolic/              Shared memory and logs of the concolic agent (with --concolic)
 ```
 
+### Crashes
+
 Crash kinds:
 
 | Kind | Description |
@@ -117,6 +124,21 @@ Crash kinds:
 
 Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash. A crash already saved by a previous run is reported again (and stops the run, without `--keep-going`), but its files are kept.
 
+When the crashing input is a seed, the output names it (`INFO: The crashing input is the seed ...`). A seed of `Regressions/<Type.Method>/` that crashes is a known crash: a crash promoted before its fix, or whose fix is on another branch. It doesn't stop the run, even without `--keep-going`, otherwise every run would end at startup until the bug is fixed: fuzzing continues, and the crash is reported at the end (`INFO: Stopped: MaxTime, 1 unique crash(es) (1 known, from Regressions/)`) and in the exit code (1), like any crash. A crash of another seed (`Corpus/`, `--seeds`, the corpus) stops the run, without `--keep-going`.
+
+### Messages
+
+Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Hard memory limit not available` on macOS: the memory of the agent is then checked periodically). Each warning is printed once, by every command. Before the seeds are loaded, `run` prints where it looks for them, and how many inputs each directory has:
+
+```
+INFO: Seeds: .fuzz/ParserFuzzTargets.ParseHeader/corpus (working corpus, 120 input(s))
+INFO: Seeds: Corpus/ParserFuzzTargets.ParseHeader (12 input(s))
+INFO: Seeds: Regressions/ParserFuzzTargets.ParseHeader (not found)
+INFO: Loading 132 seed input(s)
+```
+
+It also prints the warnings of [`list`](#list) about the folders of the project that concern the target.
+
 ### Status lines
 
 ```
@@ -131,7 +153,7 @@ Crashes are deduplicated by kind and by the top frames of the stack trace: the h
 | `ft` | Features: edges and hit-count buckets. |
 | `corp` | Number of inputs in the corpus / total size. |
 | `new` | Number of new features of this input. |
-| `lim` | Current maximum length (it grows when the corpus stops growing). |
+| `lim` | Current maximum length (it grows when the corpus stops growing). Not shown before `INITED`: the length control starts after the seeds. |
 | `exec/s`, `rss` | Speed and memory of the agent. |
 | `L` | Length of the input / maximum length. |
 | `MS` | Mutations that produced the input. `Custom` and `CustomCrossOver` are mutations of the custom mutator. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `CONCOLIC` an input from concolic execution, `SYNC` an input of another worker. |
@@ -189,8 +211,9 @@ MyLib.Fuzzing/
   .fuzz/.instrumented/                         The instrumented assemblies, shared by the targets. Not committed.
 ```
 
-- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before.
-- The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders.
+- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before. It prints the directories it looks for (see [Messages](#messages)). A regression that crashes again doesn't stop the run (see [Crashes](#crashes)).
+- `Type` is the simple name of the type, without its namespace (nor its declaring types): `Corpus/MyLib.ParserFuzzTargets.ParseHeader/` is not used. `run` and `list` warn about the subfolders of `Corpus/` and `Regressions/` that match no target.
+- The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders, but types with the same name in different namespaces (`A.Parsers.Parse`, `B.Parsers.Parse`) share them: `run` and `list` warn about it.
 - Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs.
 - `run` writes a `.gitignore` into `.fuzz/`, so the working files are never committed.
 - `Meziantou.FuzzTesting.Abstractions` removes `Corpus/` and `Regressions/` from the items of the project (`Compile`, `EmbeddedResource`, `Content`, `None`): an input named like a source file (e.g. `*.cs`) is not compiled, and the inputs are not embedded or copied to the output. The folders are set by the `FuzzCorpusDirectory` and `FuzzRegressionsDirectory` MSBuild properties (see [Running the inputs as unit tests](writing-fuzz-targets.md#running-the-inputs-as-unit-tests)).

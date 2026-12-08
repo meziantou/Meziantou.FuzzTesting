@@ -539,6 +539,7 @@ public sealed class FuzzerTests : IDisposable
         Assert.Equal(crash.InputPath, again.InputPath);
         Assert.Equal(crash.Input, File.ReadAllBytes(crash.InputPath));
         Assert.Contains(_log, line => line.Contains("INFO: Crash already saved by a previous run to " + crash.InputPath, StringComparison.Ordinal));
+        Assert.Contains("INFO: The crashing input is the seed " + Path.Combine(seeds, "crash") + ". Fix the bug, remove the seed, or use --keep-going to keep fuzzing after a crash.", _log);
     }
 
     [Fact]
@@ -716,8 +717,21 @@ public sealed class FuzzerTests : IDisposable
         };
 
         var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
-        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Contains(_log, line => line.Contains("INFO: Loading 2 seed input(s)", StringComparison.Ordinal));
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Corpus", "FuzzingTargets.MagicBytes") + " (1 input(s))", _log);
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes") + " (1 input(s))", _log);
+        Assert.Contains("INFO: Seeds: " + Path.Combine(".fuzz", "FuzzingTargets.MagicBytes", "corpus") + " (working corpus, 0 input(s))", _log);
+
+        // The regression is not fixed: it is a known crash, reported without stopping the run
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal("FUZZ"u8.ToArray(), Assert.Single(result.Crashes).Input);
+        Assert.Contains("INFO: The crashing input is the seed " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes", "exception-0123456789abcdef") + ": a known crash of Regressions/, not fixed yet. Fuzzing continues.", _log);
+        Assert.Contains(_log, line => line.StartsWith("INFO: Stopped: MaxExecutions, 1 unique crash(es) (1 known, from Regressions/)", StringComparison.Ordinal));
+
+        // The length control starts after the seeds
+        Assert.Contains(_log, line => line.Contains("\tCRASH ", StringComparison.Ordinal) && !line.Contains(" lim:", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("\tINITED ", StringComparison.Ordinal) && line.Contains(" lim: ", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log, line => line.Contains(" lim: 0 ", StringComparison.Ordinal));
 
         // The working directory of the project is the default output
         Assert.Equal(FuzzProjectLayout.GetWorkingDirectory(_directory, "FuzzingTargets.MagicBytes"), result.OutputDirectory);
@@ -770,6 +784,35 @@ public sealed class FuzzerTests : IDisposable
         var exception = Assert.Throws<FuzzTargetException>(() => Fuzzer.Create(CreateProjectOptions(target)));
         Assert.Contains(message, exception.Message, StringComparison.Ordinal);
         Assert.False(Directory.Exists(Path.Combine(_directory, ".fuzz")));
+    }
+
+    [Fact]
+    public void ProjectFolders_MatchingNoTarget_Warn()
+    {
+        // The folders are named Type.Method: with the namespace, the seeds are ignored
+        var wrong = Path.Combine(_directory, "Corpus", "Samples.Targets.FuzzingTargets.MagicBytes");
+        Directory.CreateDirectory(wrong);
+        File.WriteAllText(Path.Combine(wrong, "sample"), "FUZ");
+
+        var options = CreateOptions("FuzzingTargets.MagicBytes", maxExecutions: 10);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            ProjectDirectory = _directory,
+            MaxExecutions = 10,
+            UseCmpLog = false,
+            Log = options.Log,
+        };
+
+        Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Corpus", "FuzzingTargets.MagicBytes") + " (not found)", _log);
+        Assert.Contains("INFO: Seeds: " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes") + " (not found)", _log);
+        Assert.Contains(_log, line => line.Contains("INFO: Loading 0 seed input(s)", StringComparison.Ordinal));
+        Assert.Contains(_log, line =>
+            line.StartsWith("WARNING: " + Path.Combine("Corpus", "Samples.Targets.FuzzingTargets.MagicBytes") + " matches no fuzz target", StringComparison.Ordinal) &&
+            line.EndsWith("(rename it to " + Path.Combine("Corpus", "FuzzingTargets.MagicBytes") + "?)", StringComparison.Ordinal));
     }
 
     [Fact]

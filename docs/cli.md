@@ -46,6 +46,8 @@ dotnet fuzz list -p tests/MyLib.Fuzzing
 
 Fuzzes a target until it crashes, or until `--max-time` or `--runs`.
 
+A run resumes from the inputs of its corpus directory: to fuzz a little at a time (e.g. every night on CI), keep this directory between the runs. See [Continuous fuzzing with GitHub Actions](continuous-fuzzing.md).
+
 ```shell
 dotnet fuzz run -t ParseHeader --max-time 10m
 dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --keep-going
@@ -68,7 +70,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
 | `--concolic` | Also explore the corpus inputs with concolic execution: the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |
-| `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. |
+| `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. Default: 1. `0` starts one worker per core. |
 | `--batch-size` | Maximum number of inputs the agent runs in one round trip (default: 64, at most 4096; `1` disables batches). Batches are smaller for slow targets, so a batch runs for about 1 ms. |
 | `--in-process` | Run the target in the fuzzer process, without an agent (see [In-process execution](how-it-works.md#in-process-execution)). Faster for fast targets, but a crash that ends the process (stack overflow, `FailFast`, access violation) ends the fuzzer: its input is saved as a crash at the next run with the same output directory. A timeout saves the input and exits. The memory limit is not enforced. The target must run on the runtime of the fuzzer, without another shared framework (ASP.NET Core). Not supported with `-j`. |
 

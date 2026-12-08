@@ -72,6 +72,8 @@ public sealed class CliTests : IDisposable
 
     [Theory]
     [InlineData("--in-process -j 2", "--in-process can't be used with --jobs")]
+    [InlineData("--in-process -j 0", "--in-process can't be used with --jobs")]
+    [InlineData("--jobs=-1", "--jobs must be 0 (one worker per core) or more")]
     [InlineData("--batch-size 0", "--batch-size must be between 1 and 4096")]
     [InlineData("--batch-size 5000", "--batch-size must be between 1 and 4096")]
     public async Task Run_InvalidExecutionOptions(string arguments, string expectedError)
@@ -88,6 +90,17 @@ public sealed class CliTests : IDisposable
         Assert.Equal(CliApplication.ExitCrash, exitCode);
         Assert.Contains("[1] ", output, StringComparison.Ordinal);
         Assert.Contains("2 workers", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_JobsZero_UsesOneWorkerPerCore()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", _directory.GetPath("output"), "--runs", "2000000", "--seed", "1", "-j", "0");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        if (Environment.ProcessorCount > 1)
+        {
+            Assert.Contains($"INFO: {Environment.ProcessorCount} workers:", output, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -372,7 +385,6 @@ public sealed class CliTests : IDisposable
     [InlineData("run", "--memory-limit", "12XB")]
     [InlineData("run", "--unknown")]
     [InlineData("run", "--solver", "magic")]
-    [InlineData("run", "--jobs", "0")]
     [InlineData("cmin", "corpus")]
     [InlineData("minimize")]
     [InlineData("unknown-command")]

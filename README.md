@@ -104,6 +104,7 @@ dotnet fuzz selftest
 
 - [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, seeds, custom mutators, regression tests, tips.
 - [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `promote`, `minimize`, `cmin`, `coverage`, `selftest`, project layout.
+- [Continuous fuzzing with GitHub Actions](docs/continuous-fuzzing.md): a nightly workflow that resumes from the corpus of the previous run, stored as an artifact.
 - [How it works](docs/how-it-works.md): processes, instrumentation, feedback, mutations, comparisons, solver, concolic execution, crash detection.
 
 ## Requirements

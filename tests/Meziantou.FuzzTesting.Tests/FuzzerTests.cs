@@ -363,6 +363,132 @@ public sealed class FuzzerTests : IDisposable
         Assert.True(result.Stats.CmpDictionarySize > 0);
     }
 
+    [Theory]
+    [InlineData("RegexTargets.OrderId", "Found the order id")]
+    [InlineData("RegexTargets.Version", "Found the version")]
+    [InlineData("RegexTargets.LongHeader", "Found the header")]
+    public void RegexTarget_IsFound_WithRegexHooks(string target, string message)
+    {
+        var result = Fuzzer.Run(CreateOptions(target, maxExecutions: 200_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal(message, Assert.Single(result.Crashes).Crash.Message);
+
+        // Random mutations don't find it in 100,000 executions (RegexTarget_IsNotFound_WithoutCmpLog)
+        Assert.True(result.Stats.Executions < 20_000, result.Stats.Executions.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("LookupTargets.Command", "Found the shutdown command")]
+    [InlineData("LookupTargets.Date", "Found the date")]
+    public void LookupTarget_IsFound_WithLookupHooks(string target, string message)
+    {
+        var result = Fuzzer.Run(CreateOptions(target, maxExecutions: 200_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal(message, Assert.Single(result.Crashes).Crash.Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(Fuzzer.DefaultMaxBatchSize)]
+    public void InputToState_IsFound_WithAndWithoutBatches(int batchSize)
+    {
+        // The input-to-state candidates run in batches when the agent supports them
+        var options = CreateOptions("LookupTargets.Command", maxExecutions: 200_000);
+        var result = Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            BatchSize = batchSize,
+            Log = options.Log,
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the shutdown command", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.InputToStateExecutions > 0);
+        Assert.True(result.Stats.InputToStateExecutions <= result.Stats.Executions);
+    }
+
+    [Fact]
+    public void MaxExecutions_Stops_DuringInputToState()
+    {
+        var result = Fuzzer.Run(CreateOptions("LookupTargets.Command", maxExecutions: 5000, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
+        Assert.True(result.Stats.InputToStateExecutions > 0);
+        Assert.InRange(result.Stats.Executions, 5000, 5010);
+    }
+
+    [Theory]
+    [InlineData("LookupTargets.Command", false)]
+    [InlineData("LookupTargets.Date", false)]
+    [InlineData("LookupTargets.JsonProperty", true)]
+    public void LookupTarget_IsNotFound_WithoutCmpLog(string target, bool jsonSeed)
+    {
+        var options = CreateOptions(target, maxExecutions: 100_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            UseCmpLog = false,
+            Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentComparisons = false },
+            Log = options.Log,
+        };
+
+        if (jsonSeed)
+        {
+            options.SeedDirectories.Add(CreateJsonSeed());
+        }
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+    }
+
+    [Fact]
+    public void JsonProperty_IsFound_FromAJsonSeed()
+    {
+        // The reader is not instrumented: coverage can't build a JSON document from nothing, a seed gives the structure
+        var options = CreateOptions("LookupTargets.JsonProperty", maxExecutions: 200_000);
+        options.SeedDirectories.Add(CreateJsonSeed());
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the timeout property", Assert.Single(result.Crashes).Crash.Message);
+    }
+
+    private string CreateJsonSeed()
+    {
+        var seeds = Path.Combine(_directory, "json-seeds");
+        Directory.CreateDirectory(seeds);
+        File.WriteAllBytes(Path.Combine(seeds, "seed"), "{\"retries\":3}"u8.ToArray());
+        return seeds;
+    }
+
+    [Fact]
+    public void RegexTarget_IsNotFound_WithoutCmpLog()
+    {
+        var options = CreateOptions("RegexTargets.OrderId", maxExecutions: 100_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            UseCmpLog = false,
+            Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentComparisons = false },
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+    }
+
     [Fact]
     public void LengthControl_DoesNotResetTheExecutionsSinceLastNewCoverage()
     {

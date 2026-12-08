@@ -324,6 +324,15 @@ public static class InstrumentationSamples
         return result.ToString();
     }
 
+    public static string Regexes(string value)
+    {
+        var result = new StringBuilder();
+        if (System.Text.RegularExpressions.Regex.IsMatch(value, "^[a-z]+-[0-9]{3}$")) result.Append('a');
+        if (System.Text.RegularExpressions.Regex.Match(value, "x+y").Success) result.Append('b');
+        if (System.Text.RegularExpressions.Regex.IsMatch(value, "^(GET|POST|DELETE) /items")) result.Append('c');
+        return result.ToString();
+    }
+
     public static string[] AllMethodNames { get; } =
     [
         nameof(Branches), nameof(Loops), nameof(Switch), nameof(Exceptions), nameof(LoopWithTryFinally), nameof(Async),

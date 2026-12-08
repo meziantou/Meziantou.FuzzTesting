@@ -597,12 +597,7 @@ public sealed class Fuzzer : IDisposable
     /// </summary>
     private bool FuzzBatch(AgentProcess agent)
     {
-        var batchSize = (int)Math.Clamp(_averageExecutionTicks > 0 ? BatchTargetTicks / _averageExecutionTicks : 1, 1, _maxBatchSize);
-        if (_options.MaxExecutions is { } maxExecutions)
-        {
-            batchSize = (int)Math.Min(batchSize, maxExecutions - _executions);
-        }
-
+        var batchSize = GetBatchSize();
         if (batchSize <= 1)
             return false;
 
@@ -641,8 +636,41 @@ public sealed class Fuzzer : IDisposable
         if (_batchItems.Count == 0)
             return false;
 
-        // Sample the comparisons like RunAndProcess, once per CmpLogSampleInterval executions (on the first input)
-        var sampleCmpLog = _options.UseCmpLog && _executions / CmpLogSampleInterval != (_executions + _batchItems.Count) / CmpLogSampleInterval;
+        var batch = ExecuteBatch(agent, _batchItems.Count);
+        if (!batch.NeedsProcessing)
+            return true;
+
+        var item = _batchItems[batch.Index];
+        _dispatcher.RestoreSequence(item.Sequence.AsSpan(0, item.SequenceLength));
+        _dispatcher.Context.LastDictionaryWord = item.DictionaryWord;
+        ProcessResult(memory.GetBatchInput(batch.Index), batch.Result, item.Parent, isSeed: false, comparisons: null, sampleCmpLog: false);
+        return true;
+    }
+
+    /// <summary>
+    /// The number of inputs of a batch: as many as run in <see cref="BatchTargetTicks"/>, at most the executions left.
+    /// 1 when a batch is not worth it (slow target, or the execution time is not known yet).
+    /// </summary>
+    private int GetBatchSize()
+    {
+        var batchSize = (int)Math.Clamp(_averageExecutionTicks > 0 ? BatchTargetTicks / _averageExecutionTicks : 1, 1, _maxBatchSize);
+        if (_options.MaxExecutions is { } maxExecutions)
+        {
+            batchSize = (int)Math.Clamp(maxExecutions - _executions, 1, batchSize);
+        }
+
+        return batchSize;
+    }
+
+    /// <summary>
+    /// Runs the <paramref name="count"/> inputs of the batch region, samples their comparisons like
+    /// <see cref="RunAndProcess"/> and counts the executions. The input at the returned index still has to be processed
+    /// (<see cref="ProcessResult"/>, which counts it) when <see cref="BatchResult.NeedsProcessing"/> is set.
+    /// </summary>
+    private BatchResult ExecuteBatch(AgentProcess agent, int count)
+    {
+        // Sample the comparisons once per CmpLogSampleInterval executions (on the first input)
+        var sampleCmpLog = _options.UseCmpLog && _executions / CmpLogSampleInterval != (_executions + count) / CmpLogSampleInterval;
         var start = Stopwatch.GetTimestamp();
         var batch = agent.RunBatch(sampleCmpLog ? RunFlags.CmpLog : RunFlags.None);
         if (!batch.Result.IsCrash)
@@ -662,14 +690,9 @@ public sealed class Fuzzer : IDisposable
         if (!batch.NeedsProcessing)
         {
             _executions++;
-            return true;
         }
 
-        var item = _batchItems[batch.Index];
-        _dispatcher.RestoreSequence(item.Sequence.AsSpan(0, item.SequenceLength));
-        _dispatcher.Context.LastDictionaryWord = item.DictionaryWord;
-        ProcessResult(memory.GetBatchInput(batch.Index), batch.Result, item.Parent, isSeed: false, comparisons: null, sampleCmpLog: false);
-        return true;
+        return batch;
     }
 
     private void UpdateAverageExecutionTime(long ticks, int executions)
@@ -792,19 +815,55 @@ public sealed class Fuzzer : IDisposable
         _stage = InputToStateStage;
         try
         {
-            foreach (var candidate in candidates)
+            var next = 0;
+            while (next < candidates.Count && !ShouldStop())
             {
-                if (ShouldStop())
-                    break;
+                // Most candidates find nothing: run them in batches, like the random mutations
+                if (_batchAgent is not null && TryRunInputToStateBatch(_batchAgent, entry, candidates, next) is var count and > 0)
+                {
+                    next += count;
+                    continue;
+                }
 
                 _stats.InputToStateExecutions++;
-                RunAndProcess(candidate, entry, isSeed: false);
+                RunAndProcess(candidates[next++], entry, isSeed: false);
             }
         }
         finally
         {
             _stage = null;
         }
+    }
+
+    /// <summary>
+    /// Runs the candidates from <paramref name="start"/> in a batch. Returns the number of candidates that ran, 0 when a
+    /// batch is not worth it.
+    /// </summary>
+    private int TryRunInputToStateBatch(AgentProcess agent, CorpusEntry entry, List<byte[]> candidates, int start)
+    {
+        var batchSize = Math.Min(GetBatchSize(), candidates.Count - start);
+        if (batchSize <= 1)
+            return 0;
+
+        var memory = agent.Memory;
+        memory.ClearBatch();
+        var count = 0;
+        while (count < batchSize && memory.TryAddBatchInput(candidates[start + count]))
+        {
+            count++;
+        }
+
+        if (count == 0)
+            return 0;
+
+        var batch = ExecuteBatch(agent, count);
+        _stats.InputToStateExecutions += batch.Index + 1;
+        if (batch.NeedsProcessing)
+        {
+            ProcessResult(memory.GetBatchInput(batch.Index), batch.Result, entry, isSeed: false, comparisons: null, sampleCmpLog: false);
+        }
+
+        return batch.Index + 1;
     }
 
     /// <summary>Runs the inputs added to the corpus directory by the other workers.</summary>

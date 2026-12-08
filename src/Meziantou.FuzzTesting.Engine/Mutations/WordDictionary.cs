@@ -6,7 +6,7 @@ namespace Meziantou.FuzzTesting.Engine.Mutations;
 /// <summary>A set of byte sequences inserted by the dictionary mutators. When full, new words replace random ones.</summary>
 public sealed class WordDictionary
 {
-    public const int MaxWordLength = 64;
+    public const int MaxWordLength = Runtime.CmpLogEntry.MaxOperandLength;
 
     private readonly List<byte[]> _words = [];
     private readonly HashSet<string> _keys = new(StringComparer.Ordinal);

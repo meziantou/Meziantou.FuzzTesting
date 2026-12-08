@@ -97,6 +97,156 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     }
 
     [Fact]
+    public void Regex_RecordsEditsThatFlipTheResult()
+    {
+        var entries = Run(nameof(InstrumentationSamples.Regexes), "hello");
+
+        // IsMatch("hello", "^[a-z]+-[0-9]{3}$") is false: the edits make it match
+        var isMatch = entries.Where(e => e.Kind == CmpKind.RegexMatch && e.Result == 0 && ApplyEdit("hello", e) is { } edited && System.Text.RegularExpressions.Regex.IsMatch(edited, "^[a-z]+-[0-9]{3}$")).ToList();
+        Assert.NotEmpty(isMatch);
+        Assert.All(isMatch, e => Assert.True((e.Flags & CmpLogFlags.String) != 0));
+
+        // Match("hello", "x+y") fails too
+        Assert.Contains(entries, e => e.Kind == CmpKind.RegexMatch && e.Result == 0 && ApplyEdit("hello", e) is { } edited && edited.Contains("xy", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Regex_WhenMatching_RecordsEditsThatMakeItFail()
+    {
+        var entries = Run(nameof(InstrumentationSamples.Regexes), "abc-123");
+        Assert.Contains(entries, e => e.Kind == CmpKind.RegexMatch && e.Result == 1 && ApplyEdit("abc-123", e) is { } edited && !System.Text.RegularExpressions.Regex.IsMatch(edited, "^[a-z]+-[0-9]{3}$"));
+    }
+
+    [Fact]
+    public void Regex_RecordsLiteralsForTheDictionary()
+    {
+        var entries = Run(nameof(InstrumentationSamples.Regexes), "hello");
+        var literals = entries.Where(e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0).Select(e => Text(e.GetOperand2())).ToList();
+        Assert.Equal([" /items", "DELETE", "GET", "POST"], literals.Order(StringComparer.Ordinal));
+        Assert.All(entries.Where(e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0), e => Assert.Equal(0, e.Length1));
+
+        // The literals don't push the edits out of the history of the site
+        Assert.Contains(entries, e => e.Kind == CmpKind.RegexMatch && (e.Flags & CmpLogFlags.DictionaryOnly) == 0 && ApplyEdit("hello", e) is { } edited && System.Text.RegularExpressions.Regex.IsMatch(edited, "^(GET|POST|DELETE) /items"));
+    }
+
+    private static string? ApplyEdit(string input, CmpLogEntry entry)
+    {
+        var from = Text(entry.GetOperand1());
+        var to = Text(entry.GetOperand2());
+        if (from.Length == 0)
+            return input + to;
+
+        var index = input.IndexOf(from, StringComparison.Ordinal);
+        return index < 0 ? null : input[..index] + to + input[(index + from.Length)..];
+    }
+
+    private List<CmpLogEntry> RunLookup(string methodName, string argument, out string result)
+    {
+        CmpLogHeader.Reset(_cmpLog);
+        var method = _samples.Assembly.GetType(typeof(LookupSamples).FullName!)!.GetMethod(methodName)!;
+        result = (string)method.Invoke(null, [argument])!;
+        return CmpLogHeader.ReadEntries(_cmpLog);
+    }
+
+    [Theory]
+    [InlineData(nameof(LookupSamples.Collections))]
+    [InlineData(nameof(LookupSamples.Strings))]
+    [InlineData(nameof(LookupSamples.Json))]
+    [InlineData(nameof(LookupSamples.Parsing))]
+    public void Lookups_SameResultsAsOriginal(string methodName)
+    {
+        // The wrappers record (cmp log enabled) and must not change the results or the exceptions
+        foreach (var value in new[] { "abc", "selec", "select", "Red", "red", "2024-01-02", "", "name", "12", "1.2.3", "::1", "abbc" })
+        {
+            var expected = (string)typeof(LookupSamples).GetMethod(methodName)!.Invoke(null, [value])!;
+            RunLookup(methodName, value, out var actual);
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Theory]
+    [InlineData("Dictionary`2.TryGetValue", "Dictionary`2.ContainsKey", "Dictionary`2.get_Item", "IDictionary`2.TryGetValue", "IDictionary`2.ContainsKey", "IDictionary`2.get_Item")]
+    [InlineData("IReadOnlyDictionary`2.TryGetValue", "IReadOnlyDictionary`2.ContainsKey", "IReadOnlyDictionary`2.get_Item", "ConcurrentDictionary`2.TryGetValue", "ConcurrentDictionary`2.ContainsKey", "FrozenDictionary`2.TryGetValue", "FrozenDictionary`2.ContainsKey")]
+    [InlineData("HashSet`1.Contains", "IReadOnlySet`1.Contains", "ICollection`1.Contains", "FrozenSet`1.Contains", "List`1.Contains", "Enumerable.Contains", "Array.IndexOf", "MemoryExtensions.Contains", "Enum.TryParse", "Enum.Parse")]
+    [InlineData("String.Compare", "String.LastIndexOf", "MemoryExtensions.EndsWith", "MemoryExtensions.IndexOf", "MemoryExtensions.SequenceCompareTo", "MemoryExtensions.Contains", "StringComparer.Equals", "StringComparer.Compare", "IEqualityComparer`1.Equals", "EqualityComparer`1.Equals")]
+    [InlineData("Regex.Count", "Regex.Matches", "Regex.EnumerateMatches")]
+    [InlineData("Utf8JsonReader.ValueTextEquals", "JsonElement.TryGetProperty", "JsonElement.GetProperty", "JsonNode.get_Item", "JsonObject.TryGetPropertyValue", "JsonObject.ContainsKey", "JsonSerializer.Deserialize")]
+    [InlineData("DateTime.TryParse", "DateTime.TryParseExact", "DateTime.Parse", "DateTime.ParseExact", "DateTimeOffset.TryParseExact", "DateOnly.TryParseExact", "TimeOnly.ParseExact", "TimeSpan.TryParseExact", "Guid.TryParseExact", "Boolean.TryParse", "Version.Parse", "IPAddress.TryParse", "Uri.TryCreate", "Int32.TryParse", "Int64.Parse", "Double.TryParse")]
+    public void Lookups_AreRedirected(params string[] kinds)
+    {
+        var map = InstrumentationMap.Load(_samples.MapPath);
+        var recorded = map.Comparisons.Where(c => c.Method.Contains("LookupSamples", StringComparison.Ordinal)).Select(c => c.Kind).ToHashSet(StringComparer.Ordinal);
+        Assert.All(kinds, kind => Assert.Contains(kind, recorded));
+    }
+
+    [Fact]
+    public void KeyLookup_RecordsKeysOfTheCollection()
+    {
+        var entries = RunLookup(nameof(LookupSamples.Collections), "selec", out _);
+        var keys = entries.Where(e => e.Kind == CmpKind.KeyLookup).Select(e => (Text(e.GetOperand1()), Text(e.GetOperand2()))).ToList();
+        Assert.Contains(("selec", "select"), keys);
+        Assert.Contains(("selec", "Green"), keys);
+    }
+
+    [Fact]
+    public void Json_RecordsPropertyNames()
+    {
+        var entries = RunLookup(nameof(LookupSamples.Json), "nam", out _);
+        var json = entries.Where(e => e.Kind == CmpKind.JsonProperty).ToList();
+
+        // ValueTextEquals: the token as it is in the input, and the expected name
+        Assert.Contains(json, e => Text(e.GetOperand1()) == "nam" && Text(e.GetOperand2()) == "name");
+
+        // TryGetProperty: an existing name replaced by the missing one, and the quoted name for the dictionary
+        Assert.Contains(json, e => Text(e.GetOperand1()) == "other" && Text(e.GetOperand2()) == "name");
+        Assert.Contains(json, e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0 && Text(e.GetOperand2()) == "\"name\":");
+
+        // Deserialize<Person>: the names of the properties
+        Assert.Contains(json, e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0 && Text(e.GetOperand2()) == "\"Name\":");
+    }
+
+    [Fact]
+    public void Parse_RecordsValuesThatParse()
+    {
+        var entries = RunLookup(nameof(LookupSamples.Parsing), "x", out _);
+        var edits = entries.Where(e => e.Kind == CmpKind.Parse).Select(e => Text(e.GetOperand2())).ToList();
+        Assert.Contains("2024-01-02", edits);
+        Assert.Contains("00112233445566778899aabbccddeeff", edits);
+        Assert.Contains("127.0.0.1", edits);
+        Assert.Contains("true", edits);
+        Assert.Contains("1", edits);
+    }
+
+    [Fact]
+    public void Json_InvalidUtf8PropertyName_DoesNotThrowFromTheHook()
+    {
+        // JsonDocument accepts invalid UTF-8 in property names; reading such a name as a string throws
+        using var document = System.Text.Json.JsonDocument.Parse(new byte[] { (byte)'{', (byte)'"', (byte)'a', 0xA8, (byte)'"', (byte)':', (byte)'1', (byte)'}' });
+        CmpLogHeader.Reset(_cmpLog);
+        Assert.False(CmpLog.JsonElementTryGetProperty(document.RootElement, "name", out _, 1));
+        Assert.Throws<KeyNotFoundException>(() => CmpLog.JsonElementGetProperty(document.RootElement, "name", 1));
+        Assert.Contains(CmpLogHeader.ReadEntries(_cmpLog), e => Text(e.GetOperand2()) == "\"name\":");
+    }
+
+    [Fact]
+    public void KeyLookup_ThrowingCollection_DoesNotThrowFromTheHook()
+    {
+        var dictionary = new KeysThrowDictionary();
+        Assert.False(CmpLog.IDictionaryTryGetValue(dictionary, "a", out _, 1));
+        Assert.False(CmpLog.IDictionaryContainsKey(dictionary, "a", 1));
+        Assert.Throws<KeyNotFoundException>(() => CmpLog.IDictionaryGetItem(dictionary, "a", 1));
+
+        // The original exceptions are kept
+        IDictionary<string, int> real = new Dictionary<string, int>();
+        Assert.Throws<ArgumentNullException>(() => CmpLog.IDictionaryGetItem(real, null!, 1));
+    }
+
+    private sealed class KeysThrowDictionary : Dictionary<string, int>, IDictionary<string, int>
+    {
+        ICollection<string> IDictionary<string, int>.Keys => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void Switch_IsRecorded()
     {
         var entries = Run(nameof(InstrumentationSamples.Switch), 3);

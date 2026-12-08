@@ -16,6 +16,7 @@ internal sealed class RuntimeReferences
     private readonly RewriteContext _context;
     private readonly TypeReferenceHandle _cmpLogType;
     private readonly Dictionary<string, MemberReferenceHandle> _cmpLogMethods = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MethodSpecificationHandle> _cmpLogMethodSpecifications = new(StringComparer.Ordinal);
 
     public RuntimeReferences(RewriteContext context, bool traceBlocks, bool symbolic)
     {
@@ -68,6 +69,21 @@ internal sealed class RuntimeReferences
         {
             handle = _context.AddMemberReference(_cmpLogType, name, signature);
             _cmpLogMethods.Add(key, handle);
+        }
+
+        return handle;
+    }
+
+    /// <summary>An instantiation of a generic method of CmpLog. <paramref name="instantiation"/> is a MethodSpec blob.</summary>
+    public MethodSpecificationHandle GetOrAddCmpLogMethodSpecification(MemberReferenceHandle method, byte[] instantiation)
+    {
+        var key = System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(method).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Convert.ToHexString(instantiation);
+        if (!_cmpLogMethodSpecifications.TryGetValue(key, out var handle))
+        {
+            var builder = new BlobBuilder();
+            builder.WriteBytes(instantiation);
+            handle = _context.AddMethodSpecification(method, builder);
+            _cmpLogMethodSpecifications.Add(key, handle);
         }
 
         return handle;

@@ -172,6 +172,27 @@ public sealed unsafe class InputToStateTests
     }
 
     [Fact]
+    public void DictionaryOnly_IsIgnoredByInputToState_AndAddedToTheDictionary()
+    {
+        var entry = String("", "POST", CmpKind.RegexMatch);
+        entry.Flags |= CmpLogFlags.DictionaryOnly;
+        Assert.Empty(Candidates("GET /"u8.ToArray(), [entry], [new FuzzInputRead(0, 0, FuzzInputReadKind.RemainingString)]));
+
+        var dictionary = new WordDictionary(100);
+        CmpDictionaryBuilder.Add(dictionary, [entry]);
+        Assert.Contains(dictionary.Words, w => w.AsSpan().SequenceEqual("POST"u8));
+    }
+
+    [Fact]
+    public void LongStringOperand_IsReplaced()
+    {
+        var from = new string('a', 60);
+        var to = new string('b', 100);
+        var candidates = Candidates(Encoding.UTF8.GetBytes("<" + from + ">"), [String(from, to)]);
+        Assert.Contains(candidates, c => Encoding.UTF8.GetString(c) == "<" + to + ">");
+    }
+
+    [Fact]
     public void CmpDictionary_NegativeValues_UseFullSize()
     {
         var dictionary = new WordDictionary(100);

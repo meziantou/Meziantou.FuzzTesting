@@ -189,8 +189,12 @@ internal static class SignatureBlob
         return builder;
     }
 
-    /// <summary>Copies one type (with its custom modifiers) from a signature, replacing <c>!!0</c> with <paramref name="methodParameter0"/> when it is set.</summary>
-    public static void CopyType(ref BlobReader reader, BlobBuilder builder, byte[]? methodParameter0)
+    /// <summary>
+    /// Copies one type (with its custom modifiers) from a signature, replacing <c>!!0</c> with <paramref name="methodParameter0"/>
+    /// when it is set, and the generic parameters of the type (<c>!n</c>) with those of the method (<c>!!n</c>) when
+    /// <paramref name="typeParametersAsMethod"/> is set.
+    /// </summary>
+    public static void CopyType(ref BlobReader reader, BlobBuilder builder, byte[]? methodParameter0, bool typeParametersAsMethod = false)
     {
         var code = reader.ReadByte();
         switch (code)
@@ -198,12 +202,17 @@ internal static class SignatureBlob
             case 0x1F or 0x20: // CMOD_REQD, CMOD_OPT
                 builder.WriteByte(code);
                 builder.WriteCompressedInteger(reader.ReadCompressedInteger());
-                CopyType(ref reader, builder, methodParameter0);
+                CopyType(ref reader, builder, methodParameter0, typeParametersAsMethod);
                 break;
 
             case 0x0F or 0x10 or 0x1D or 0x45: // PTR, BYREF, SZARRAY, PINNED
                 builder.WriteByte(code);
-                CopyType(ref reader, builder, methodParameter0);
+                CopyType(ref reader, builder, methodParameter0, typeParametersAsMethod);
+                break;
+
+            case 0x13 when typeParametersAsMethod: // VAR → MVAR
+                builder.WriteByte(0x1E);
+                builder.WriteCompressedInteger(reader.ReadCompressedInteger());
                 break;
 
             case 0x11 or 0x12 or 0x13: // VALUETYPE, CLASS, VAR
@@ -227,7 +236,7 @@ internal static class SignatureBlob
 
             case 0x14: // ARRAY
                 builder.WriteByte(code);
-                CopyType(ref reader, builder, methodParameter0);
+                CopyType(ref reader, builder, methodParameter0, typeParametersAsMethod);
                 builder.WriteCompressedInteger(reader.ReadCompressedInteger()); // rank
                 var sizes = reader.ReadCompressedInteger();
                 builder.WriteCompressedInteger(sizes);
@@ -253,7 +262,7 @@ internal static class SignatureBlob
                 builder.WriteCompressedInteger(count);
                 for (var i = 0; i < count; i++)
                 {
-                    CopyType(ref reader, builder, methodParameter0);
+                    CopyType(ref reader, builder, methodParameter0, typeParametersAsMethod);
                 }
 
                 break;

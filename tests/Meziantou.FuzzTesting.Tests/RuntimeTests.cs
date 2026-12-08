@@ -205,6 +205,39 @@ public sealed unsafe class RuntimeTests : IDisposable
     }
 
     [Fact]
+    public void CmpLog_KeyLookup_StopsRecordingWhenTheHistoryOfTheSiteIsFull()
+    {
+        // A lookup in a loop: only the first calls of the execution do the work (and keep their entries)
+        Header->Enabled = 1;
+        var dictionary = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 1, ["beta"] = 2, ["gamma"] = 3, ["delta"] = 4 };
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.False(CmpLog.DictionaryTryGetValue(dictionary, "key" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), out _, 5));
+        }
+
+        var entries = CmpLogHeader.ReadEntries(Header);
+        Assert.Equal(CmpLogHeader.DefaultHistoryLength, entries.Count);
+        Assert.All(entries, e => Assert.Equal(CmpKind.KeyLookup, e.Kind));
+        Assert.Equal(["key0", "key1"], entries.Select(e => System.Text.Encoding.UTF8.GetString(e.GetOperand1())).Distinct().Order());
+    }
+
+    [Fact]
+    public void CmpLog_Disabled_ParseHooksDoNotAllocate()
+    {
+        // The arguments of the parse methods must not be captured by a closure allocated at the start of the wrapper
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        CmpLog.DateTimeTryParseExact("2024-01-02", "yyyy-MM-dd", culture, System.Globalization.DateTimeStyles.None, out _, 1);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            CmpLog.DateTimeTryParseExact("2024-01-02", "yyyy-MM-dd", culture, System.Globalization.DateTimeStyles.None, out _, 1);
+            CmpLog.DateTimeTryParseExact("invalid", "yyyy-MM-dd", culture, System.Globalization.DateTimeStyles.None, out _, 1);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
     public void CmpLog_SitesMapToSlots()
     {
         Header->Enabled = 1;
@@ -293,9 +326,9 @@ public sealed unsafe class RuntimeTests : IDisposable
     public void Cmp_LongOperandsAreTruncated()
     {
         Header->Enabled = 1;
-        var longValue = new string('x', 100);
+        var longValue = new string('x', CmpLogEntry.MaxOperandLength + 10);
         CmpLog.StringEquals(longValue, "short", 7);
-        CmpLog.BytesSequenceEqual(new byte[40], new byte[2], 8);
+        CmpLog.BytesSequenceEqual(new byte[CmpLogEntry.MaxOperandLength + 8], new byte[2], 8);
         var entries = CmpLogHeader.ReadEntries(Header);
         Assert.Equal(CmpLogEntry.MaxOperandLength, entries[0].Length1);
         Assert.True(entries[0].Flags.HasFlag(CmpLogFlags.Operand1Truncated));

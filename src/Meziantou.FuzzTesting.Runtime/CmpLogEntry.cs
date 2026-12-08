@@ -6,7 +6,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct CmpLogEntry
 {
-    public const int MaxOperandLength = 32;
+    public const int MaxOperandLength = 128;
 
     public int Site;
     public CmpKind Kind;
@@ -74,4 +74,10 @@ public enum CmpLogFlags : byte
 
     /// <summary>The comparison ignored case.</summary>
     IgnoreCase = 8,
+
+    /// <summary>
+    /// Operand 2 is a value for the dictionary only (a literal of a regular expression): input-to-state doesn't use the
+    /// entry, operand 1 is empty.
+    /// </summary>
+    DictionaryOnly = 16,
 }

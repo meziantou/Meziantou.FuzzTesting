@@ -9,7 +9,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 /// the other hooks replace a call to a comparison method: they call the original method and record its operands.
 /// </summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public static unsafe class CmpLog
+public static unsafe partial class CmpLog
 {
     /// <summary><see langword="true"/> when comparisons are currently recorded.</summary>
     public static bool IsEnabled => FuzzRuntime.CmpLogTable->Enabled != 0;
@@ -291,6 +291,22 @@ public static unsafe class CmpLog
         var result = a.StartsWith(b, comparison);
         String(a, b, site, CmpKind.StringStartsWith, result, comparison);
         return result;
+    }
+
+    /// <summary>
+    /// Whether the cmp log is enabled and the history of <paramref name="site"/> is not full yet in this execution. The
+    /// recorders that do more than copy the operands (lookups, parsing, regexes, JSON) skip their work otherwise: a site
+    /// called in a loop would spend it on entries that overwrite each other, in every sampled execution.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CanRecord(int site)
+    {
+        var header = FuzzRuntime.CmpLogTable;
+        if (header->Enabled == 0)
+            return false;
+
+        var hits = (int*)(header + 1);
+        return (uint)Volatile.Read(ref hits[site & (header->SlotCount - 1)]) < (uint)header->HistoryLength;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

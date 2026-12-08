@@ -20,13 +20,31 @@ public enum CmpKind : byte
     /// <summary>A switch: operand1 is the value, operand2 the number of cases.</summary>
     Switch = 20,
 
-    // String and memory comparisons. Operands are stored as bytes (UTF-8 for strings), truncated to 32 bytes.
+    // String and memory comparisons. Operands are stored as bytes (UTF-8 for strings), truncated to CmpLogEntry.MaxOperandLength (128) bytes.
     StringEquals = 40,
     StringStartsWith = 41,
     StringEndsWith = 42,
     StringContains = 43,
     StringIndexOf = 44,
     StringCompare = 45,
+
+    /// <summary>
+    /// A regular expression test (<c>Regex.IsMatch</c>, <c>Regex.Match</c>). The operands are an edit of the input that
+    /// flips the result: operand1 is a part of the input, operand2 its replacement. The result is the one of the test.
+    /// </summary>
+    RegexMatch = 46,
+
+    /// <summary>
+    /// A lookup of a string key that failed (dictionary, set, list, enum name): operand1 is the key, operand2 a key of
+    /// the collection.
+    /// </summary>
+    KeyLookup = 47,
+
+    /// <summary>A parse that failed (dates, GUIDs, numbers…): an edit of the input (as <see cref="RegexMatch"/>) that parses.</summary>
+    Parse = 48,
+
+    /// <summary>A lookup of a JSON property name: operand1 is the name in the input, operand2 the expected name.</summary>
+    JsonProperty = 49,
     MemoryEquals = 50,
     MemoryStartsWith = 51,
     MemoryEndsWith = 52,

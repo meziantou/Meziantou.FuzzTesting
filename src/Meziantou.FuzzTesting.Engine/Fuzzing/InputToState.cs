@@ -26,6 +26,9 @@ public static class InputToState
             if (generator.IsFull)
                 break;
 
+            if ((comparison.Flags & CmpLogFlags.DictionaryOnly) != 0)
+                continue;
+
             var operand1 = comparison.GetOperand1();
             var operand2 = comparison.GetOperand2();
             if (!seen.Add((comparison.Kind, comparison.IntegerSize, Convert.ToBase64String(operand1), Convert.ToBase64String(operand2))))

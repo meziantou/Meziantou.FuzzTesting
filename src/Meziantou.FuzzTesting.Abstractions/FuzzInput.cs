@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Meziantou.FuzzTesting;
@@ -158,9 +159,22 @@ public sealed class FuzzInput
         return ReadRangeCore(minimum, maximum, FuzzInputReadKind.IntegerInRange);
     }
 
-    /// <summary>Reads one of the values defined by <typeparamref name="T"/>. Returns <c>default</c> if the enum has no values.</summary>
+    /// <summary>
+    /// Reads one of the values defined by <typeparamref name="T"/>. Returns <c>default</c> if the enum has no values.
+    /// For an enum marked with <see cref="FlagsAttribute"/>, returns a combination (bitwise OR) of a subset of the defined values,
+    /// so the result never has an undefined bit; the empty subset gives <c>0</c>.
+    /// </summary>
+    /// <remarks>
+    /// A non-flags enum reads an index into the distinct defined values, sorted by unsigned magnitude (<see cref="FuzzInputReadKind.Enum"/>).
+    /// A flags enum reads a bit mask with one bit per distinct non-zero defined value (<see cref="FuzzInputReadKind.FlagsEnum"/>):
+    /// the single-bit values first, then the defined combinations, each sorted by unsigned magnitude (at most 64 values).
+    /// Both use as few bytes as the number of values needs.
+    /// </remarks>
     public T ReadEnum<T>() where T : struct, Enum
     {
+        if (FlagsEnumValues<T>.IsFlags)
+            return ReadFlagsEnum<T>();
+
         var values = EnumValues<T>.Values;
         if (values.Length == 0)
             return default;
@@ -243,6 +257,41 @@ public sealed class FuzzInput
         Log(start, FuzzInputReadKind.RemainingString);
         return (encoding ?? Utf8).GetString(_data.Span[start..]);
     }
+
+    private T ReadFlagsEnum<T>() where T : struct, Enum
+    {
+        var flags = FlagsEnumValues<T>.Values;
+        if (flags.Length == 0)
+            return default;
+
+        // Maximum is 2^n - 1, or -1 (all 64 bits) for 64 values: ReadRangeCore masks the raw value to n bits
+        var maximum = flags.Length == 64 ? -1L : (1L << flags.Length) - 1;
+        var mask = unchecked((ulong)ReadRangeCore(0, maximum, FuzzInputReadKind.FlagsEnum));
+        var result = 0UL;
+        for (var i = 0; mask != 0; i++, mask >>= 1)
+        {
+            if ((mask & 1) != 0)
+                result |= flags[i];
+        }
+
+        return FromBits<T>(result);
+    }
+
+    private static ulong ToBits<T>(T value) where T : struct, Enum => Unsafe.SizeOf<T>() switch
+    {
+        1 => Unsafe.BitCast<T, byte>(value),
+        2 => Unsafe.BitCast<T, ushort>(value),
+        4 => Unsafe.BitCast<T, uint>(value),
+        _ => Unsafe.BitCast<T, ulong>(value),
+    };
+
+    private static T FromBits<T>(ulong value) where T : struct, Enum => Unsafe.SizeOf<T>() switch
+    {
+        1 => Unsafe.BitCast<byte, T>((byte)value),
+        2 => Unsafe.BitCast<ushort, T>((ushort)value),
+        4 => Unsafe.BitCast<uint, T>((uint)value),
+        _ => Unsafe.BitCast<ulong, T>(value),
+    };
 
     /// <summary>Clears <see cref="Reads"/>.</summary>
     public void ClearReads() => _readCount = 0;
@@ -343,5 +392,20 @@ public sealed class FuzzInput
     private static class EnumValues<T> where T : struct, Enum
     {
         public static readonly T[] Values = Enum.GetValues<T>().Distinct().ToArray();
+    }
+
+    private static class FlagsEnumValues<T> where T : struct, Enum
+    {
+        public static readonly bool IsFlags = typeof(T).IsDefined(typeof(FlagsAttribute), inherit: false);
+
+        // The distinct non-zero defined values, as raw bits. The mask read from the input has one bit per value, so it is limited to 64 values:
+        // single-bit values come first so that every defined bit stays reachable, then the combinations defined by the enum.
+        public static readonly ulong[] Values = IsFlags ? GetValues() : [];
+
+        private static ulong[] GetValues()
+        {
+            var values = Enum.GetValues<T>().Select(ToBits).Where(value => value != 0).Distinct().ToList();
+            return [.. values.Where(ulong.IsPow2).Concat(values.Where(value => !ulong.IsPow2(value))).Take(64)];
+        }
     }
 }

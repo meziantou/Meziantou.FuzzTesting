@@ -8,6 +8,38 @@ public sealed class FuzzInputTests
 
     private enum Empty { }
 
+    [Flags]
+    private enum Options { None = 0, A = 1, B = 2, C = 8 }
+
+    [Flags]
+    private enum FlagsWithCombination : byte { Read = 1, Write = 2, ReadWrite = 3, Execute = 16 }
+
+    [Flags]
+    private enum EmptyFlags { }
+
+    [Flags]
+    private enum OnlyZeroFlags { None = 0 }
+
+    [Flags]
+    private enum NegativeFlags : sbyte { A = 1, Sign = -128 }
+
+    [Flags]
+    private enum LargeFlags : ulong { Low = 1, High = 1UL << 63 }
+
+    [Flags]
+    private enum ManyFlags : ulong
+    {
+        F0 = 1UL << 0, F1 = 1UL << 1, F2 = 1UL << 2, F3 = 1UL << 3, F4 = 1UL << 4, F5 = 1UL << 5, F6 = 1UL << 6, F7 = 1UL << 7,
+        F8 = 1UL << 8, F9 = 1UL << 9, F10 = 1UL << 10, F11 = 1UL << 11, F12 = 1UL << 12, F13 = 1UL << 13, F14 = 1UL << 14, F15 = 1UL << 15,
+        F16 = 1UL << 16, F17 = 1UL << 17, F18 = 1UL << 18, F19 = 1UL << 19, F20 = 1UL << 20, F21 = 1UL << 21, F22 = 1UL << 22, F23 = 1UL << 23,
+        F24 = 1UL << 24, F25 = 1UL << 25, F26 = 1UL << 26, F27 = 1UL << 27, F28 = 1UL << 28, F29 = 1UL << 29, F30 = 1UL << 30, F31 = 1UL << 31,
+        F32 = 1UL << 32, F33 = 1UL << 33, F34 = 1UL << 34, F35 = 1UL << 35, F36 = 1UL << 36, F37 = 1UL << 37, F38 = 1UL << 38, F39 = 1UL << 39,
+        F40 = 1UL << 40, F41 = 1UL << 41, F42 = 1UL << 42, F43 = 1UL << 43, F44 = 1UL << 44, F45 = 1UL << 45, F46 = 1UL << 46, F47 = 1UL << 47,
+        F48 = 1UL << 48, F49 = 1UL << 49, F50 = 1UL << 50, F51 = 1UL << 51, F52 = 1UL << 52, F53 = 1UL << 53, F54 = 1UL << 54, F55 = 1UL << 55,
+        F56 = 1UL << 56, F57 = 1UL << 57, F58 = 1UL << 58, F59 = 1UL << 59, F60 = 1UL << 60, F61 = 1UL << 61, F62 = 1UL << 62, F63 = 1UL << 63,
+        Low = F0 | F1,
+    }
+
     [Fact]
     public void EmptyInput_ReturnsDefaults()
     {
@@ -182,6 +214,64 @@ public sealed class FuzzInputTests
     }
 
     [Fact]
+    public void ReadEnum_Flags_ReturnsCombinationOfDefinedValues()
+    {
+        // Bit i of the mask selects the i-th non-zero value: A, B, C
+        var input = new FuzzInput([0b000, 0b001, 0b010, 0b100, 0b011, 0b111, 0b1111_1101], trackReads: true);
+        Assert.Equal(Options.None, input.ReadEnum<Options>());
+        Assert.Equal(Options.A, input.ReadEnum<Options>());
+        Assert.Equal(Options.B, input.ReadEnum<Options>());
+        Assert.Equal(Options.C, input.ReadEnum<Options>());
+        Assert.Equal(Options.A | Options.B, input.ReadEnum<Options>());
+        Assert.Equal(Options.A | Options.B | Options.C, input.ReadEnum<Options>());
+        Assert.Equal(Options.A | Options.C, input.ReadEnum<Options>()); // Bits beyond the number of values are ignored
+        Assert.True(input.IsEmpty);
+        Assert.Equal(new FuzzInputRead(0, 1, FuzzInputReadKind.FlagsEnum, 0, 7), input.Reads[0]);
+    }
+
+    [Fact]
+    public void ReadEnum_Flags_EveryCombinationIsReachable()
+    {
+        var values = Enumerable.Range(0, 256).Select(i => new FuzzInput([(byte)i]).ReadEnum<Options>()).ToHashSet();
+        Assert.Equal(8, values.Count);
+        Assert.All(values, value => Assert.Equal(0, (int)value & ~(int)(Options.A | Options.B | Options.C)));
+    }
+
+    [Fact]
+    public void ReadEnum_Flags_SingleBitValuesComeFirst()
+    {
+        // Values: Read, Write, Execute, then ReadWrite
+        Assert.Equal(FlagsWithCombination.Execute, new FuzzInput([0b0100]).ReadEnum<FlagsWithCombination>());
+        Assert.Equal(FlagsWithCombination.ReadWrite, new FuzzInput([0b1000]).ReadEnum<FlagsWithCombination>());
+        Assert.Equal(FlagsWithCombination.ReadWrite | FlagsWithCombination.Execute, new FuzzInput([0b1101]).ReadEnum<FlagsWithCombination>());
+    }
+
+    [Fact]
+    public void ReadEnum_Flags_NoNonZeroValue_ReturnsDefaultWithoutReading()
+    {
+        var input = new FuzzInput([0xFF, 0xFF]);
+        Assert.Equal(default, input.ReadEnum<EmptyFlags>());
+        Assert.Equal(OnlyZeroFlags.None, input.ReadEnum<OnlyZeroFlags>());
+        Assert.Equal(0, input.Position);
+    }
+
+    [Fact]
+    public void ReadEnum_Flags_SignedAndWideUnderlyingTypes()
+    {
+        Assert.Equal(NegativeFlags.A | NegativeFlags.Sign, new FuzzInput([0b11]).ReadEnum<NegativeFlags>());
+        Assert.Equal(LargeFlags.Low | LargeFlags.High, new FuzzInput([0b11]).ReadEnum<LargeFlags>());
+    }
+
+    [Fact]
+    public void ReadEnum_Flags_MoreThan64Values_KeepsSingleBitValues()
+    {
+        // 65 non-zero values: the 64 single-bit values are kept, so every bit is reachable with 8 bytes
+        var input = new FuzzInput(Enumerable.Repeat((byte)0xFF, 9).ToArray(), trackReads: true);
+        Assert.Equal((ManyFlags)ulong.MaxValue, input.ReadEnum<ManyFlags>());
+        Assert.Equal(new FuzzInputRead(0, 8, FuzzInputReadKind.FlagsEnum, 0, -1), input.Reads[0]);
+    }
+
+    [Fact]
     public void ReadEnum_EmptyEnum_ReturnsDefault()
     {
         var input = new FuzzInput([1]);
@@ -277,7 +367,7 @@ public sealed class FuzzInputTests
                 var max = random.Next(min, int.MaxValue);
                 Assert.InRange(input.ReadInt32InRange(min, max), min, max);
                 break;
-            case 21: Assert.True(Enum.IsDefined(input.ReadEnum<Color>())); break;
+            case 21: Assert.True(Enum.IsDefined(input.ReadEnum<Color>())); Assert.Equal(0, (int)input.ReadEnum<Options>() & ~0b1011); break;
             case 22: Assert.Contains(input.PickOne([1, 2, 3]), new[] { 1, 2, 3 }); break;
             case 23: Assert.InRange(input.ReadLength(100), 0, 100); break;
             case 24: Assert.True(input.ReadBytes(random.Next(0, 10)).Length <= 10); break;

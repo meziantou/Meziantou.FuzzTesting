@@ -56,7 +56,7 @@ public static class InputFields
     {
         switch (read.Kind)
         {
-            case FuzzInputReadKind.IntegerInRange or FuzzInputReadKind.Enum or FuzzInputReadKind.Choice or FuzzInputReadKind.Length:
+            case FuzzInputReadKind.IntegerInRange or FuzzInputReadKind.Enum or FuzzInputReadKind.FlagsEnum or FuzzInputReadKind.Choice or FuzzInputReadKind.Length:
                 var range = unchecked((ulong)(read.Maximum - read.Minimum));
                 var byteCount = 0;
                 for (var r = range; r != 0; r >>= 8)

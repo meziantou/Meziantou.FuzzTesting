@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace Meziantou.FuzzTesting.Engine.Mutations;
@@ -406,6 +407,26 @@ public sealed class TypedFieldMutator : IMutator
                     var offset = range == ulong.MaxValue ? (ulong)context.Random.NextInt64() : (ulong)context.Random.NextInt64((long)Math.Min(range, long.MaxValue - 1) + 1);
                     Span<byte> buffer = stackalloc byte[8];
                     BinaryPrimitives.WriteUInt64LittleEndian(buffer, offset);
+                    buffer[..field.Length].CopyTo(field);
+                    return size;
+                }
+
+            case FuzzInputReadKind.FlagsEnum:
+                {
+                    if (read.Length == 0)
+                        return -1;
+
+                    // The value is a bit mask (one bit per flag, Maximum = 2^n - 1 or -1 for 64 bits): toggle one flag, or pick a random combination
+                    var bitCount = read.Maximum == -1 ? 64 : 64 - BitOperations.LeadingZeroCount((ulong)read.Maximum);
+                    if (bitCount == 0)
+                        return -1;
+
+                    Span<byte> buffer = stackalloc byte[8];
+                    buffer.Clear();
+                    field.CopyTo(buffer);
+                    var mask = BinaryPrimitives.ReadUInt64LittleEndian(buffer);
+                    mask = context.NextBool() ? mask ^ (1UL << context.Next(bitCount)) : (ulong)context.Random.NextInt64();
+                    BinaryPrimitives.WriteUInt64LittleEndian(buffer, mask);
                     buffer[..field.Length].CopyTo(field);
                     return size;
                 }

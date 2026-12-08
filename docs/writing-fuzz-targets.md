@@ -66,7 +66,7 @@ The fuzzer generates bytes. The parameters of the target are decoded from these 
 | `bool`, `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `nint`, `nuint`, `Int128`, `UInt128`, `char` | Little-endian bytes |
 | `Half`, `float`, `double` | Bits of the value (any value, including NaN and infinities) |
 | `decimal`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly` | Always a valid value |
-| Enums | One of the defined values |
+| Enums | One of the defined values. For a `[Flags]` enum, a combination (bitwise OR) of the defined values (see below) |
 | `string` | UTF-8. The last parameter takes the rest of the input; the others are variable-length (see below) |
 | `byte[]`, `ReadOnlyMemory<byte>`, `Memory<byte>` | Same as `string` |
 | `ReadOnlySpan<byte>`, `Span<byte>` | Only as the last parameter: the rest of the input |
@@ -74,6 +74,8 @@ The fuzzer generates bytes. The parameters of the target are decoded from these 
 | `T[]`, `List<T>`, `IList<T>`, `ICollection<T>`, `IReadOnlyList<T>`, `IReadOnlyCollection<T>`, `IEnumerable<T>` | Items of a supported type. The last parameter takes items until the end of the input; the others start with a length (0-255) |
 
 The decoding never fails: when the input is too short, the missing bytes are zeros, strings and arrays are empty.
+
+An enum is read as an index into its distinct defined values. An enum with `[Flags]` is read as a bit mask with one bit per distinct non-zero defined value (the single-bit values first, then the combinations the enum defines), and the value is the bitwise OR of the selected values: for `[Flags] enum GlobOptions { None = 0, IgnoreCase = 1, MatchLeadingDot = 2 }`, the fuzzer generates `None`, `IgnoreCase`, `MatchLeadingDot` and `IgnoreCase | MatchLeadingDot`, never an undefined bit. Both use as few bytes as the number of values needs (one byte up to 8 flags). The fuzzer knows these fields, and mutates a flags enum by toggling one flag. Before flag combinations were supported, a `[Flags]` enum was read as an index like other enums, so inputs saved by an older version (corpus, crashes, seeds) may decode to a different value of this parameter.
 
 A variable-length value (`string` or `byte[]` that is not the last parameter, or `FuzzInput.ReadString`) ends at a `\` followed by a byte other than `\`; `\\` is an escaped `\`. This keeps the next values aligned when the fuzzer inserts or removes bytes.
 
@@ -99,7 +101,7 @@ public static void Distance(Point a, Point b) => Geometry.Distance(a, b);
 | --- | --- |
 | `ReadBoolean`, `ReadByte`, `ReadInt32`, `ReadUInt64`, `ReadDouble`, `ReadDecimal`, `ReadGuid`, `ReadDateTime`… | One value of the type |
 | `ReadInt32InRange(min, max)`, `ReadInt64InRange(min, max)` | An integer in `[min, max]` |
-| `ReadEnum<T>()` | One of the defined values of `T` |
+| `ReadEnum<T>()` | One of the defined values of `T`, or a combination of them for a `[Flags]` enum |
 | `PickOne(items)` | One item of a list |
 | `ReadLength(max)` | A length in `[0, max]`, e.g. a number of items |
 | `ReadBytes(count)`, `ReadBytesAsSpan(count)` | A fixed number of bytes |

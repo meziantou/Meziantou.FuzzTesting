@@ -31,6 +31,9 @@ public sealed class NotAProvider
 
 public enum TestEnum { A = 3, B = 7 }
 
+[Flags]
+public enum TestFlags { None = 0, IgnoreCase = 1, MatchLeadingDot = 2 }
+
 internal static class InvokerTargets
 {
     public static object?[]? LastArguments { get; set; }
@@ -68,6 +71,9 @@ internal static class InvokerTargets
 
     [FuzzTarget]
     public static void Nullable(int? value) => LastArguments = [value];
+
+    [FuzzTarget]
+    public static void Flags(TestFlags value, TestFlags[] values) => LastArguments = [value, values];
 
     [FuzzTarget]
     public static void Providers([FuzzValueProvider(typeof(ParameterProvider))] int parameter, TypeProvided type, AssemblyProvided assembly, TypeProvided[] types)
@@ -246,6 +252,15 @@ public sealed class FuzzTargetInvokerTests
         var args = Invoke("ArrayNotLast", [2, 1, (byte)'\\', 0, 2, (byte)'\\', 0, 42]);
         Assert.Equal(new byte[][] { [1], [2] }, args[0]);
         Assert.Equal((byte)42, args[1]);
+    }
+
+    [Fact]
+    public void FlagsEnum_DecodesCombinations()
+    {
+        // One byte per value: a bit mask of the defined flags (IgnoreCase, MatchLeadingDot)
+        var args = Invoke("Flags", [3, 0, 1, 2, 3, 0xFF]);
+        Assert.Equal(TestFlags.IgnoreCase | TestFlags.MatchLeadingDot, args[0]);
+        Assert.Equal([TestFlags.None, TestFlags.IgnoreCase, TestFlags.MatchLeadingDot, TestFlags.IgnoreCase | TestFlags.MatchLeadingDot, TestFlags.IgnoreCase | TestFlags.MatchLeadingDot], (TestFlags[])args[1]!);
     }
 
     [Fact]

@@ -188,6 +188,36 @@ public sealed class MutatorTests
     }
 
     [Fact]
+    public void TypedField_FlagsEnum_ChangesTheMask()
+    {
+        var changed = 0;
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var context = new MutationContext(new Random(seed))
+            {
+                ReadLog = [new FuzzInputRead(0, 1, FuzzInputReadKind.FlagsEnum, 0, 7)],
+                IsReadLogValid = true,
+            };
+
+            var data = new byte[] { 0b101, 42 };
+            Assert.Equal(2, new TypedFieldMutator().Mutate(data, 2, 2, context));
+            Assert.Equal(42, data[1]);
+            if ((data[0] & 0b111) != 0b101)
+                changed++;
+        }
+
+        Assert.True(changed > 100, $"The mask changed {changed} times");
+    }
+
+    [Fact]
+    public void InputFields_FlagsEnum_Size()
+    {
+        Assert.Equal(1, InputFields.GetSize(new FuzzInputRead(0, 0, FuzzInputReadKind.FlagsEnum, 0, 7)));
+        Assert.Equal(2, InputFields.GetSize(new FuzzInputRead(0, 0, FuzzInputReadKind.FlagsEnum, 0, (1 << 9) - 1)));
+        Assert.Equal(8, InputFields.GetSize(new FuzzInputRead(0, 0, FuzzInputReadKind.FlagsEnum, 0, -1)));
+    }
+
+    [Fact]
     public void TypedField_String_KeepsVariableLengthEncoding()
     {
         // "abc" followed by the terminator, then an int

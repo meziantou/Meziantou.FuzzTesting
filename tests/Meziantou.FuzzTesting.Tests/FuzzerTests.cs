@@ -297,8 +297,26 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void Literals_OfTheInstrumentedAssemblies_AreInTheDictionary()
     {
-        var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: 10), TestContext.Current.CancellationToken);
+        var options = CreateOptions("CrashTargets.Ok", maxExecutions: 10);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            UseLiteralDictionary = true,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
         Assert.True(result.Stats.LiteralDictionarySize > 0);
+    }
+
+    [Fact]
+    public void Literals_AreOptIn()
+    {
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: 10), TestContext.Current.CancellationToken);
+        Assert.Equal(0, result.Stats.LiteralDictionarySize);
     }
 
     [Fact]
@@ -440,7 +458,7 @@ public sealed class FuzzerTests : IDisposable
     [InlineData("LookupTargets.Command", false)]
     [InlineData("LookupTargets.Date", false)]
     [InlineData("LookupTargets.JsonProperty", true)]
-    public void LookupTarget_IsNotFound_WithoutCmpLogAndLiterals(string target, bool jsonSeed)
+    public void LookupTarget_IsNotFound_WithoutCmpLog(string target, bool jsonSeed)
     {
         var options = CreateOptions(target, maxExecutions: 100_000);
         options = new FuzzerOptions
@@ -452,7 +470,6 @@ public sealed class FuzzerTests : IDisposable
             Seed = 1,
             StopOnFirstCrash = true,
             UseCmpLog = false,
-            UseLiteralDictionary = false,
             Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentComparisons = false },
             Log = options.Log,
         };
@@ -480,6 +497,7 @@ public sealed class FuzzerTests : IDisposable
             Seed = 1,
             StopOnFirstCrash = true,
             UseCmpLog = false,
+            UseLiteralDictionary = true,
             Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentComparisons = false },
             Log = options.Log,
         };

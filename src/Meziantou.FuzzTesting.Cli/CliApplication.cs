@@ -141,6 +141,7 @@ internal sealed class CliApplication
         var keepGoing = new Option<bool>("--keep-going") { Description = "Keep fuzzing after a crash (each unique crash is saved)." };
         var ignoreKnownCrashes = new Option<bool>("--ignore-known-crashes") { Description = "Exit with 0 when the only crashes are known crashes: seeds of Regressions/ that still crash (e.g. a nightly run that should fail only on new crashes)." };
         var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
+        var literals = new Option<bool>("--literals") { Description = "Also use the string literals of the instrumented assemblies as a dictionary (helps when keywords are looked up where the comparison hooks don't see them, e.g. a custom hash table)." };
         var noSolver = new Option<bool>("--no-solver") { Description = "Don't solve the comparisons that mutations don't flip." };
         var concolic = new Option<bool>("--concolic") { Description = "Also explore the paths of the corpus inputs with concolic execution (slower; requires the solver)." };
         var solver = new Option<SolverKind>("--solver") { Description = "Solver: Auto (built-in, then Z3 when available), BuiltIn or Z3. Set Z3_LIBRARY_PATH to use a libz3 not shipped for this platform.", DefaultValueFactory = _ => SolverKind.Auto };
@@ -165,6 +166,7 @@ internal sealed class CliApplication
         command.Options.Add(keepGoing);
         command.Options.Add(ignoreKnownCrashes);
         command.Options.Add(noCmpLog);
+        command.Options.Add(literals);
         command.Options.Add(noSolver);
         command.Options.Add(concolic);
         command.Options.Add(solver);
@@ -220,6 +222,7 @@ internal sealed class CliApplication
                 StackSizeKB = parseResult.GetValue(_stackSize),
                 StopOnFirstCrash = !parseResult.GetValue(keepGoing),
                 UseCmpLog = !parseResult.GetValue(noCmpLog),
+                UseLiteralDictionary = parseResult.GetValue(literals),
                 UseSolver = !parseResult.GetValue(noSolver),
                 Concolic = parseResult.GetValue(concolic),
                 Solver = parseResult.GetValue(solver),

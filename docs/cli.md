@@ -83,6 +83,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
 | `--ignore-known-crashes` | Exit with 0 when the only crashes are known crashes: seeds of `Regressions/` that still crash (see [Crashes](#crashes)). A new crash still exits with 1. For a scheduled run that should fail only on new crashes. |
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
+| `--literals` | Also use the string literals and UTF-8 literals of the instrumented assemblies as a dictionary (`LitDict`). It helps when the keywords are looked up where the comparison hooks don't see them (a custom hash table, an assembly that is not instrumented); on the [benchmark](../bench/README.md) it doesn't improve the coverage of the parsers and slows down some targets that the comparison hooks solve, so it is off by default. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
 | `--concolic` | Also explore the corpus inputs with concolic execution: the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |

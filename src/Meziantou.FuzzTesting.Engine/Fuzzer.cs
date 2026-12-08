@@ -228,7 +228,7 @@ public sealed class Fuzzer : IDisposable
                 }
             }
 
-            if (_instrumentedTarget is not null && _options.UseLiteralDictionary && Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_LITERALS") != "off")
+            if (_instrumentedTarget is not null && _options.UseLiteralDictionary)
             {
                 LoadLiterals(context.LiteralDictionary, _instrumentedTarget);
             }

@@ -39,12 +39,11 @@ The results are in `bench/results/<date>` (not committed): `results.json`, `repo
 
 ## Experiment switches
 
-To compare strategies without rebuilding, the engine reads these environment variables (pass them with `env:`). They are meant for the benchmark, not for users:
+To compare strategies without rebuilding, the engine reads this environment variable (pass it with `env:`). It is meant for the benchmark, not for users. The options of `dotnet fuzz run` are compared the same way: `--config "default=worktree" --config "literals=worktree --literals"`.
 
 | Variable | Values |
 | --- | --- |
 | `MEZIANTOU_FUZZ_RARITY` | `sqrt` (default), `log`, `off`: the weight of the corpus entries that reach rare edges |
-| `MEZIANTOU_FUZZ_LITERALS` | `off`: no dictionary of the literals of the instrumented assemblies |
 
 ## Results
 
@@ -54,7 +53,7 @@ macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, Decem
 | --- | --- | --- |
 | Rare-edge scheduling (`sqrt`) | +3.1 % (better on 5 targets, worse on none) | No difference |
 | Rare-edge scheduling (`log`) | Similar to `sqrt`, with more variance | No difference |
-| Literal dictionary | +0.2 % (JavaScript +5 %, HTML −2 %) | `Version` found about 2× slower |
+| Literal dictionary (`--literals`, off by default) | +0.2 % (JavaScript +5 %, HTML −2 %) | `Version` found about 2× slower |
 | `--concolic` | −0.3 % (noise), 7 % fewer executions per second | `CoupledEquations` found on 5/5 seeds in ~2,000 executions (never without it) |
 
 `KeywordSequence` and `Ini` are not found by any configuration in 2,000,000 executions: the progress through the keywords is not visible in the coverage (the same block is hit, through a hash table of the framework, which is not instrumented). They are left as goals.

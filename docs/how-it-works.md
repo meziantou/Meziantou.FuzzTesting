@@ -74,7 +74,7 @@ An input is mutated by a stack of 1 to 5 mutations, like libFuzzer:
 | `ChangeASCIIInt`, `ChangeBinInt` | Change an integer written in decimal, or in binary (little- and big-endian) |
 | `CopyPart`, `CrossOver` | Copy bytes from the input itself, or from another entry of the corpus |
 | `ManualDict` | Insert or overwrite with a word of the `--dict` files |
-| `LitDict` | A literal of the instrumented code: the string literals and the UTF-8 literals (`"..."u8`) of up to 32 bytes, except the messages (strings with a space longer than 16 characters), those of the target assembly first, up to 8,192 (like the "autodictionary" of AFL++). It finds the keywords compared where the comparison hooks can't see them, e.g. a custom hash table or an assembly that is not instrumented. `-v` prints the number of literals. |
+| `LitDict` | With `--literals`, a literal of the instrumented code: the string literals and the UTF-8 literals (`"..."u8`) of up to 32 bytes, except the messages (strings with a space longer than 16 characters), those of the target assembly first, up to 8,192 (like the "autodictionary" of AFL++). It finds the keywords compared where the comparison hooks can't see them, e.g. a custom hash table or an assembly that is not instrumented. `-v` prints the number of literals. |
 | `CmpDict` | A word from the operands of the comparisons of the last executions |
 | `PersAutoDict` | A word that led to new coverage before |
 | `TypedField` | Change a value read by the target as a whole: an integer with interesting values (0, -1, ±1, min, max, powers of 2), a string with a dictionary word… |

@@ -1,0 +1,20 @@
+<Project>
+  <!--
+    The inputs of the fuzz targets are data, not sources: an input named *.cs or *.resx is not compiled or embedded, and
+    the files are not copied to the output. This file is imported after the project, so the items of the default globs
+    of the SDK and of the project are removed. Meziantou.FuzzTesting.Xunit (imported after this package, which it
+    depends on) adds them back as files copied to the output.
+  -->
+  <ItemGroup Condition="'$(FuzzRegressionsDirectory)' != ''">
+    <Compile Remove="$(FuzzRegressionsDirectory)\**" />
+    <EmbeddedResource Remove="$(FuzzRegressionsDirectory)\**" />
+    <Content Remove="$(FuzzRegressionsDirectory)\**" />
+    <None Remove="$(FuzzRegressionsDirectory)\**" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(FuzzCorpusDirectory)' != ''">
+    <Compile Remove="$(FuzzCorpusDirectory)\**" />
+    <EmbeddedResource Remove="$(FuzzCorpusDirectory)\**" />
+    <Content Remove="$(FuzzCorpusDirectory)\**" />
+    <None Remove="$(FuzzCorpusDirectory)\**" />
+  </ItemGroup>
+</Project>

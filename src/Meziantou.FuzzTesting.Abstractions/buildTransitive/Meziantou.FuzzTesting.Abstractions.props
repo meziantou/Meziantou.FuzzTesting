@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      Folders of the committed inputs of the fuzz targets, relative to the project: Corpus/<Type.Method> (seeds) and
+      Regressions/<Type.Method> (fixed crashes). The project can set them to other folders.
+    -->
+    <FuzzRegressionsDirectory Condition="'$(FuzzRegressionsDirectory)' == ''">Regressions</FuzzRegressionsDirectory>
+    <FuzzCorpusDirectory Condition="'$(FuzzCorpusDirectory)' == ''">Corpus</FuzzCorpusDirectory>
+  </PropertyGroup>
+</Project>

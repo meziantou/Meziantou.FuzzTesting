@@ -3,4 +3,8 @@
     <IsPackable>true</IsPackable>
     <Description>Attributes and input API used to write fuzz targets for Meziantou.FuzzTesting.</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- The folders of the inputs (Corpus, Regressions) and their removal from the items of the projects using the package -->
+    <None Include="buildTransitive\*" Pack="true" PackagePath="build/;buildTransitive/" />
+  </ItemGroup>
 </Project>

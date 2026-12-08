@@ -110,12 +110,12 @@ dotnet fuzz selftest
 
 - .NET 10 or later.
 - Windows, Linux or macOS. Memory limits use a Job Object on Windows and a cgroup v2 on Linux when available, otherwise the memory of the agent is polled (`dotnet fuzz run` and `dotnet fuzz selftest -v` show what is used).
-- Z3 is optional: the `Microsoft.Z3` package is built for x64 and ships `libz3` for Windows and macOS x64. Elsewhere the built-in solver is used, or set `Z3_LIBRARY_PATH` to a `libz3` library (x64 processes only).
+- Z3 5.5.0 is included for Windows, macOS and Linux (glibc 2.26 or later on x64, 2.38 or later on arm64), x64 and arm64. When it can't be loaded (another platform, an older glibc), the built-in solver is used, or set `Z3_LIBRARY_PATH` to a `libz3` 5.5.0 library.
 
 ## Build
 
 ```shell
-dotnet build
+dotnet build             # downloads Z3 from its GitHub release on the first build
 dotnet test
 dotnet pack -c Release   # Meziantou.FuzzTesting.Abstractions, .Xunit, .Tool and the libraries they use
 ```

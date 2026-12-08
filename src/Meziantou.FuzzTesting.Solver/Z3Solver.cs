@@ -7,9 +7,9 @@ using Microsoft.Z3;
 namespace Meziantou.FuzzTesting.Solver;
 
 /// <summary>
-/// Solves the problems with Z3 (<c>Microsoft.Z3</c>). The native library (<c>libz3</c>) is loaded from the
-/// application folder, or from the path in the <c>Z3_LIBRARY_PATH</c> environment variable (the NuGet package only
-/// ships some platforms, e.g. not arm64 or Linux: install Z3 and set this variable to use it there).
+/// Solves the problems with Z3 (<c>Microsoft.Z3</c>). The native library (<c>libz3</c>) is loaded from the path in
+/// the <c>Z3_LIBRARY_PATH</c> environment variable, else from <c>runtimes/&lt;rid&gt;/native</c> next to this assembly
+/// (shipped for Windows, macOS and Linux, x64 and arm64), else with the default probing of the runtime (deps.json).
 /// </summary>
 public sealed class Z3Solver : IConstraintSolver
 {
@@ -169,8 +169,7 @@ public sealed class Z3Solver : IConstraintSolver
         }
         catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException)
         {
-            // Microsoft.Z3.dll 4.12.2 is built for x64 only
-            return $"the Microsoft.Z3 assembly can't be loaded in this process ({RuntimeInformation.ProcessArchitecture}); it is built for x64 ({FirstLine(ex.Message)})";
+            return $"the Microsoft.Z3 assembly can't be loaded ({FirstLine(ex.Message)})";
         }
 
         try
@@ -212,10 +211,38 @@ public sealed class Z3Solver : IConstraintSolver
             return IntPtr.Zero;
 
         var path = Environment.GetEnvironmentVariable(LibraryPathVariable);
-        if (!string.IsNullOrEmpty(path) && NativeLibrary.TryLoad(path, out var handle))
-            return handle;
+        if (!string.IsNullOrEmpty(path))
+            return NativeLibrary.TryLoad(path, out var handle) ? handle : IntPtr.Zero;
+
+        // The files copied by the build of Meziantou.FuzzTesting.Solver: deps.json doesn't list them for a project reference
+        if (GetRuntimeIdentifier() is { } rid)
+        {
+            var fileName = OperatingSystem.IsWindows() ? "libz3.dll" : OperatingSystem.IsMacOS() ? "libz3.dylib" : "libz3.so";
+            foreach (var directory in new[] { Path.GetDirectoryName(typeof(Z3Solver).Assembly.Location), AppContext.BaseDirectory })
+            {
+                if (string.IsNullOrEmpty(directory))
+                    continue;
+
+                var candidate = Path.Combine(directory, "runtimes", rid, "native", fileName);
+                if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var handle))
+                    return handle;
+            }
+        }
 
         return IntPtr.Zero;
+    }
+
+    private static string? GetRuntimeIdentifier()
+    {
+        var os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : OperatingSystem.IsLinux() ? "linux" : null;
+        var architecture = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.X64 => "x64",
+            Architecture.Arm64 => "arm64",
+            _ => null,
+        };
+
+        return os is null || architecture is null ? null : os + "-" + architecture;
     }
 }
 

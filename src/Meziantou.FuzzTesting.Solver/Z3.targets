@@ -1,0 +1,145 @@
+<Project>
+  <!--
+    Z3 is not on nuget.org after 4.12.2 (x64-only managed assembly, native libraries for win-x64 and osx-x64 only).
+    The packages of the newer versions are only published on the GitHub releases of Z3, so the build downloads them,
+    checks their SHA-256, and this package ships Microsoft.Z3.dll and libz3 for each platform itself.
+    - Microsoft.Z3.<version>.nupkg: Microsoft.Z3.dll (AnyCPU) and libz3 for win-x64, win-arm64, osx-x64, osx-arm64, linux-arm64
+    - The manylinux_2_27 Python wheel: libz3 for linux-x64. The one of the nupkg needs glibc 2.43 (Ubuntu 24.04 has 2.39)
+    To update: change the version and the hashes (the "digest" of the assets of the release on GitHub).
+  -->
+  <PropertyGroup>
+    <Z3Version>5.5.0</Z3Version>
+    <Z3NuGetPackageUrl>https://github.com/Z3Prover/z3/releases/download/z3-$(Z3Version)/Microsoft.Z3.$(Z3Version).nupkg</Z3NuGetPackageUrl>
+    <Z3NuGetPackageSha256>363adc26030acc8e7d7ea50beff529aa31610dd19eb4116646dde395e1255619</Z3NuGetPackageSha256>
+    <Z3LinuxX64WheelUrl>https://github.com/Z3Prover/z3/releases/download/z3-$(Z3Version)/z3_solver-$(Z3Version).0-py3-none-manylinux_2_27_x86_64.whl</Z3LinuxX64WheelUrl>
+    <Z3LinuxX64WheelSha256>fd14a8733748c4e5a6f8aa458ab592753436c97ee0900a17bcfd6f618bc7d060</Z3LinuxX64WheelSha256>
+    <Z3Directory>$(MSBuildThisFileDirectory)obj/z3/$(Z3Version)/</Z3Directory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Microsoft.Z3">
+      <HintPath>$(Z3Directory)lib/Microsoft.Z3.dll</HintPath>
+    </Reference>
+
+    <!-- Copied to runtimes/<rid>/native in the output of the projects that reference this one (Z3Solver loads it from
+         there), and packed there so NuGet adds it to the deps.json of the applications that use this package -->
+    <None Include="$(Z3Directory)runtimes/win-x64/native/libz3.dll" Link="runtimes/win-x64/native/libz3.dll" PackagePath="runtimes/win-x64/native" />
+    <None Include="$(Z3Directory)runtimes/win-arm64/native/libz3.dll" Link="runtimes/win-arm64/native/libz3.dll" PackagePath="runtimes/win-arm64/native" />
+    <None Include="$(Z3Directory)runtimes/osx-x64/native/libz3.dylib" Link="runtimes/osx-x64/native/libz3.dylib" PackagePath="runtimes/osx-x64/native" />
+    <None Include="$(Z3Directory)runtimes/osx-arm64/native/libz3.dylib" Link="runtimes/osx-arm64/native/libz3.dylib" PackagePath="runtimes/osx-arm64/native" />
+    <None Include="$(Z3Directory)runtimes/linux-x64/native/libz3.so" Link="runtimes/linux-x64/native/libz3.so" PackagePath="runtimes/linux-x64/native" />
+    <None Include="$(Z3Directory)runtimes/linux-arm64/native/libz3.so" Link="runtimes/linux-arm64/native/libz3.so" PackagePath="runtimes/linux-arm64/native" />
+    <None Update="$(Z3Directory)runtimes/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" Visible="false" />
+  </ItemGroup>
+
+  <!-- Microsoft.Z3.dll is packed in lib/<tfm> next to the assembly of this project -->
+  <PropertyGroup>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);AddZ3ToPackage</TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
+  <Target Name="AddZ3ToPackage">
+    <ItemGroup>
+      <BuildOutputInPackage Include="$(Z3Directory)lib/Microsoft.Z3.dll;$(Z3Directory)lib/Microsoft.Z3.xml" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Before the references are resolved (build, design-time build) and before the files are packed -->
+  <Target Name="DownloadZ3" BeforeTargets="ResolveAssemblyReferences;_GetPackageFiles;GetCopyToOutputDirectoryItems" Condition="!Exists('$(Z3Directory).complete')">
+    <DownloadZ3Task Directory="$(Z3Directory)"
+                    NuGetPackageUrl="$(Z3NuGetPackageUrl)"
+                    NuGetPackageSha256="$(Z3NuGetPackageSha256)"
+                    LinuxX64WheelUrl="$(Z3LinuxX64WheelUrl)"
+                    LinuxX64WheelSha256="$(Z3LinuxX64WheelSha256)" />
+  </Target>
+
+  <!-- The inner builds of each target framework run in parallel: a named mutex serializes the download, and the
+       files are extracted to a temporary folder that is renamed when complete -->
+  <UsingTask TaskName="DownloadZ3Task" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Directory ParameterType="System.String" Required="true" />
+      <NuGetPackageUrl ParameterType="System.String" Required="true" />
+      <NuGetPackageSha256 ParameterType="System.String" Required="true" />
+      <LinuxX64WheelUrl ParameterType="System.String" Required="true" />
+      <LinuxX64WheelSha256 ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Using Namespace="System.Net.Http" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Using Namespace="System.Threading" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var directory = Path.GetFullPath(Directory).TrimEnd('/', '\\');
+var marker = Path.Combine(directory, ".complete");
+using (var mutex = new Mutex(false, "MeziantouFuzzTestingZ3Download"))
+{
+    try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
+    try
+    {
+        if (File.Exists(marker))
+            return true;
+
+        var temp = directory + ".tmp-" + Guid.NewGuid().ToString("N");
+        System.IO.Directory.CreateDirectory(temp);
+        try
+        {
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
+            {
+                Func<string, string, ZipArchive> download = (url, sha256) =>
+                {
+                    Log.LogMessage(MessageImportance.High, "Downloading " + url);
+                    var bytes = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+                    string hash;
+                    using (var sha = SHA256.Create())
+                        hash = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                    if (!string.Equals(hash, sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("The SHA-256 of " + url + " is " + hash + ", expected " + sha256);
+                    return new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+                };
+
+                Action<ZipArchive, string, string> extract = (zip, entryName, destination) =>
+                {
+                    var entry = zip.GetEntry(entryName);
+                    if (entry == null)
+                        throw new InvalidOperationException("The archive does not contain " + entryName);
+                    var path = Path.Combine(temp, destination);
+                    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    entry.ExtractToFile(path);
+                };
+
+                using (var nupkg = download(NuGetPackageUrl, NuGetPackageSha256))
+                {
+                    extract(nupkg, "lib/netstandard2.0/Microsoft.Z3.dll", "lib/Microsoft.Z3.dll");
+                    extract(nupkg, "lib/netstandard2.0/Microsoft.Z3.xml", "lib/Microsoft.Z3.xml");
+                    foreach (var rid in new[] { "win-x64", "win-arm64" })
+                        extract(nupkg, "runtimes/" + rid + "/native/libz3.dll", "runtimes/" + rid + "/native/libz3.dll");
+                    foreach (var rid in new[] { "osx-x64", "osx-arm64" })
+                        extract(nupkg, "runtimes/" + rid + "/native/libz3.dylib", "runtimes/" + rid + "/native/libz3.dylib");
+                    extract(nupkg, "runtimes/linux-arm64/native/libz3.so", "runtimes/linux-arm64/native/libz3.so");
+                }
+
+                using (var wheel = download(LinuxX64WheelUrl, LinuxX64WheelSha256))
+                    extract(wheel, "z3/lib/libz3.so", "runtimes/linux-x64/native/libz3.so");
+            }
+
+            File.WriteAllText(Path.Combine(temp, ".complete"), "");
+            if (System.IO.Directory.Exists(directory))
+                System.IO.Directory.Delete(directory, recursive: true);
+            System.IO.Directory.CreateDirectory(Path.GetDirectoryName(directory));
+            System.IO.Directory.Move(temp, directory);
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(temp))
+                System.IO.Directory.Delete(temp, recursive: true);
+        }
+    }
+    finally
+    {
+        mutex.ReleaseMutex();
+    }
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

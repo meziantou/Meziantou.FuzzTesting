@@ -66,7 +66,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
-| `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded), `BuiltIn` or `Z3`. |
+| `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
 | `--concolic` | Also explore the corpus inputs with concolic execution: the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |
 | `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. |
 

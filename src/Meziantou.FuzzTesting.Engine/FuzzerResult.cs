@@ -85,6 +85,9 @@ public sealed class FuzzerStats
 
     public int ManualDictionarySize { get; set; }
 
+    /// <summary>The string and UTF-8 literals of the instrumented assemblies used as a dictionary.</summary>
+    public int LiteralDictionarySize { get; set; }
+
     public int CmpDictionarySize { get; set; }
 
     public int PersistentAutoDictionarySize { get; set; }

@@ -57,7 +57,20 @@ public sealed class AbstractionsBuildTests : IDisposable
         Assert.Contains("Compile: Corpus/Helper.cs", items);
     }
 
-    private string CreateProject(string properties)
+    [Theory]
+    [InlineData("", "true")]
+    [InlineData("<CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>", "false")]
+    public async Task ClassLibrary_CopiesThePackagesToTheOutput(string properties, string expected)
+    {
+        // The agent loads the dependencies of the target from the output folder: a class library must copy its packages
+        var project = CreateProject(properties, outputType: "Library");
+
+        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getProperty:CopyLocalLockFileAssemblies");
+        Assert.True(exitCode == 0, output);
+        Assert.Equal(expected, output.Trim());
+    }
+
+    private string CreateProject(string properties, string outputType = "Exe")
     {
         var buildTransitive = Path.Combine(TestDirectory.RepositoryRoot, "src", "Meziantou.FuzzTesting.Abstractions", "buildTransitive");
         var project = Path.Combine(_directory, "Fuzzing.csproj");
@@ -66,7 +79,7 @@ public sealed class AbstractionsBuildTests : IDisposable
               <Import Project="{Path.Combine(buildTransitive, "Meziantou.FuzzTesting.Abstractions.props")}" />
               <PropertyGroup>
                 <TargetFramework>net{Environment.Version.Major}.0</TargetFramework>
-                <OutputType>Exe</OutputType>
+                <OutputType>{outputType}</OutputType>
                 {properties}
               </PropertyGroup>
               <ItemGroup>

@@ -215,6 +215,54 @@ public sealed class CorpusTests : IDisposable
     {
         Assert.Throws<InvalidOperationException>(() => new Corpus(directory: null).Choose(new Random()));
     }
+
+    [Fact]
+    public void UpdateRarity_UsesTheRarestEdgeOfEachEntry()
+    {
+        var corpus = new Corpus(directory: null);
+        var common = corpus.Add([1], [10 << 3, 20 << 3], TimeSpan.FromMilliseconds(1));
+        var rare = corpus.Add([2], [10 << 3, 30 << 3], TimeSpan.FromMilliseconds(1));
+        var hits = new uint[64];
+        hits[10] = 1000;
+        hits[20] = 500;
+        hits[30] = 3;
+
+        corpus.UpdateRarity(hits);
+        Assert.Equal(500u, common.RarestEdgeHits);
+        Assert.Equal(3u, rare.RarestEdgeHits);
+    }
+
+    [Fact]
+    public void EntriesReachingRareEdges_AreChosenMoreOften()
+    {
+        var corpus = new Corpus(directory: null);
+        var common = corpus.Add([1], [10 << 3, 20 << 3], TimeSpan.FromMilliseconds(1));
+        var rare = corpus.Add([2], [10 << 3, 30 << 3], TimeSpan.FromMilliseconds(1));
+        var hits = new uint[64];
+        hits[10] = 100_000;
+        hits[20] = 50_000;
+        hits[30] = 10;
+        corpus.UpdateRarity(hits);
+
+        var random = new Random(42);
+        for (var i = 0; i < 10_000; i++)
+        {
+            corpus.Choose(random);
+        }
+
+        Assert.True(rare.TimesChosen > 3 * common.TimesChosen, $"rare: {rare.TimesChosen}, common: {common.TimesChosen}");
+    }
+
+    [Theory]
+    [InlineData(100u, 100d, 1d)]
+    [InlineData(24u, 99d, 2d)]
+    [InlineData(0u, 1_000_000d, 8d)]
+    [InlineData(1_000_000u, 10d, 0.25d)]
+    [InlineData(5u, 0d, 1d)]
+    public void RarityFactor(uint rarestEdgeHits, double median, double expected)
+    {
+        Assert.Equal(expected, Corpus.GetRarityFactor(rarestEdgeHits, median), precision: 6);
+    }
 }
 
 public sealed class CrashStoreTests : IDisposable

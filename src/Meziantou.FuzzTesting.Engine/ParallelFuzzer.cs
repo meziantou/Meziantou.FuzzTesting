@@ -112,6 +112,7 @@ internal static class ParallelFuzzer
             SecondsSinceLastNewCoverage = stats.Min(s => s.SecondsSinceLastNewCoverage),
             ExecutionsSinceLastNewCoverage = stats.Min(s => s.ExecutionsSinceLastNewCoverage),
             ManualDictionarySize = stats.Max(s => s.ManualDictionarySize),
+            LiteralDictionarySize = stats.Max(s => s.LiteralDictionarySize),
             CmpDictionarySize = stats.Max(s => s.CmpDictionarySize),
             PersistentAutoDictionarySize = stats.Max(s => s.PersistentAutoDictionarySize),
             InputToStateExecutions = stats.Sum(s => s.InputToStateExecutions),

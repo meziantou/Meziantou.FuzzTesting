@@ -39,6 +39,7 @@ public static class Mutators
         new CopyPartMutator(),
         new CrossOverMutator(),
         new DictionaryMutator("ManualDict", c => c.ManualDictionary),
+        new DictionaryMutator("LitDict", c => c.LiteralDictionary),
         new DictionaryMutator("CmpDict", c => c.CmpDictionary),
         new DictionaryMutator("PersAutoDict", c => c.PersistentAutoDictionary),
         new TypedFieldMutator(),

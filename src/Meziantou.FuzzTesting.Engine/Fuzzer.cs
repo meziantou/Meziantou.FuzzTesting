@@ -21,6 +21,9 @@ namespace Meziantou.FuzzTesting.Engine;
 public sealed class Fuzzer : IDisposable
 {
     private const int LenControl = 100;
+
+    // The rarity of the corpus entries (see Corpus.UpdateRarity) is updated once per this number of executions
+    private const int RarityUpdateInterval = 1 << 15;
     private const int CmpLogSampleInterval = 64;
     private const int MaxInputToStateCandidates = 1024;
 
@@ -72,6 +75,10 @@ public sealed class Fuzzer : IDisposable
     private readonly byte[] _buffer;
     private int _currentMaxLength;
     private long _executions;
+    private long _lastRarityUpdate;
+
+    // The executions that hit each edge, when the agent has no batch region to count them (see SharedMemory.EdgeHits)
+    private uint[]? _localEdgeHits;
     private long _lastNewCoverageExecution;
     private long _lastLengthIncreaseExecution;
     private TimeSpan _lastNewCoverageTime;
@@ -221,6 +228,11 @@ public sealed class Fuzzer : IDisposable
                 }
             }
 
+            if (_instrumentedTarget is not null && _options.UseLiteralDictionary && Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_LITERALS") != "off")
+            {
+                LoadLiterals(context.LiteralDictionary, _instrumentedTarget);
+            }
+
             _dispatcher = new MutationDispatcher(context);
         }
         catch
@@ -339,6 +351,12 @@ public sealed class Fuzzer : IDisposable
         {
             FuzzOne();
             UpdateLengthControl();
+
+            if (_executions - _lastRarityUpdate >= RarityUpdateInterval)
+            {
+                _lastRarityUpdate = _executions;
+                _corpus.UpdateRarity(EdgeHits);
+            }
 
             if (_options.Jobs > 1 && _stopwatch.Elapsed - _lastCorpusSync >= _options.CorpusSyncInterval)
             {
@@ -844,6 +862,7 @@ public sealed class Fuzzer : IDisposable
         }
 
         var features = _agent.TakeCoverageFeatures(_feedback);
+        CountEdgeHits(features);
         var isNew = _feedback.HasNewFeatures(features);
         if (!isNew && !_corpus.IsSmallerThanOwner(features, data.Length))
             return false;
@@ -854,6 +873,7 @@ public sealed class Fuzzer : IDisposable
         var newFeatureCount = _feedback.Add(features);
         _agent.PublishFeatures(CollectionsMarshal.AsSpan(features), data.Length);
         var entry = _corpus.Add(data.ToArray(), features, result.Duration);
+        Corpus.UpdateRarity(entry, EdgeHits);
         _knownCorpusFiles.Add(entry.Id);
         if (isNew)
         {
@@ -1435,6 +1455,11 @@ public sealed class Fuzzer : IDisposable
             _log("    at " + frame);
         }
 
+        if (IsMissingAssembly(crash))
+        {
+            _log("INFO: The target can't load an assembly it depends on: the agent loads them from the output folder of the target. A class library copies the assemblies of its packages there when it sets <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies> (the Meziantou.FuzzTesting.Abstractions package sets it).");
+        }
+
         if (record.IsKnown)
         {
             // A promoted crash that is not fixed (yet, or on this branch): it is known by definition, so it doesn't
@@ -1456,6 +1481,75 @@ public sealed class Fuzzer : IDisposable
             _stopReason = FuzzerStopReason.Crash;
         }
     }
+
+    /// <summary>
+    /// The executions that hit each edge: in the shared memory of the agent, which counts the inputs of the batches
+    /// that found nothing, or in the engine.
+    /// </summary>
+    private Span<uint> EdgeHits
+    {
+        get
+        {
+            var shared = _batchAgent is { } agent ? agent.Memory.EdgeHits : default;
+            return shared.IsEmpty ? _localEdgeHits ??= new uint[_feedback.MapSize] : shared;
+        }
+    }
+
+    /// <summary>
+    /// Counts an execution processed by the engine in <see cref="EdgeHits"/> (one feature per edge), sampled like the
+    /// agent does (<see cref="CoverageTriage.EdgeHitSampleInterval"/>).
+    /// </summary>
+    private void CountEdgeHits(List<int> features)
+    {
+        if (_executions % CoverageTriage.EdgeHitSampleInterval != 0)
+            return;
+
+        var hits = EdgeHits;
+        foreach (var feature in features)
+        {
+            ref var count = ref hits[feature >> 3];
+            if (count != uint.MaxValue)
+                count++;
+        }
+    }
+
+    /// <summary>
+    /// Adds the literals of the instrumented assemblies to the dictionary, those of the target assembly first: when
+    /// there are more than the dictionary can hold, the target's are the most likely to be about the input.
+    /// </summary>
+    private void LoadLiterals(WordDictionary dictionary, InstrumentedTarget target)
+    {
+        var assemblies = target.Summary.InstrumentedAssemblies
+            .Select(path => Path.Combine(target.Directory, path))
+            .OrderBy(path => string.Equals(Path.GetFileName(path), Path.GetFileName(target.TargetPath), StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(path => path, StringComparer.Ordinal);
+        foreach (var assembly in assemblies)
+        {
+            try
+            {
+                foreach (var literal in LiteralExtractor.Extract(assembly))
+                {
+                    if (dictionary.Count >= MutationContext.LiteralDictionaryCapacity)
+                        break;
+
+                    dictionary.Add(literal);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+            {
+                _log("WARNING: cannot read the literals of " + assembly + ": " + ex.Message);
+            }
+        }
+
+        if (_options.Verbose)
+        {
+            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Dictionary: {dictionary.Count} literals of the instrumented assemblies"));
+        }
+    }
+
+    private static bool IsMissingAssembly(CrashInfo crash)
+        => crash.ExceptionType is "System.IO.FileNotFoundException" or "System.IO.FileLoadException"
+           && crash.Message is not null && crash.Message.StartsWith("Could not load file or assembly", StringComparison.Ordinal);
 
     private void UpdateLengthControl()
     {
@@ -1565,6 +1659,7 @@ public sealed class Fuzzer : IDisposable
         _stats.SecondsSinceLastNewCoverage = (elapsed - _lastNewCoverageTime).TotalSeconds;
         _stats.ExecutionsSinceLastNewCoverage = _executions - _lastNewCoverageExecution;
         _stats.ManualDictionarySize = _dispatcher.Context.ManualDictionary.Count;
+        _stats.LiteralDictionarySize = _dispatcher.Context.LiteralDictionary.Count;
         _stats.CmpDictionarySize = _dispatcher.Context.CmpDictionary.Count;
         _stats.PersistentAutoDictionarySize = _dispatcher.Context.PersistentAutoDictionary.Count;
         _stats.InputToStateNewInputs = _stageNewInputs;

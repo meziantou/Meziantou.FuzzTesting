@@ -1,0 +1,62 @@
+# Fuzzing benchmark
+
+Measures whether a change of the fuzzing strategies (mutations, scheduling, solver…) finds more code and more bugs, and compares several versions or options of the fuzzer on the same targets.
+
+## Targets
+
+[`benchmark.json`](benchmark.json) lists the targets of [`FuzzBench.Targets`](FuzzBench.Targets) (the name doesn't start with `Meziantou.FuzzTesting`, whose assemblies are never instrumented):
+
+- **Coverage targets** (`LibraryTargets`): open-source parsers (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning), instrumented with `--include`. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
+- **Bug targets** (`PlantedBugs`): a bug behind a condition that each strategy of the fuzzer is meant to solve: a magic string compared in pieces (`Version`), a sequence of keywords found in a hash table (`KeywordSequence`), conditions in several sections of a file (`Ini`), a property of a nested JSON object with a seed (`JsonProperty`), a checksum (`Checksum`), affine conditions on bytes (`AffineBytes`), two equations on two integers (`CoupledEquations`). The score is the number of executions to find the bug, at most the budget of the target.
+
+A fixed number of executions, rather than a duration, makes the results independent of the load of the machine. The executions per second are reported, but they depend on the load.
+
+## Running
+
+```shell
+dotnet build bench/Meziantou.FuzzTesting.Bench -c Release
+dotnet bench/Meziantou.FuzzTesting.Bench/bin/Release/net10.0/Meziantou.FuzzTesting.Bench.dll run --config "main=git:origin/main" --config "branch=worktree"
+```
+
+Each `--config` is a name, a source and options:
+
+| Source | Fuzzer |
+| --- | --- |
+| `worktree` | The CLI of this checkout, built when the benchmark starts (later changes of the checkout don't affect the runs) |
+| `git:<ref>` | A commit, built in a temporary git worktree, cached in `bench/.builds/<sha>` |
+| a path | A `dotnet-fuzz.dll` |
+
+The options are added to `dotnet fuzz run` (e.g. `--concolic`), except `env:NAME=VALUE`, an environment variable of the runs. The first configuration is the baseline of the report.
+
+Other options: `--seeds <n>` (runs per target and configuration, 5 by default: the results of one run vary a lot), `--parallel <n>` (a third of the cores by default: more runs at a time reduce the executions per second of each), `--filter <text>` (only some targets), `--scale <factor>` (`0.1` for a quick check), `--output <dir>`. The runs of the configurations are interleaved, so a change of the load affects all of them.
+
+The results are in `bench/results/<date>` (not committed): `results.json`, `report.md`, and the corpus, crashes and log of each run. `bench report <results.json>...` prints the report of several results files, e.g. the same configurations run on two days.
+
+## Reading the report
+
+- The coverage table shows the median of the seeds, the range, and the ratio with the baseline. The summary gives the geometric mean of the ratios and counts the targets better or worse by more than 2 %: differences smaller than that are usually noise with 5 seeds.
+- The bug table shows how many seeds found the bug and the median of the executions to find it (∞ when fewer than half the seeds found it). A target is found faster or slower when the median differs by 1.5× or more.
+
+## Experiment switches
+
+To compare strategies without rebuilding, the engine reads these environment variables (pass them with `env:`). They are meant for the benchmark, not for users:
+
+| Variable | Values |
+| --- | --- |
+| `MEZIANTOU_FUZZ_RARITY` | `sqrt` (default), `log`, `off`: the weight of the corpus entries that reach rare edges |
+| `MEZIANTOU_FUZZ_LITERALS` | `off`: no dictionary of the literals of the instrumented assemblies |
+
+## Results
+
+macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, December 2026.
+
+| Change | Coverage (geometric mean) | Planted bugs |
+| --- | --- | --- |
+| Rare-edge scheduling (`sqrt`) | +3.1 % (better on 5 targets, worse on none) | No difference |
+| Rare-edge scheduling (`log`) | Similar to `sqrt`, with more variance | No difference |
+| Literal dictionary | +0.2 % (JavaScript +5 %, HTML −2 %) | `Version` found about 2× slower |
+| `--concolic` | −0.3 % (noise), 7 % fewer executions per second | `CoupledEquations` found on 5/5 seeds in ~2,000 executions (never without it) |
+
+`KeywordSequence` and `Ini` are not found by any configuration in 2,000,000 executions: the progress through the keywords is not visible in the coverage (the same block is hit, through a hash table of the framework, which is not instrumented). They are left as goals.
+
+[SharpFuzz comparison](sharpfuzz/README.md): the same targets with SharpFuzz and libFuzzer, in a Linux container.

@@ -1,0 +1,19 @@
+{
+  "$comment": "Targets of the fuzzing benchmark. coverage: features reached in 'runs' executions. bug: executions to find the planted bug, at most 'runs'. 'include': assemblies to instrument in addition to the targets (--include).",
+  "targets": [
+    { "name": "LibraryTargets.Yaml", "kind": "coverage", "runs": 300000, "include": [ "YamlDotNet" ] },
+    { "name": "LibraryTargets.Toml", "kind": "coverage", "runs": 300000, "include": [ "Tomlyn" ] },
+    { "name": "LibraryTargets.Markdown", "kind": "coverage", "runs": 300000, "include": [ "Markdig" ] },
+    { "name": "LibraryTargets.Html", "kind": "coverage", "runs": 300000, "include": [ "HtmlAgilityPack" ] },
+    { "name": "LibraryTargets.Json", "kind": "coverage", "runs": 300000, "include": [ "Newtonsoft.Json" ] },
+    { "name": "LibraryTargets.JavaScript", "kind": "coverage", "runs": 300000, "include": [ "Acornima" ] },
+    { "name": "LibraryTargets.NuGetVersionRange", "kind": "coverage", "runs": 300000, "include": [ "NuGet.Versioning" ] },
+    { "name": "PlantedBugs.Version", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.KeywordSequence", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.Ini", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.JsonProperty", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.Checksum", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.AffineBytes", "kind": "bug", "runs": 2000000 },
+    { "name": "PlantedBugs.CoupledEquations", "kind": "bug", "runs": 2000000 }
+  ]
+}

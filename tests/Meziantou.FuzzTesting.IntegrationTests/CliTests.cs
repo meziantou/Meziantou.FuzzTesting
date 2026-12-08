@@ -146,8 +146,9 @@ public sealed class CliTests : IDisposable
         Assert.Equal(CliApplication.ExitError, exitCode);
         Assert.Contains("must not be one of the inputs", error, StringComparison.Ordinal);
 
+        // An option followed by the inputs: the inputs are not values of the option
         var report = _directory.GetPath("report");
-        (exitCode, output, _) = await RunAsync("coverage", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", report, minimized);
+        (exitCode, output, _) = await RunAsync("coverage", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", report, "--exclude", "Missing.Assembly", minimized);
         Assert.Equal(CliApplication.ExitSuccess, exitCode);
         Assert.Contains("FuzzingTargets::MagicBytes", output, StringComparison.Ordinal);
         Assert.True(File.Exists(Path.Combine(report, "coverage.html")));

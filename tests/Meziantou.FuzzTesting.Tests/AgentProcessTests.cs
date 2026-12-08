@@ -506,12 +506,12 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     }
 
     [Fact]
-    public void NoHardMemoryLimitOnThePlatform_IsNotAWarning()
+    public void MacOS_TheAgentLimitsItsAddressSpace()
     {
-        Assert.SkipUnless(OperatingSystem.IsMacOS(), "macOS has no hard memory limit");
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "macOS has no Job Object or cgroup: the agent limits itself");
         var log = new List<string>();
         using var agent = Start(nameof(CrashTargets.Ok), log: line => { lock (log) { log.Add(line); } });
-        Assert.StartsWith("no hard limit: not supported on this operating system, GC heap hard limit, working set polling every ", agent.MemoryLimitDescription, StringComparison.Ordinal);
+        Assert.StartsWith("address space limit of the agent (RLIMIT_AS), GC heap hard limit, working set polling every ", agent.MemoryLimitDescription, StringComparison.Ordinal);
         Assert.DoesNotContain(agent.Warnings, w => w.Contains("memory limit", StringComparison.OrdinalIgnoreCase));
         lock (log)
         {

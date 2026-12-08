@@ -14,6 +14,12 @@ public static class CoverageTriage
 {
     private const int ChunkSize = 64;
 
+    /// <summary>
+    /// One execution of this many is counted in the edge hits (<see cref="SharedMemory.EdgeHits"/>): the rarity of the
+    /// edges is relative, and counting every execution would slow the fast targets down.
+    /// </summary>
+    public const int EdgeHitSampleInterval = 16;
+
     /// <summary>The bucket bit of each hit count (1, 2, 3, 4-7, 8-15, 16-31, 32-127, 128+), 0 for 0. Same buckets as AFL.</summary>
     public static ReadOnlySpan<byte> BucketBits => BucketTable;
 
@@ -22,10 +28,14 @@ public static class CoverageTriage
     /// <summary>
     /// Returns <see langword="true"/> if the coverage map hits a feature that is not in <paramref name="virgin"/>, or whose
     /// smallest input (<paramref name="ownerLengths"/>, length + 1, 0 for none) is larger than <paramref name="inputLength"/>:
-    /// the map is left unchanged. Otherwise, sets the map to zero (only its non-zero parts are written) and returns <see langword="false"/>.
+    /// the map is left unchanged. Otherwise, counts the hit edges in <paramref name="edgeHits"/> (when not empty), sets
+    /// the map to zero (only its non-zero parts are written) and returns <see langword="false"/>.
     /// </summary>
-    public static bool IsInterestingOrClear(Span<byte> map, ReadOnlySpan<byte> virgin, ReadOnlySpan<int> ownerLengths, int inputLength)
+    public static bool IsInterestingOrClear(Span<byte> map, ReadOnlySpan<byte> virgin, ReadOnlySpan<int> ownerLengths, int inputLength, Span<uint> edgeHits = default)
     {
+        if (!edgeHits.IsEmpty && edgeHits.Length < map.Length)
+            throw new ArgumentException("The edge hits are smaller than the coverage map");
+
         if (virgin.Length < map.Length || ownerLengths.Length < map.Length * 8)
             throw new ArgumentException("The feedback is smaller than the coverage map");
 
@@ -74,17 +84,61 @@ public static class CoverageTriage
 
         if (chunkCount > chunks.Length)
         {
+            CountHits(map, 0, edgeHits);
             map.Clear();
             return false;
         }
 
         foreach (var chunk in chunks[..chunkCount])
         {
-            map.Slice(chunk, ChunkSize).Clear();
+            var slice = map.Slice(chunk, ChunkSize);
+            CountHits(slice, chunk, edgeHits);
+            slice.Clear();
         }
 
+        CountHits(map[tailStart..], tailStart, edgeHits);
         map[tailStart..].Clear();
         return false;
+    }
+
+    /// <summary>Adds 1 to <paramref name="edgeHits"/> for each non-zero byte of <paramref name="map"/>, which starts at the edge <paramref name="offset"/>.</summary>
+    public static void CountHits(ReadOnlySpan<byte> map, int offset, Span<uint> edgeHits)
+    {
+        if (edgeHits.IsEmpty)
+            return;
+
+        // Most of the map is zero: skip 16 bytes at a time
+        var index = 0;
+        ref var start = ref MemoryMarshal.GetReference(map);
+        if (Vector128.IsHardwareAccelerated)
+        {
+            for (; index <= map.Length - 16; index += 16)
+            {
+                var values = Vector128.LoadUnsafe(ref start, (nuint)index);
+                if (values == Vector128<byte>.Zero)
+                    continue;
+
+                var mask = (~Vector128.Equals(values, Vector128<byte>.Zero)).ExtractMostSignificantBits();
+                while (mask != 0)
+                {
+                    var i = BitOperations.TrailingZeroCount(mask);
+                    mask &= mask - 1;
+                    Increment(ref edgeHits[offset + index + i]);
+                }
+            }
+        }
+
+        for (; index < map.Length; index++)
+        {
+            if (map[index] != 0)
+                Increment(ref edgeHits[offset + index]);
+        }
+
+        static void Increment(ref uint hits)
+        {
+            if (hits != uint.MaxValue)
+                hits++;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

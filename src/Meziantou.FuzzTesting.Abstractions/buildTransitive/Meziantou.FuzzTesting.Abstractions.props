@@ -6,5 +6,12 @@
     -->
     <FuzzRegressionsDirectory Condition="'$(FuzzRegressionsDirectory)' == ''">Regressions</FuzzRegressionsDirectory>
     <FuzzCorpusDirectory Condition="'$(FuzzCorpusDirectory)' == ''">Corpus</FuzzCorpusDirectory>
+
+    <!--
+      The agent loads the targets from the output folder, and the include option of the CLI instruments the assemblies
+      of this folder: the assemblies of the packages must be there. The SDK copies them for an executable, not for a
+      class library: without this, the target fails to load its dependencies (FileNotFoundException on every input).
+    -->
+    <CopyLocalLockFileAssemblies Condition="'$(CopyLocalLockFileAssemblies)' == ''">true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 </Project>

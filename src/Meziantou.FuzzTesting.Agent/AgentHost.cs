@@ -11,6 +11,9 @@ namespace Meziantou.FuzzTesting.Agent;
 /// </summary>
 internal sealed unsafe class AgentHost
 {
+    // The executions of the batches, to sample the edge hits (see CoverageTriage.EdgeHitSampleInterval)
+    private long _executionCount;
+
     public const int DefaultStackSizeKB = 1024;
 
     private readonly AgentArguments _arguments;
@@ -57,7 +60,14 @@ internal sealed unsafe class AgentHost
             var stackSizeKB = _arguments.StackSizeKB > 0 ? _arguments.StackSizeKB : attribute.StackSizeKB > 0 ? attribute.StackSizeKB : DefaultStackSizeKB;
             var mallocLimitMB = _arguments.MallocLimitMB != 0 ? _arguments.MallocLimitMB : attribute.MallocLimitMB;
 
-            _protocol.WriteReady(FuzzTargetInfo.Create(invoker.Target, mutator));
+            var info = FuzzTargetInfo.Create(invoker.Target, mutator);
+            if (_arguments.AddressSpaceLimitMB > 0)
+            {
+                info.AgentMemoryLimitError = AddressSpaceLimit.TryApply(_arguments.AddressSpaceLimitMB * 1024 * 1024, reservedBytes: (long)stackSizeKB * 1024);
+                info.AgentMemoryLimit = info.AgentMemoryLimitError is null;
+            }
+
+            _protocol.WriteReady(info);
 
             // Run the target on a thread with a known stack size: stack overflows happen at a known depth
             var exitCode = 0;
@@ -130,6 +140,7 @@ internal sealed unsafe class AgentHost
         var position = memory.Batch + sizeof(int);
         var virgin = memory.Virgin;
         var owners = memory.OwnerLengths;
+        var edgeHits = memory.EdgeHits;
         var inputFlags = flags & ~RunFlags.Batch;
         control->BatchInteresting = 0;
         for (var i = 0; i < count; i++)
@@ -145,7 +156,7 @@ internal sealed unsafe class AgentHost
 
             // Only the first input records its comparisons: the engine reads them after the batch
             inputFlags &= ~RunFlags.CmpLog;
-            if (CoverageTriage.IsInterestingOrClear(memory.Coverage, virgin, owners, length))
+            if (CoverageTriage.IsInterestingOrClear(memory.Coverage, virgin, owners, length, ++_executionCount % CoverageTriage.EdgeHitSampleInterval == 0 ? edgeHits : default))
             {
                 control->BatchInteresting = 1;
                 return outcome;
@@ -199,6 +210,8 @@ internal sealed unsafe class AgentHost
         }
         catch (OutOfMemoryException ex)
         {
+            // Reporting the crash needs memory (stack trace, JIT): the agent restarts after an out of memory anyway
+            AddressSpaceLimit.Lift();
             outcome = ExecutionOutcome.OutOfMemory;
             exception = ex;
         }

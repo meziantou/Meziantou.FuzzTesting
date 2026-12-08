@@ -295,6 +295,21 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void Literals_OfTheInstrumentedAssemblies_AreInTheDictionary()
+    {
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: 10), TestContext.Current.CancellationToken);
+        Assert.True(result.Stats.LiteralDictionarySize > 0);
+    }
+
+    [Fact]
+    public void Crash_MissingAssembly_ExplainsTheOutputFolder()
+    {
+        var result = Fuzzer.Run(CreateOptions("CrashTargets.MissingDependency", maxExecutions: 10), TestContext.Current.CancellationToken);
+        Assert.Single(result.Crashes);
+        Assert.Contains(_log, line => line.Contains("can't load an assembly it depends on", StringComparison.Ordinal) && line.Contains("CopyLocalLockFileAssemblies", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Crash_ProcessDeath_IsSavedAndFuzzingContinues()
     {
         var result = Fuzzer.Run(CreateOptions("CrashTargets.StackOverflow", maxExecutions: 5, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
@@ -425,9 +440,37 @@ public sealed class FuzzerTests : IDisposable
     [InlineData("LookupTargets.Command", false)]
     [InlineData("LookupTargets.Date", false)]
     [InlineData("LookupTargets.JsonProperty", true)]
-    public void LookupTarget_IsNotFound_WithoutCmpLog(string target, bool jsonSeed)
+    public void LookupTarget_IsNotFound_WithoutCmpLogAndLiterals(string target, bool jsonSeed)
     {
         var options = CreateOptions(target, maxExecutions: 100_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            UseCmpLog = false,
+            UseLiteralDictionary = false,
+            Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentComparisons = false },
+            Log = options.Log,
+        };
+
+        if (jsonSeed)
+        {
+            options.SeedDirectories.Add(CreateJsonSeed());
+        }
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+    }
+
+    [Fact]
+    public void LookupTarget_IsFound_WithTheLiteralsOnly()
+    {
+        // The keywords of the hash table are literals of the target assembly: the dictionary finds them without the comparison hooks
+        var options = CreateOptions("LookupTargets.Command", maxExecutions: 100_000);
         options = new FuzzerOptions
         {
             TargetAssemblyPath = options.TargetAssemblyPath,
@@ -441,13 +484,8 @@ public sealed class FuzzerTests : IDisposable
             Log = options.Log,
         };
 
-        if (jsonSeed)
-        {
-            options.SeedDirectories.Add(CreateJsonSeed());
-        }
-
         var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
-        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
     }
 
     [Fact]

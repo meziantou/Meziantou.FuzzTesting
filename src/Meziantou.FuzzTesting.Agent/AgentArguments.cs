@@ -18,11 +18,15 @@ internal sealed class AgentArguments
     /// <summary>Maximum bytes allocated by one execution. 0 to use the target's setting, -1 for no limit.</summary>
     public long MallocLimitMB { get; init; }
 
+    /// <summary>The memory limit the agent enforces itself on macOS (see <see cref="AddressSpaceLimit"/>). 0: none.</summary>
+    public long AddressSpaceLimitMB { get; init; }
+
     public static AgentArguments Parse(string[] args)
     {
         string? assembly = null, target = null, sharedMemory = null, pipe = null;
         int stackSize = 0;
         long mallocLimit = 0;
+        long addressSpaceLimit = 0;
         for (var i = 0; i < args.Length; i++)
         {
             var value = i + 1 < args.Length ? args[i + 1] : throw new ArgumentException($"Missing value for {args[i]}");
@@ -34,6 +38,7 @@ internal sealed class AgentArguments
                 case "--pipe": pipe = value; break;
                 case "--stack-size-kb": stackSize = int.Parse(value, CultureInfo.InvariantCulture); break;
                 case "--malloc-limit-mb": mallocLimit = long.Parse(value, CultureInfo.InvariantCulture); break;
+                case "--address-space-limit-mb": addressSpaceLimit = long.Parse(value, CultureInfo.InvariantCulture); break;
                 default: throw new ArgumentException($"Unknown argument: {args[i]}");
             }
 
@@ -48,6 +53,7 @@ internal sealed class AgentArguments
             PipeName = pipe ?? throw new ArgumentException("--pipe is required"),
             StackSizeKB = stackSize,
             MallocLimitMB = mallocLimit,
+            AddressSpaceLimitMB = addressSpaceLimit,
         };
     }
 }

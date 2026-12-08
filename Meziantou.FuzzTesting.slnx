@@ -19,6 +19,10 @@
     <Project Path="tests/Meziantou.FuzzTesting.Tests/Meziantou.FuzzTesting.Tests.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.Xunit.Tests/Meziantou.FuzzTesting.Xunit.Tests.csproj" />
   </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/Meziantou.FuzzTesting.Bench/Meziantou.FuzzTesting.Bench.csproj" />
+    <Project Path="bench/FuzzBench.Targets/FuzzBench.Targets.csproj" />
+  </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/Samples.Targets/Samples.Targets.csproj" />
   </Folder>

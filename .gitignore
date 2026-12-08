@@ -488,3 +488,11 @@ $RECYCLE.BIN/
 
 # Working directory of the fuzzer
 .fuzz/
+
+# Fuzzing benchmark
+bench/results/
+bench/.builds/
+bench/sharpfuzz/cli/
+bench/sharpfuzz/targets/
+bench/sharpfuzz/out/
+bench/sharpfuzz/results/

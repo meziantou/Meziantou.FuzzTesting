@@ -13,7 +13,7 @@ public struct SharedMemoryHeader
     public const uint ExpectedMagic = 0x5A465A4D;
 
     /// <summary>Incremented on every incompatible change of the layout.</summary>
-    public const int CurrentVersion = 5;
+    public const int CurrentVersion = 6;
 
     public uint Magic;
     public int Version;
@@ -58,7 +58,9 @@ public struct SharedMemoryHeader
     /// <summary>
     /// Offset of the feedback published by the engine for the batches, 0 if none: the buckets seen so far for each
     /// edge (<see cref="CoverageSize"/> bytes), then for each feature (edge * 8 + bucket) the length of its smallest
-    /// corpus input plus 1, 0 when no input has it (<see cref="CoverageSize"/> * 8 ints).
+    /// corpus input plus 1, 0 when no input has it (<see cref="CoverageSize"/> * 8 ints), then for each edge the number of
+    /// executions that hit it (<see cref="CoverageSize"/> uints, counted by the agent for the inputs of the batches that
+    /// found nothing, and by the engine for the others).
     /// </summary>
     public int FeedbackOffset;
 }

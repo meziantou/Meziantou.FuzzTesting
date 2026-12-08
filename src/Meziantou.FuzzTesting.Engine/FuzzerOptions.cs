@@ -75,6 +75,9 @@ public sealed class FuzzerOptions
     /// <summary>Use the comparison operands recorded by the instrumentation (cmp dictionary, input-to-state).</summary>
     public bool UseCmpLog { get; init; } = true;
 
+    /// <summary>Use the string and UTF-8 literals of the instrumented assemblies as a dictionary (the environment variable <c>MEZIANTOU_FUZZ_LITERALS=off</c> also disables it, for the benchmark).</summary>
+    public bool UseLiteralDictionary { get; init; } = true;
+
     /// <summary>Solve the comparisons that always go the same way, to reach branches that mutations don't reach. Requires <see cref="UseCmpLog"/>.</summary>
     public bool UseSolver { get; init; } = true;
 
@@ -164,6 +167,7 @@ public sealed class FuzzerOptions
             StackSizeKB = StackSizeKB,
             StopOnFirstCrash = StopOnFirstCrash,
             UseCmpLog = UseCmpLog,
+            UseLiteralDictionary = UseLiteralDictionary,
             UseSolver = UseSolver,
             Solver = Solver,
             SolverTimeout = SolverTimeout,

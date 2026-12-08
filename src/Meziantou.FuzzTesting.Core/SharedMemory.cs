@@ -70,6 +70,12 @@ public sealed unsafe class SharedMemory : IDisposable
     public Span<int> OwnerLengths => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + Header->CoverageSize, Header->CoverageSize * 8) : default;
 
     /// <summary>
+    /// For each edge, the number of executions that hit it: counted by the agent for the inputs of a batch that found
+    /// nothing, and by the engine for the inputs it processes. Empty if the shared memory has no batch region.
+    /// </summary>
+    public Span<uint> EdgeHits => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + Header->CoverageSize + (Header->CoverageSize * 8 * sizeof(int)), Header->CoverageSize) : default;
+
+    /// <summary>
     /// Creates the shared memory file. Used by the engine. With a batch region (<c>batchCapacity</c> greater than 0,
     /// see <see cref="RunFlags.Batch"/>), the shared memory also holds the feedback of the engine.
     /// </summary>
@@ -99,7 +105,7 @@ public sealed unsafe class SharedMemory : IDisposable
         var symbolicSize = symbolicNodeCapacity > 0 ? SymbolicTraceHeader.GetRegionSize(symbolicNodeCapacity, symbolicBranchCapacity) : 0;
         var batchOffset = Align(symbolicOffset + symbolicSize);
         var feedbackOffset = Align(batchOffset + batchCapacity);
-        var feedbackSize = batchCapacity > 0 ? coverageSize + (coverageSize * 8 * sizeof(int)) : 0;
+        var feedbackSize = batchCapacity > 0 ? coverageSize + (coverageSize * 8 * sizeof(int)) + (coverageSize * sizeof(uint)) : 0;
         var totalSize = Align(feedbackOffset + feedbackSize);
 
         var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);

@@ -175,6 +175,12 @@ public sealed class FuzzTargetInfo
     /// <summary>The custom mutator implements <see cref="IFuzzMutator.CrossOver"/>.</summary>
     public bool CustomCrossOver { get; set; }
 
+    /// <summary>The agent limits the growth of its address space to the memory limit (macOS, see <c>--address-space-limit-mb</c>).</summary>
+    public bool AgentMemoryLimit { get; set; }
+
+    /// <summary>Why the agent could not set the limit of <see cref="AgentMemoryLimit"/>.</summary>
+    public string? AgentMemoryLimitError { get; set; }
+
     public static FuzzTargetInfo Create(FuzzTargetDescriptor target, Core.CustomMutator? mutator = null)
     {
         var attribute = target.Attribute;

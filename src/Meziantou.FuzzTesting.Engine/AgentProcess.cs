@@ -543,6 +543,12 @@ public sealed class AgentProcess : IFuzzExecutor
         startInfo.ArgumentList.Add(settings.StackSizeKB.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("--malloc-limit-mb");
         startInfo.ArgumentList.Add(settings.MallocLimitMB > 0 ? settings.MallocLimitMB.ToString(CultureInfo.InvariantCulture) : "-1");
+        if (OperatingSystem.IsMacOS() && settings.MemoryLimitMB > 0)
+        {
+            // No Job Object or cgroup on macOS: the agent limits the growth of its address space itself
+            startInfo.ArgumentList.Add("--address-space-limit-mb");
+            startInfo.ArgumentList.Add(settings.MemoryLimitMB.ToString(CultureInfo.InvariantCulture));
+        }
 
         startInfo.Environment["DOTNET_DbgEnableMiniDump"] = "0";
         startInfo.Environment["DOTNET_EnableCrashReport"] = "0";
@@ -596,6 +602,7 @@ public sealed class AgentProcess : IFuzzExecutor
         {
             TargetInfo = message.Value.GetTargetInfo();
             Timeout = _options.Timeout ?? (TargetInfo.TimeoutMs > 0 ? TimeSpan.FromMilliseconds(TargetInfo.TimeoutMs) : AgentProcessOptions.DefaultTimeout);
+            OnAgentMemoryLimit(TargetInfo);
             return;
         }
 
@@ -714,6 +721,22 @@ public sealed class AgentProcess : IFuzzExecutor
             : _memoryLimitUnsupportedReason is not null ? "no hard limit: " + _memoryLimitUnsupportedReason + ", "
             : "";
         MemoryLimitDescription = hardLimit + "GC heap hard limit, " + (_memoryLimit?.UsageName ?? "working set") + " polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
+    }
+
+    /// <summary>The limit the agent sets itself when the operating system has no limit for another process (macOS).</summary>
+    private void OnAgentMemoryLimit(FuzzTargetInfo info)
+    {
+        if (_memoryLimit is not null)
+            return;
+
+        if (info.AgentMemoryLimitError is { } error)
+        {
+            AddWarning($"Cannot limit the address space of the agent ({error}): the memory of the agent is checked periodically instead", oncePerProcess: true);
+        }
+        else if (info.AgentMemoryLimit)
+        {
+            MemoryLimitDescription = "address space limit of the agent (RLIMIT_AS), GC heap hard limit, working set polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
+        }
     }
 
     private CrashInfo HandleProcessDeath(ExecutionReport? crashReport)

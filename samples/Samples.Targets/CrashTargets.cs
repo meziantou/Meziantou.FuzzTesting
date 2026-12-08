@@ -26,6 +26,11 @@ public static class CrashTargets
             throw new InvalidOperationException("Second run of the same input");
     }
 
+    /// <summary>Fails like a target whose dependency is not in its output folder.</summary>
+    [FuzzTarget]
+    public static void MissingDependency(ReadOnlySpan<byte> data)
+        => throw new FileNotFoundException("Could not load file or assembly 'Missing.Dependency, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null'. The system cannot find the file specified.");
+
     [FuzzTarget]
     public static void ThrowIfStartsWithX(ReadOnlySpan<byte> data)
     {

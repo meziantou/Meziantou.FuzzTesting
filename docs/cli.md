@@ -79,7 +79,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--max-time` | Stop after this duration (`30s`, `10m`, `2h`). |
 | `--runs` | Stop after this number of executions. |
 | `--seed` | Seed of the random generator, to make a run reproducible (with `-j 1`). |
-| `--include`, `--exclude` | Assemblies to instrument in addition to the user code, or not to instrument (globs on the assembly name). Default: the projects of the target (see [What is instrumented](writing-fuzz-targets.md#what-is-instrumented)). |
+| `--include`, `--exclude` | Assemblies to instrument in addition to the user code, or not to instrument (globs on the assembly name; repeat the option for several values: `--include YamlDotNet --include Markdig`). Default: the projects of the target (see [What is instrumented](writing-fuzz-targets.md#what-is-instrumented)). |
 | `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
 | `--ignore-known-crashes` | Exit with 0 when the only crashes are known crashes: seeds of `Regressions/` that still crash (see [Crashes](#crashes)). A new crash still exits with 1. For a scheduled run that should fail only on new crashes. |
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
@@ -129,7 +129,7 @@ When the crashing input is a seed, the output names it (`INFO: The crashing inpu
 
 ### Messages
 
-Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Cannot apply the memory limit to the agent`: the memory of the agent is then checked periodically). A platform without hard memory limits (macOS, Linux without cgroup v2) is not a problem: the `INFO: Max length: ...` line says so (`memory limit: 2048MB (no hard limit: not supported on this operating system, GC heap hard limit, working set polling every 2ms)`). Each warning is printed once, by every command. Before the seeds are loaded, `run` prints where it looks for them, and how many inputs each directory has:
+Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Cannot apply the memory limit to the agent`: the memory of the agent is then checked periodically). A platform without hard memory limits (Linux without cgroup v2) is not a problem: the `INFO: Max length: ...` line says so (`memory limit: 2048MB (no hard limit: cgroup v2 is not available, GC heap hard limit, working set polling every 2ms)`). On macOS, the agent limits the growth of its own address space (`address space limit of the agent (RLIMIT_AS)`). Each warning is printed once, by every command. Before the seeds are loaded, `run` prints where it looks for them, and how many inputs each directory has:
 
 ```
 INFO: Seeds: .fuzz/ParserFuzzTargets.ParseHeader/corpus (working corpus, 120 input(s))
@@ -263,7 +263,7 @@ dotnet fuzz selftest
 dotnet fuzz selftest --case stack-overflow --case hang -v
 ```
 
-With `-v`, the output of the fuzzer also shows which memory limits are used (Job Object, cgroup, GC heap hard limit, polling). Run it once on a new machine or CI image.
+With `-v`, the output of the fuzzer also shows which memory limits are used (Job Object, cgroup, address space limit, GC heap hard limit, polling). Run it once on a new machine or CI image.
 
 ## Exit codes
 

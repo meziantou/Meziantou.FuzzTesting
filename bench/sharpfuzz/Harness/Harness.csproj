@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SharpFuzz" Version="2.3.0" />
+    <!-- The same benchmark targets as dotnet fuzz, built for it (with their packages) -->
+    <Reference Include="/work/targets/FuzzBench.Targets.dll" />
+    <Reference Include="/work/targets/Meziantou.FuzzTesting.Abstractions.dll" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="/work/targets/*.dll" CopyToOutputDirectory="PreserveNewest" LinkBase="." />
+  </ItemGroup>
+</Project>

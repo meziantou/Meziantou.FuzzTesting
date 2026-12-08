@@ -27,8 +27,8 @@ internal sealed class CliApplication
     private readonly Option<int?> _memoryLimit = new("--memory-limit") { Description = "Memory limit of the agent process (e.g. 2GB, 512MB).", CustomParser = ValueParsers.ParseSizeMB };
     private readonly Option<int?> _mallocLimit = new("--malloc-limit") { Description = "Maximum memory allocated by one execution (e.g. 512MB).", CustomParser = ValueParsers.ParseSizeMB };
     private readonly Option<int?> _stackSize = new("--stack-size") { Description = "Stack size of the thread running the target (e.g. 256KB, 1MB).", CustomParser = ValueParsers.ParseSizeKB };
-    private readonly Option<string[]> _include = new("--include") { Description = "Assemblies to instrument in addition to the user code, such as dependencies (glob on the assembly name). Framework assemblies must be named explicitly (System.Text.Json, Microsoft.Extensions.*).", AllowMultipleArgumentsPerToken = true };
-    private readonly Option<string[]> _exclude = new("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
+    private readonly Option<string[]> _include = new("--include") { Description = "Assemblies to instrument in addition to the user code, such as dependencies (glob on the assembly name). Framework assemblies must be named explicitly (System.Text.Json, Microsoft.Extensions.*)." };
+    private readonly Option<string[]> _exclude = new("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name)." };
     private readonly Option<bool> _verbose = new("--verbose", "-v") { Description = "Show more details, such as the list of the instrumented assemblies." };
 
     public CliApplication(TextWriter output, TextWriter error)
@@ -132,8 +132,8 @@ internal sealed class CliApplication
         var output = new Option<string?>("--output", "-o") { Description = "Directory of the corpus, crashes and statistics (default: <project>/.fuzz/<target>)." };
         var corpus = new Option<string?>("--corpus") { Description = "Corpus directory (default: <output>/corpus). Existing inputs are used as seeds." };
         var crashes = new Option<string?>("--crashes") { Description = "Directory where crashes are saved (default: <output>/crashes)." };
-        var seeds = new Option<string[]>("--seeds") { Description = "Directories of initial inputs (not modified).", AllowMultipleArgumentsPerToken = true };
-        var dictionaries = new Option<string[]>("--dict") { Description = "Dictionary files (AFL/libFuzzer format).", AllowMultipleArgumentsPerToken = true };
+        var seeds = new Option<string[]>("--seeds") { Description = "Directories of initial inputs (not modified)." };
+        var dictionaries = new Option<string[]>("--dict") { Description = "Dictionary files (AFL/libFuzzer format)." };
         var maxLength = new Option<int?>("--max-len") { Description = "Maximum input length (default: the target's MaxLength, or 4096)." };
         var maxTime = new Option<TimeSpan?>("--max-time") { Description = "Stop after this duration (e.g. 30s, 10m, 2h).", CustomParser = ValueParsers.ParseDuration };
         var runs = new Option<long?>("--runs") { Description = "Stop after this number of executions." };
@@ -267,7 +267,7 @@ internal sealed class CliApplication
     private Command CreateReproCommand()
     {
         var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories to run.", Arity = ArgumentArity.ZeroOrMore };
-        var directories = new Option<string[]>("--dir") { Description = "Directories of inputs to run (e.g. Regressions/<target>). The command fails if any input crashes.", AllowMultipleArgumentsPerToken = true };
+        var directories = new Option<string[]>("--dir") { Description = "Directories of inputs to run (e.g. Regressions/<target>). The command fails if any input crashes." };
         var command = new Command("repro", "Run inputs (e.g. a crash, or the regressions of a target) and print the result.");
         AddTargetSourceOptions(command);
         command.Options.Add(_target);
@@ -609,7 +609,7 @@ internal sealed class CliApplication
 
     private Command CreateSelfTestCommand()
     {
-        var cases = new Option<string[]>("--case") { Description = "Cases to run (default: all): " + string.Join(", ", SelfTest.Cases.Select(c => c.Name)) + ".", AllowMultipleArgumentsPerToken = true };
+        var cases = new Option<string[]>("--case") { Description = "Cases to run (default: all): " + string.Join(", ", SelfTest.Cases.Select(c => c.Name)) + "." };
         var verbose = new Option<bool>("--verbose", "-v") { Description = "Show the output of the fuzzer." };
         var command = new Command("selftest", "Check that crashes (stack overflow, out of memory, hang...) are detected on this machine.");
         command.Options.Add(cases);

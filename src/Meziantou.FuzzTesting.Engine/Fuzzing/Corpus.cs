@@ -39,6 +39,12 @@ public sealed class CorpusEntry
     /// <summary>The solver already processed this entry.</summary>
     public bool Solved { get; internal set; }
 
+    /// <summary>
+    /// The number of executions that hit the rarest edge of this entry, when it was last computed (see
+    /// <see cref="Corpus.UpdateRarity(ReadOnlySpan{uint})"/>). Entries reaching rarely executed code are mutated more.
+    /// </summary>
+    public uint RarestEdgeHits { get; internal set; }
+
     public bool IsFavored => OwnedFeatureCount > 0;
 
     public static string ComputeId(ReadOnlySpan<byte> data) => Convert.ToHexStringLower(SHA1.HashData(data));
@@ -57,6 +63,14 @@ public sealed class Corpus
     private readonly string? _directory;
     private double[] _weights = [];
     private bool _weightsDirty = true;
+    private double _medianRarestEdgeHits;
+
+    internal static RarityMode Rarity { get; set; } = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_RARITY") switch
+    {
+        "off" => RarityMode.Off,
+        "log" => RarityMode.Log,
+        _ => RarityMode.Sqrt,
+    };
 
     public Corpus(string? directory)
     {
@@ -220,6 +234,59 @@ public sealed class Corpus
 
     internal void InvalidateWeights() => _weightsDirty = true;
 
+    /// <summary>
+    /// Computes <see cref="CorpusEntry.RarestEdgeHits"/> of each entry from the number of executions that hit each edge,
+    /// like the rare-edge schedules of AFL++ and FairFuzz: the code that few executions reach is the frontier of the
+    /// exploration, so the entries that reach it are mutated more.
+    /// </summary>
+    public void UpdateRarity(ReadOnlySpan<uint> edgeHits)
+    {
+        if (_entries.Count == 0 || edgeHits.IsEmpty)
+            return;
+
+        var values = new uint[_entries.Count];
+        for (var i = 0; i < _entries.Count; i++)
+        {
+            UpdateRarity(_entries[i], edgeHits);
+            values[i] = _entries[i].RarestEdgeHits;
+        }
+
+        Array.Sort(values);
+        _medianRarestEdgeHits = values[values.Length / 2];
+        _weightsDirty = true;
+    }
+
+    /// <summary>Computes <see cref="CorpusEntry.RarestEdgeHits"/> of one entry, e.g. a new one.</summary>
+    public static void UpdateRarity(CorpusEntry entry, ReadOnlySpan<uint> edgeHits)
+    {
+        if (edgeHits.IsEmpty)
+            return;
+
+        var rarest = uint.MaxValue;
+        foreach (var feature in entry.Features)
+        {
+            var edge = feature >> 3;
+            if ((uint)edge < (uint)edgeHits.Length && edgeHits[edge] < rarest)
+                rarest = edgeHits[edge];
+        }
+
+        entry.RarestEdgeHits = rarest == uint.MaxValue ? 0 : rarest;
+    }
+
+    /// <summary>The weight factor of the rarity of an entry: more than 1 when its rarest edge is rarer than the median one.</summary>
+    internal static double GetRarityFactor(uint rarestEdgeHits, double medianRarestEdgeHits)
+    {
+        if (medianRarestEdgeHits <= 0)
+            return 1;
+
+        return Rarity switch
+        {
+            RarityMode.Sqrt => Math.Clamp(Math.Sqrt((medianRarestEdgeHits + 1) / (rarestEdgeHits + 1d)), 0.25, 8),
+            RarityMode.Log => Math.Clamp(Math.Log2(medianRarestEdgeHits + 2) / Math.Log2(rarestEdgeHits + 2d), 0.25, 4),
+            _ => 1,
+        };
+    }
+
     private void ComputeWeights()
     {
         _weights = new double[_entries.Count];
@@ -232,6 +299,8 @@ public sealed class Corpus
             weight *= 1 + Math.Log2(1 + entry.OwnedFeatureCount);
             weight *= 1 + entry.NewInputsFound;
             weight /= 1 + Math.Log2(1 + entry.TimesChosen);
+
+            weight *= GetRarityFactor(entry.RarestEdgeHits, _medianRarestEdgeHits);
 
             // Prefer fast and small inputs
             var time = Math.Max(entry.ExecutionTime.TotalMicroseconds, 1);
@@ -255,4 +324,11 @@ public sealed class Corpus
         {
         }
     }
+}
+
+internal enum RarityMode
+{
+    Off,
+    Sqrt,
+    Log,
 }

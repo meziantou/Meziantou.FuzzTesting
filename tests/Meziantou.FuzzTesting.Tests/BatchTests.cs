@@ -136,4 +136,46 @@ public sealed class CoverageTriageTests
         Assert.False(CoverageTriage.IsInterestingOrClear(map, virgin, owners, inputLength: 1));
         Assert.All(map, b => Assert.Equal(0, b));
     }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(20000)] // More chunks than the triage remembers: the whole map is scanned
+    public void KnownFeatures_CountTheHitEdges(int edgeCount)
+    {
+        var random = new Random(42);
+        var map = new byte[65536];
+        var edges = new HashSet<int>();
+        while (edges.Count < edgeCount)
+        {
+            edges.Add(random.Next(map.Length));
+        }
+
+        foreach (var edge in edges)
+        {
+            map[edge] = (byte)random.Next(1, 256);
+        }
+
+        var (virgin, owners) = CreateFeedback(map.Length, [.. edges.Select(edge => (edge, map[edge], 1))]);
+        var hits = new uint[map.Length];
+        var first = edges.First();
+        hits[first] = 5;
+        Assert.False(CoverageTriage.IsInterestingOrClear(map, virgin, owners, inputLength: 1, hits));
+        for (var i = 0; i < hits.Length; i++)
+        {
+            Assert.Equal(i == first ? 6u : edges.Contains(i) ? 1u : 0u, hits[i]);
+        }
+    }
+
+    [Fact]
+    public void InterestingInput_IsNotCounted()
+    {
+        // The engine processes it, and counts it
+        var map = new byte[65536];
+        map[100] = 1;
+        map[200] = 1;
+        var (virgin, owners) = CreateFeedback(map.Length, (100, 1, 1));
+        var hits = new uint[map.Length];
+        Assert.True(CoverageTriage.IsInterestingOrClear(map, virgin, owners, inputLength: 1, hits));
+        Assert.All(hits, h => Assert.Equal(0u, h));
+    }
 }

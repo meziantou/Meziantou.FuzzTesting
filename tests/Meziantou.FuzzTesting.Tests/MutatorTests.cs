@@ -24,6 +24,7 @@ public sealed class MutatorTests
         context.ManualDictionary.Add("manual"u8);
         context.CmpDictionary.Add("cmp\\word"u8);
         context.PersistentAutoDictionary.Add([0xFF, 0x00, 0xFF]);
+        context.LiteralDictionary.Add("literal"u8);
         var corpus = new Corpus(directory: null);
         corpus.Add([1, 2, 3, 4, 5], [1], TimeSpan.Zero, writeToDisk: false);
         corpus.Add("hello world"u8.ToArray(), [2], TimeSpan.Zero, writeToDisk: false);

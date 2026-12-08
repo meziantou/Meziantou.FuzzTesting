@@ -21,6 +21,11 @@ public sealed class MutationContext
     /// <summary>Operands of comparisons recorded by the cmp log on recent executions (libFuzzer's "table of recent compares").</summary>
     public WordDictionary CmpDictionary { get; } = new(maxCount: 1024);
 
+    /// <summary>The string and UTF-8 literals of the instrumented assemblies (see <see cref="LiteralExtractor"/>).</summary>
+    public WordDictionary LiteralDictionary { get; } = new(maxCount: LiteralDictionaryCapacity);
+
+    public const int LiteralDictionaryCapacity = 8192;
+
     /// <summary>Words that produced new coverage when inserted.</summary>
     public WordDictionary PersistentAutoDictionary { get; } = new(maxCount: 1024);
 
@@ -42,8 +47,9 @@ public sealed class MutationContext
     /// <summary>Picks a word from the non-empty dictionaries.</summary>
     public byte[]? PickWord()
     {
-        var dictionaries = new List<WordDictionary>(3);
+        var dictionaries = new List<WordDictionary>(4);
         if (ManualDictionary.Count > 0) dictionaries.Add(ManualDictionary);
+        if (LiteralDictionary.Count > 0) dictionaries.Add(LiteralDictionary);
         if (CmpDictionary.Count > 0) dictionaries.Add(CmpDictionary);
         if (PersistentAutoDictionary.Count > 0) dictionaries.Add(PersistentAutoDictionary);
         if (dictionaries.Count == 0)

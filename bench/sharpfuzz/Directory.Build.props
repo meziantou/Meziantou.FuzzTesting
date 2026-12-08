@@ -1,0 +1,3 @@
+<Project>
+  <!-- The harness is built in the container (see README.md), without the settings of the repository -->
+</Project>

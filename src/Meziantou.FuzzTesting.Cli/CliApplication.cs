@@ -29,6 +29,7 @@ internal sealed class CliApplication
     private readonly Option<int?> _stackSize = new("--stack-size") { Description = "Stack size of the thread running the target (e.g. 256KB, 1MB).", CustomParser = ValueParsers.ParseSizeKB };
     private readonly Option<string[]> _include = new("--include") { Description = "Assemblies to instrument in addition to the user code, such as dependencies (glob on the assembly name). Framework assemblies must be named explicitly (System.Text.Json, Microsoft.Extensions.*).", AllowMultipleArgumentsPerToken = true };
     private readonly Option<string[]> _exclude = new("--exclude") { Description = "Assemblies not to instrument (glob on the assembly name).", AllowMultipleArgumentsPerToken = true };
+    private readonly Option<bool> _verbose = new("--verbose", "-v") { Description = "Show more details, such as the list of the instrumented assemblies." };
 
     public CliApplication(TextWriter output, TextWriter error)
     {
@@ -162,6 +163,7 @@ internal sealed class CliApplication
         command.Options.Add(jobs);
         command.Options.Add(inProcess);
         command.Options.Add(batchSize);
+        command.Options.Add(_verbose);
         AddLimitOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
@@ -196,6 +198,7 @@ internal sealed class CliApplication
                 TargetName = targetName,
                 ProjectDirectory = GetProjectDirectory(parseResult),
                 OutputDirectory = parseResult.GetValue(output),
+                InstrumentationCacheDirectory = GetInstrumentationCacheDirectory(parseResult, parseResult.GetValue(output)),
                 CorpusDirectory = parseResult.GetValue(corpus),
                 CrashDirectory = parseResult.GetValue(crashes),
                 Instrumentation = instrumentation,
@@ -215,6 +218,7 @@ internal sealed class CliApplication
                 Jobs = jobCount == 0 ? Environment.ProcessorCount : jobCount,
                 InProcess = parseResult.GetValue(inProcess),
                 BatchSize = parseResult.GetValue(batchSize),
+                Verbose = parseResult.GetValue(_verbose),
                 Log = _output.WriteLine,
             };
 
@@ -427,6 +431,19 @@ internal sealed class CliApplication
         return File.Exists(path) ? Path.GetDirectoryName(path)! : path;
     }
 
+    /// <summary>
+    /// The instrumented assemblies are shared by the targets and commands of a project, in its working folder. With
+    /// --assembly, nothing is written out of the folders given on the command line: in the output of run (when set),
+    /// otherwise in the default working folder for run, and in a temporary folder for the other commands (null).
+    /// </summary>
+    private string? GetInstrumentationCacheDirectory(ParseResult parseResult, string? outputDirectory)
+    {
+        if (parseResult.GetValue(_assembly) is null)
+            return InstrumentationCache.GetProjectDirectory(GetProjectDirectory(parseResult));
+
+        return outputDirectory is null ? null : Path.Combine(Path.GetFullPath(outputDirectory), InstrumentationCache.FolderName);
+    }
+
     private Command CreateMinimizeCommand()
     {
         var input = new Argument<string>("input") { Description = "The input that makes the target crash." };
@@ -482,6 +499,7 @@ internal sealed class CliApplication
         command.Options.Add(output);
         command.Options.Add(_include);
         command.Options.Add(_exclude);
+        command.Options.Add(_verbose);
         AddLimitOptions(command);
         command.Arguments.Add(inputs);
 
@@ -500,6 +518,8 @@ internal sealed class CliApplication
                 Inputs = inputPaths,
                 OutputDirectory = outputDirectory,
                 Instrumentation = CreateInstrumentationOptions(parseResult, instrumentComparisons: false),
+                InstrumentationCacheDirectory = GetInstrumentationCacheDirectory(parseResult, outputDirectory: null),
+                Verbose = parseResult.GetValue(_verbose),
                 Timeout = parseResult.GetValue(_timeout),
                 MemoryLimitMB = parseResult.GetValue(_memoryLimit),
                 MallocLimitMB = parseResult.GetValue(_mallocLimit),
@@ -525,6 +545,7 @@ internal sealed class CliApplication
         command.Options.Add(output);
         command.Options.Add(_include);
         command.Options.Add(_exclude);
+        command.Options.Add(_verbose);
         AddLimitOptions(command);
         command.Arguments.Add(inputs);
 
@@ -538,6 +559,8 @@ internal sealed class CliApplication
                 Inputs = parseResult.GetValue(inputs) ?? [],
                 OutputDirectory = parseResult.GetValue(output),
                 Instrumentation = CreateInstrumentationOptions(parseResult, instrumentComparisons: false),
+                InstrumentationCacheDirectory = GetInstrumentationCacheDirectory(parseResult, outputDirectory: null),
+                Verbose = parseResult.GetValue(_verbose),
                 Timeout = parseResult.GetValue(_timeout),
                 MemoryLimitMB = parseResult.GetValue(_memoryLimit),
                 MallocLimitMB = parseResult.GetValue(_mallocLimit),

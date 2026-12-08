@@ -1,3 +1,4 @@
+using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
 using Samples.Targets;
 
@@ -634,7 +635,11 @@ public sealed class FuzzerTests : IDisposable
         Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
         Assert.True(result.Stats.Executions < 5_000, $"Found in {result.Stats.Executions} executions");
         Assert.Contains(_log, line => line.Contains("INFO: Concolic execution: enabled", StringComparison.Ordinal));
-        Assert.True(File.Exists(Path.Combine(_directory, "output", ".concolic", Path.GetFileName(_targetPath))));
+
+        // The coverage and concolic instrumentations are two snapshots of the cache
+        var snapshots = Directory.GetDirectories(Path.Combine(_directory, "output", ".instrumented"));
+        Assert.Equal(2, snapshots.Length);
+        Assert.All(snapshots, snapshot => Assert.True(File.Exists(Path.Combine(snapshot, Path.GetFileName(_targetPath)))));
     }
 
     [Fact]
@@ -717,6 +722,54 @@ public sealed class FuzzerTests : IDisposable
         // The working directory of the project is the default output
         Assert.Equal(FuzzProjectLayout.GetWorkingDirectory(_directory, "FuzzingTargets.MagicBytes"), result.OutputDirectory);
         Assert.Contains("*", File.ReadAllLines(Path.Combine(_directory, ".fuzz", ".gitignore")));
+    }
+
+    private FuzzerOptions CreateProjectOptions(string? target) => new()
+    {
+        TargetAssemblyPath = _targetPath,
+        TargetName = target,
+        ProjectDirectory = _directory,
+        MaxExecutions = 10,
+        UseCmpLog = false,
+        Log = line =>
+        {
+            lock (_log)
+            {
+                _log.Add(line);
+            }
+        },
+    };
+
+    [Fact]
+    public void TargetsOfProject_ShareInstrumentedAssemblies()
+    {
+        // Left by a previous version in the output of the target
+        var legacy = Path.Combine(FuzzProjectLayout.GetWorkingDirectory(_directory, "FuzzingTargets.NestedInts"), ".instrumented");
+        Directory.CreateDirectory(legacy);
+        File.WriteAllText(Path.Combine(legacy, ".fuzz-instrumentation-cache.json"), "{}");
+
+        Fuzzer.Run(CreateProjectOptions("MagicBytes"), TestContext.Current.CancellationToken);
+        Assert.Contains(_log, line => line.StartsWith("INFO: Instrumented 1 assemblies (0 from cache,", StringComparison.Ordinal));
+        _log.Clear();
+
+        var result = Fuzzer.Run(CreateProjectOptions("NestedInts"), TestContext.Current.CancellationToken);
+        Assert.Contains(_log, line => line.StartsWith("INFO: Instrumented 1 assemblies (1 from cache,", StringComparison.Ordinal));
+        Assert.DoesNotContain(_log, line => line.StartsWith("INFO:   ", StringComparison.Ordinal));
+
+        var snapshot = Assert.Single(Directory.GetDirectories(Path.Combine(_directory, ".fuzz", ".instrumented")));
+        Assert.True(File.Exists(Path.Combine(snapshot, Path.GetFileName(_targetPath))));
+        Assert.False(Directory.Exists(legacy));
+        Assert.False(Directory.Exists(Path.Combine(result.OutputDirectory, ".instrumented")));
+    }
+
+    [Theory]
+    [InlineData("Nope", "Fuzz target 'Nope' not found. Available targets: ")]
+    [InlineData(null, "contains several fuzz targets, select one")]
+    public void InvalidTargetName_FailsBeforeInstrumenting(string? target, string message)
+    {
+        var exception = Assert.Throws<FuzzTargetException>(() => Fuzzer.Create(CreateProjectOptions(target)));
+        Assert.Contains(message, exception.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(_directory, ".fuzz")));
     }
 
     [Fact]

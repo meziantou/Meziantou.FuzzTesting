@@ -19,8 +19,18 @@ public sealed class FuzzerOptions
     /// </summary>
     public string? ProjectDirectory { get; init; }
 
-    /// <summary>Directory for the corpus, crashes, statistics and instrumented assemblies. Defaults to <c>&lt;project&gt;/.fuzz/&lt;Type.Method&gt;</c>.</summary>
+    /// <summary>Directory for the corpus, crashes and statistics. Defaults to <c>&lt;project&gt;/.fuzz/&lt;Type.Method&gt;</c>.</summary>
     public string? OutputDirectory { get; init; }
+
+    /// <summary>
+    /// Directory of the instrumented assemblies, shared by the targets of the project and reused while the build output
+    /// and the instrumentation options don't change. Defaults to <c>&lt;project&gt;/.fuzz/.instrumented</c>, or
+    /// <c>&lt;output&gt;/.instrumented</c> when <see cref="OutputDirectory"/> is set and <see cref="ProjectDirectory"/> is not.
+    /// </summary>
+    public string? InstrumentationCacheDirectory { get; init; }
+
+    /// <summary>Log more details, such as the list of the instrumented assemblies.</summary>
+    public bool Verbose { get; init; }
 
     /// <summary>Directory of the corpus. Defaults to <c>&lt;output&gt;/corpus</c>. Existing files are used as seeds.</summary>
     public string? CorpusDirectory { get; init; }
@@ -138,6 +148,8 @@ public sealed class FuzzerOptions
             TargetName = TargetName,
             OutputDirectory = OutputDirectory,
             ProjectDirectory = ProjectDirectory,
+            InstrumentationCacheDirectory = InstrumentationCacheDirectory,
+            Verbose = Verbose,
             CorpusDirectory = CorpusDirectory,
             CrashDirectory = CrashDirectory,
             Instrument = Instrument,

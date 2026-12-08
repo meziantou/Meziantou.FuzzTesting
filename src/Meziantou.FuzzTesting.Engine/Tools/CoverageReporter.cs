@@ -13,7 +13,7 @@ public sealed class CoverageReporterOptions : TargetToolOptions
     /// <summary>The directory where <c>coverage.txt</c> and <c>coverage.html</c> are written. <see langword="null"/>: no files.</summary>
     public string? OutputDirectory { get; init; }
 
-    /// <summary>Directory for the instrumented assemblies. Defaults to a temporary directory.</summary>
+    /// <summary>Directory for the agent (and the instrumented assemblies without <see cref="TargetToolOptions.InstrumentationCacheDirectory"/>). Defaults to a temporary directory.</summary>
     public string? WorkDirectory { get; init; }
 
     /// <summary>The assemblies to instrument (<see cref="InstrumentationOptions.TraceBlocks"/> is always set).</summary>
@@ -176,6 +176,7 @@ public static class CoverageReporter
         var targetPath = options.GetTargetAssemblyPath();
         var files = InputFiles.Enumerate(options.Inputs);
 
+        FuzzTargetLister.Resolve(targetPath, options.TargetName, options.AgentPath);
         var ownWorkDirectory = options.WorkDirectory is null;
         var workDirectory = options.WorkDirectory ?? Directory.CreateTempSubdirectory("mzfz-cov-").FullName;
         try
@@ -187,10 +188,9 @@ public static class CoverageReporter
             foreach (var exclude in options.Instrumentation.Exclude)
                 instrumentation.Exclude.Add(exclude);
 
-            var instrumentedDirectory = Path.Combine(workDirectory, "instrumented");
-            var instrumentedPath = TargetInstrumentation.Instrument(targetPath, instrumentedDirectory, instrumentation, log);
+            using var instrumented = TargetInstrumentation.Instrument(targetPath, options.InstrumentationCacheDirectory ?? Path.Combine(workDirectory, "instrumented"), instrumentation, options.Verbose, log);
             var maxLength = files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), int.MaxValue / 2);
-            using var agent = AgentProcess.Start(options.CreateAgentOptions(instrumentedPath, Path.Combine(workDirectory, "agent"), maxLength, options.BlockTraceSize));
+            using var agent = AgentProcess.Start(options.CreateAgentOptions(instrumented.TargetPath, Path.Combine(workDirectory, "agent"), maxLength, options.BlockTraceSize));
             agent.Memory.BlockTrace.Clear();
 
             var crashes = 0;
@@ -207,7 +207,7 @@ public static class CoverageReporter
             {
                 InputCount = files.Count,
                 CrashCount = crashes,
-                Blocks = GetBlocks(instrumentedDirectory, agent.Memory.BlockTrace),
+                Blocks = GetBlocks(instrumented.Directory, agent.Memory.BlockTrace),
             };
 
             if (options.OutputDirectory is not null)

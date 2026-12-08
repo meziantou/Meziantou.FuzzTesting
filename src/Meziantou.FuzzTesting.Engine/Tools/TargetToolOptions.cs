@@ -27,6 +27,15 @@ public abstract class TargetToolOptions
     /// <summary>Receives progress and information messages.</summary>
     public Action<string>? Log { get; init; }
 
+    /// <summary>Log more details, such as the list of the instrumented assemblies.</summary>
+    public bool Verbose { get; init; }
+
+    /// <summary>
+    /// Directory of the instrumented assemblies, shared with the other commands and targets of the project (e.g.
+    /// <c>&lt;project&gt;/.fuzz/.instrumented</c>). Defaults to a temporary directory, deleted after the command.
+    /// </summary>
+    public string? InstrumentationCacheDirectory { get; init; }
+
     internal AgentProcessOptions CreateAgentOptions(string targetAssemblyPath, string? workDirectory, int maxInputLength, int blockTraceSize = 0) => new()
     {
         TargetAssemblyPath = targetAssemblyPath,
@@ -84,36 +93,57 @@ public static class InputFiles
 
 internal static class TargetInstrumentation
 {
-    /// <summary>Instruments the folder of the target into <paramref name="instrumentedDirectory"/> and returns the path of the instrumented target.</summary>
-    public static string Instrument(string targetPath, string instrumentedDirectory, InstrumentationOptions options, Action<string> log)
+    /// <summary>
+    /// Gets the folder of the target instrumented with <paramref name="options"/> from the cache in
+    /// <paramref name="cacheDirectory"/>, instrumenting it if needed (see <see cref="InstrumentationCache"/>), and logs a
+    /// summary. The list of the instrumented assemblies is logged when <paramref name="verbose"/> is set or when it changed.
+    /// </summary>
+    public static InstrumentedTarget Instrument(string targetPath, string cacheDirectory, InstrumentationOptions options, bool verbose, Action<string> log)
     {
         var watch = Stopwatch.StartNew();
-        var result = new AssemblyInstrumenter().InstrumentDirectory(Path.GetDirectoryName(targetPath)!, instrumentedDirectory, options, targetPath);
-        foreach (var warning in result.Warnings)
+        var result = InstrumentationCache.Acquire(cacheDirectory, targetPath, options, log);
+        var summary = result.Summary;
+        foreach (var warning in summary.Warnings)
         {
             log("WARNING: " + warning);
         }
 
-        log(string.Create(CultureInfo.InvariantCulture, $"INFO: Instrumented {result.InstrumentedAssemblies.Count} assemblies ({result.CachedAssemblies.Count} from cache, {result.BlockCount} blocks, {result.ComparisonCount} comparisons) in {watch.ElapsedMilliseconds}ms"));
-        foreach (var assembly in result.InstrumentedAssemblies.Concat(result.CachedAssemblies))
+        var count = summary.InstrumentedAssemblies.Count;
+        var line = string.Create(CultureInfo.InvariantCulture, $"INFO: Instrumented {count} assemblies ({(result.FromCache ? count : 0)} from cache, {summary.BlockCount} blocks, {summary.ComparisonCount} comparisons) in {watch.ElapsedMilliseconds}ms");
+        if (summary.HasDependencyManifest && summary.SkippedDependencies.Count > 0)
         {
-            log("INFO:   " + assembly);
+            line += string.Create(CultureInfo.InvariantCulture, $"; {summary.SkippedDependencies.Count} package assemblies not instrumented (use --include to add them{(verbose ? "" : ", -v to list them")})");
         }
 
-        if (result.DependencyManifestPath is null)
+        log(line);
+        if (verbose || result.AssemblySetChanged)
+        {
+            foreach (var assembly in summary.InstrumentedAssemblies.Order(StringComparer.Ordinal))
+            {
+                log("INFO:   " + assembly);
+            }
+        }
+
+        if (verbose)
+        {
+            foreach (var assembly in summary.SkippedDependencies.Order(StringComparer.Ordinal))
+            {
+                log("INFO:   " + assembly + " (package, not instrumented)");
+            }
+
+            log("INFO: Instrumented assemblies: " + result.Directory);
+        }
+
+        if (!summary.HasDependencyManifest)
         {
             log("INFO: no .deps.json file found for the target: all the assemblies but the framework are instrumented");
         }
-        else if (result.SkippedDependencies.Count > 0)
-        {
-            log(string.Create(CultureInfo.InvariantCulture, $"INFO: {result.SkippedDependencies.Count} package assemblies not instrumented (only user code is instrumented by default, use --include to add dependencies)"));
-        }
 
-        if (result.InstrumentedAssemblies.Count == 0 && result.CachedAssemblies.Count == 0)
+        if (count == 0)
         {
             log("WARNING: no assembly was instrumented. Check the include/exclude filters.");
         }
 
-        return Path.Combine(instrumentedDirectory, Path.GetFileName(targetPath));
+        return result;
     }
 }

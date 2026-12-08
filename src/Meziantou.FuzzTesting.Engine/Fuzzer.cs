@@ -94,6 +94,8 @@ public sealed class Fuzzer : IDisposable
     private readonly Queue<CorpusEntry> _concolicQueue = new();
     private PendingConcolic? _pendingConcolic;
     private readonly string? _concolicWarning;
+    private InstrumentedTarget? _instrumentedTarget;
+    private InstrumentedTarget? _concolicTarget;
     private readonly HashSet<string> _knownCorpusFiles = new(StringComparer.Ordinal);
     private TimeSpan _lastCorpusSync;
     private long _stageNewInputs;
@@ -118,8 +120,10 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        // The default output is named after the target (Type.Method): the targets are listed to find it from any name
-        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? FuzzProjectLayout.GetWorkingDirectory(options.ProjectDirectory ?? "", FuzzProjectLayout.ResolveTargetFolderName(targetPath, options.TargetName)));
+        // The targets are listed to report a wrong target name before instrumenting, and to name the default output after
+        // the target (Type.Method) from any name
+        var target = options.Instrument || options.OutputDirectory is null ? FuzzTargetLister.Resolve(targetPath, options.TargetName, options.AgentPath) : null;
+        _outputDirectory = Path.GetFullPath(options.OutputDirectory ?? FuzzProjectLayout.GetWorkingDirectory(options.ProjectDirectory ?? "", FuzzProjectLayout.GetTargetFolderName(target!.FullName)));
         _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
         _crashDirectory = Path.GetFullPath(options.CrashDirectory ?? Path.Combine(_outputDirectory, "crashes"));
         _statsPath = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? "fuzzer-stats.json" : string.Create(CultureInfo.InvariantCulture, $"fuzzer-stats-{options.WorkerIndex}.json"));
@@ -374,9 +378,29 @@ public sealed class Fuzzer : IDisposable
     {
         _agent.Dispose();
         _concolicAgent?.Dispose();
+        _instrumentedTarget?.Dispose();
+        _concolicTarget?.Dispose();
     }
 
-    private string InstrumentTarget(string targetPath) => TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".instrumented"), _options.Instrumentation, _log);
+    private string InstrumentTarget(string targetPath)
+    {
+        _instrumentedTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), _options.Instrumentation, _options.Verbose, _log);
+        return _instrumentedTarget.TargetPath;
+    }
+
+    /// <summary>The instrumented assemblies are shared by the targets of the project (see <see cref="FuzzerOptions.InstrumentationCacheDirectory"/>).</summary>
+    private string GetInstrumentationCacheDirectory()
+    {
+        var directory = _options.InstrumentationCacheDirectory is { } value ? Path.GetFullPath(value)
+            : _options.OutputDirectory is not null && _options.ProjectDirectory is null ? Path.Combine(_outputDirectory, InstrumentationCache.FolderName)
+            : InstrumentationCache.GetProjectDirectory(_options.ProjectDirectory ?? "");
+        if (_options.WorkerIndex == 0)
+        {
+            InstrumentationCache.DeleteLegacyDirectories(_outputDirectory);
+        }
+
+        return directory;
+    }
 
     /// <summary>
     /// Runs the work of the solver on a dedicated thread. On the thread pool, it may not start for a long time when the
@@ -1146,10 +1170,10 @@ public sealed class Fuzzer : IDisposable
             instrumentation.Exclude.Add(exclude);
         }
 
-        var symbolicTargetPath = TargetInstrumentation.Instrument(targetPath, Path.Combine(_outputDirectory, ".concolic"), instrumentation, _log);
+        _concolicTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), instrumentation, _options.Verbose, _log);
         var result = new AgentProcessOptions
         {
-            TargetAssemblyPath = symbolicTargetPath,
+            TargetAssemblyPath = _concolicTarget.TargetPath,
             TargetName = agentOptions.TargetName,
             AgentPath = agentOptions.AgentPath,
             WorkDirectory = agentOptions.WorkDirectory + "-concolic",

@@ -12,7 +12,7 @@ public sealed class CorpusMinimizerOptions : TargetToolOptions
     /// <summary>The directory where the selected inputs are written.</summary>
     public required string OutputDirectory { get; init; }
 
-    /// <summary>Directory for the instrumented assemblies. Defaults to a temporary directory.</summary>
+    /// <summary>Directory for the agent (and the instrumented assemblies without <see cref="TargetToolOptions.InstrumentationCacheDirectory"/>). Defaults to a temporary directory.</summary>
     public string? WorkDirectory { get; init; }
 
     public InstrumentationOptions Instrumentation { get; init; } = new() { InstrumentComparisons = false };
@@ -49,13 +49,14 @@ public static class CorpusMinimizer
         var outputDirectory = Path.GetFullPath(options.OutputDirectory);
         Directory.CreateDirectory(outputDirectory);
 
+        FuzzTargetLister.Resolve(targetPath, options.TargetName, options.AgentPath);
         var ownWorkDirectory = options.WorkDirectory is null;
         var workDirectory = options.WorkDirectory ?? Directory.CreateTempSubdirectory("mzfz-cmin-").FullName;
         try
         {
-            var instrumentedPath = TargetInstrumentation.Instrument(targetPath, Path.Combine(workDirectory, "instrumented"), options.Instrumentation, log);
+            using var instrumented = TargetInstrumentation.Instrument(targetPath, options.InstrumentationCacheDirectory ?? Path.Combine(workDirectory, "instrumented"), options.Instrumentation, options.Verbose, log);
             var maxLength = files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), int.MaxValue / 2);
-            using var agent = AgentProcess.Start(options.CreateAgentOptions(instrumentedPath, Path.Combine(workDirectory, "agent"), maxLength));
+            using var agent = AgentProcess.Start(options.CreateAgentOptions(instrumented.TargetPath, Path.Combine(workDirectory, "agent"), maxLength));
             var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
 
             // Run each distinct input once

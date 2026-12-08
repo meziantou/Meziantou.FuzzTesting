@@ -51,4 +51,10 @@ public enum FuzzInputReadKind : byte
 
     /// <summary>All the remaining bytes, decoded as a string.</summary>
     RemainingString,
+
+    /// <summary>
+    /// A <see cref="FlagsAttribute"/> enum value, stored as a bit mask in [Minimum, Maximum] (Minimum is 0, Maximum is 2^n - 1, or -1 for 64 bits)
+    /// where bit i selects the i-th distinct non-zero defined value. The value is the bitwise OR of the selected values.
+    /// </summary>
+    FlagsEnum,
 }

@@ -32,7 +32,7 @@ public sealed class CustomMutatorTests : IDisposable
         Timeout = TimeSpan.FromSeconds(10),
     });
 
-    private static bool IsSigned(ReadOnlySpan<byte> data) => data.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(data[^4..]) == ChecksumMutator.Hash(data[..^4]);
+    private static bool IsSigned(ReadOnlySpan<byte> data) => ChecksumMutator.IsSigned(data);
 
     private FuzzerOptions CreateOptions(string target, long maxExecutions) => new()
     {
@@ -124,7 +124,7 @@ public sealed class CustomMutatorTests : IDisposable
         {
             var result = new byte[payload.Length + 4];
             payload.CopyTo(result);
-            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(payload.Length), ChecksumMutator.Hash(payload));
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan(payload.Length), ChecksumMutator.Sign(payload));
             return result;
         }
     }

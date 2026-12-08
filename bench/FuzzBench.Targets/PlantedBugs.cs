@@ -48,8 +48,9 @@ public static class PlantedBugs
     }
 
     /// <summary>
-    /// A statement made of keywords found in a frozen dictionary (code of the framework: no comparison of the
-    /// keywords is visible to the fuzzer). The keywords are string literals of the target.
+    /// A statement made of keywords found in a frozen dictionary (the lookups are hooked: a missing key is compared with
+    /// keys of the dictionary). The progress through the sequence is not visible in the coverage: the same blocks count
+    /// the matches, so "begin into begin" has the features of "begin transaction".
     /// </summary>
     [FuzzTarget(MaxLength = 256)]
     public static void KeywordSequence(FuzzInput input)

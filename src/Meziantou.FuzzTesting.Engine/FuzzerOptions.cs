@@ -94,6 +94,12 @@ public sealed class FuzzerOptions
     /// </summary>
     public bool Concolic { get; init; }
 
+    /// <summary>
+    /// Start concolic execution when the coverage stalls (no new coverage in 200,000 executions, or in 2 minutes), when
+    /// <see cref="Concolic"/> is not set. Only the first worker of <see cref="Jobs"/> starts it.
+    /// </summary>
+    public bool AutoConcolic { get; init; } = true;
+
     /// <summary>Maximum number of mutations stacked on an input before it is replaced.</summary>
     public int MutationDepth { get; init; } = 5;
 
@@ -172,6 +178,7 @@ public sealed class FuzzerOptions
             Solver = Solver,
             SolverTimeout = SolverTimeout,
             Concolic = Concolic,
+            AutoConcolic = AutoConcolic,
             MutationDepth = MutationDepth,
             StatusInterval = StatusInterval,
             AgentPath = AgentPath,

@@ -116,6 +116,8 @@ public sealed class FuzzerStats
 
     /// <summary>Inputs from the concolic stage that were added to the corpus or crashed.</summary>
     public long ConcolicNewInputs { get; set; }
+    /// <summary>Concolic execution was started because the coverage stalled (<see cref="FuzzerOptions.AutoConcolic"/>).</summary>
+    public bool ConcolicAutoStarted { get; set; }
 
     /// <summary>The number of workers (<see cref="FuzzerOptions.Jobs"/>).</summary>
     public int Workers { get; set; } = 1;

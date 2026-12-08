@@ -124,6 +124,7 @@ internal static class ParallelFuzzer
             ConcolicTargets = stats.Sum(s => s.ConcolicTargets),
             ConcolicSolved = stats.Sum(s => s.ConcolicSolved),
             ConcolicNewInputs = stats.Sum(s => s.ConcolicNewInputs),
+            ConcolicAutoStarted = stats.Any(s => s.ConcolicAutoStarted),
             Workers = results.Length,
         };
 

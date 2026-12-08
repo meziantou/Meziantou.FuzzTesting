@@ -1,6 +1,10 @@
+using System.Formats.Cbor;
 using Acornima;
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
 using HtmlAgilityPack;
 using Markdig;
+using MessagePack;
 using Meziantou.FuzzTesting;
 using NuGet.Versioning;
 using Tomlyn.Parsing;
@@ -106,6 +110,86 @@ public static class LibraryTargets
 
             if (NuGetVersion.TryParse(text, out var version))
                 _ = version.ToFullString();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    // Binary formats: lengths, offsets and tags read from the input (input-to-state, the solver and concolic execution)
+
+    /// <summary>Protocol Buffers: a <c>Struct</c> (maps of values, recursively), then its JSON form.</summary>
+    [FuzzTarget(MaxLength = 1024)]
+    public static void Protobuf(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            var value = Struct.Parser.ParseFrom(data);
+            _ = JsonFormatter.Default.Format(value);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>CBOR, every value read with its type (System.Formats.Cbor).</summary>
+    [FuzzTarget(MaxLength = 1024)]
+    public static void Cbor(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            var reader = new CborReader(data.ToArray(), CborConformanceMode.Lax, allowMultipleRootLevelValues: true);
+            for (var steps = 0; steps < 10_000; steps++)
+            {
+                switch (reader.PeekState())
+                {
+                    case CborReaderState.Finished: return;
+                    case CborReaderState.StartArray: _ = reader.ReadStartArray(); break;
+                    case CborReaderState.EndArray: reader.ReadEndArray(); break;
+                    case CborReaderState.StartMap: _ = reader.ReadStartMap(); break;
+                    case CborReaderState.EndMap: reader.ReadEndMap(); break;
+                    case CborReaderState.UnsignedInteger: _ = reader.ReadUInt64(); break;
+                    case CborReaderState.NegativeInteger: _ = reader.ReadCborNegativeIntegerRepresentation(); break;
+                    case CborReaderState.ByteString: _ = reader.ReadByteString(); break;
+                    case CborReaderState.TextString: _ = reader.ReadTextString(); break;
+                    case CborReaderState.StartIndefiniteLengthByteString: reader.ReadStartIndefiniteLengthByteString(); break;
+                    case CborReaderState.EndIndefiniteLengthByteString: reader.ReadEndIndefiniteLengthByteString(); break;
+                    case CborReaderState.StartIndefiniteLengthTextString: reader.ReadStartIndefiniteLengthTextString(); break;
+                    case CborReaderState.EndIndefiniteLengthTextString: reader.ReadEndIndefiniteLengthTextString(); break;
+                    case CborReaderState.Tag:
+                        var tag = reader.PeekTag();
+                        if (tag == CborTag.DateTimeString)
+                            _ = reader.ReadDateTimeOffset();
+                        else if (tag is CborTag.UnsignedBigNum or CborTag.NegativeBigNum)
+                            _ = reader.ReadBigInteger();
+                        else if (tag == CborTag.DecimalFraction)
+                            _ = reader.ReadDecimal();
+                        else
+                            _ = reader.ReadTag();
+                        break;
+                    case CborReaderState.HalfPrecisionFloat: _ = reader.ReadHalf(); break;
+                    case CborReaderState.SinglePrecisionFloat: _ = reader.ReadSingle(); break;
+                    case CborReaderState.DoublePrecisionFloat: _ = reader.ReadDouble(); break;
+                    case CborReaderState.Null or CborReaderState.Undefined or CborReaderState.SimpleValue: _ = reader.ReadSimpleValue(); break;
+                    case CborReaderState.Boolean: _ = reader.ReadBoolean(); break;
+                    default: reader.SkipValue(); break;
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static readonly MessagePackSerializerOptions MessagePackOptions = MessagePackSerializerOptions.Standard.WithSecurity(MessagePackSecurity.UntrustedData);
+
+    /// <summary>MessagePack, deserialized to dictionaries, arrays and primitive values.</summary>
+    [FuzzTarget(MaxLength = 1024)]
+    public static void MessagePack(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            _ = MessagePackSerializer.Deserialize<object>(data.ToArray(), MessagePackOptions);
         }
         catch (Exception)
         {

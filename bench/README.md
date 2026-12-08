@@ -6,7 +6,7 @@ Measures whether a change of the fuzzing strategies (mutations, scheduling, solv
 
 [`benchmark.json`](benchmark.json) lists the targets of [`FuzzBench.Targets`](FuzzBench.Targets) (the name doesn't start with `Meziantou.FuzzTesting`, whose assemblies are never instrumented):
 
-- **Coverage targets** (`LibraryTargets`): open-source parsers (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning), instrumented with `--include`. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
+- **Coverage targets** (`LibraryTargets`): open-source parsers, of text formats (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning) and binary formats (Google.Protobuf, System.Formats.Cbor, MessagePack), instrumented with `--include`. The assemblies of the shared framework (`System.Formats.Asn1`, `System.Reflection.Metadata`) can't be instrumented: the runtime loads its own. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
 - **Bug targets** (`PlantedBugs`): a bug behind a condition that each strategy of the fuzzer is meant to solve: a magic string compared in pieces (`Version`), a sequence of keywords found in a hash table (`KeywordSequence`), conditions in several sections of a file (`Ini`), a property of a nested JSON object with a seed (`JsonProperty`), a checksum (`Checksum`), affine conditions on bytes (`AffineBytes`), two equations on two integers (`CoupledEquations`). The score is the number of executions to find the bug, at most the budget of the target.
 
 A fixed number of executions, rather than a duration, makes the results independent of the load of the machine. The executions per second are reported, but they depend on the load.
@@ -37,17 +37,23 @@ The results are in `bench/results/<date>` (not committed): `results.json`, `repo
 - The coverage table shows the median of the seeds, the range, and the ratio with the baseline. The summary gives the geometric mean of the ratios and counts the targets better or worse by more than 2 %: differences smaller than that are usually noise with 5 seeds.
 - The bug table shows how many seeds found the bug and the median of the executions to find it (∞ when fewer than half the seeds found it). A target is found faster or slower when the median differs by 1.5× or more.
 
+## In pull requests
+
+The [Benchmark workflow](../.github/workflows/benchmark.yml) runs on the pull requests that change the engine, the agent, the instrumentation, the runtime or the benchmark: it compares the pull request with its base branch, with a tenth of the executions and 3 seeds, and writes the report in the summary of the run (and as an artifact). It never fails: on a shared runner the results vary too much to decide, they show what to measure with the full benchmark. It can also be run by hand (`workflow_dispatch`), with another base and scale.
+
 ## Experiment switches
 
-To compare strategies without rebuilding, the engine reads this environment variable (pass it with `env:`). It is meant for the benchmark, not for users. The options of `dotnet fuzz run` are compared the same way: `--config "default=worktree" --config "literals=worktree --literals"`.
+To compare strategies without rebuilding, the engine reads these environment variables (pass them with `env:`). They are meant for the benchmark, not for users. The options of `dotnet fuzz run` are compared the same way: `--config "default=worktree" --config "literals=worktree --literals"`.
 
 | Variable | Values |
 | --- | --- |
 | `MEZIANTOU_FUZZ_RARITY` | `sqrt` (default), `log`, `off`: the weight of the corpus entries that reach rare edges |
+| `MEZIANTOU_FUZZ_MUTATORS` | `uniform`: choose the mutators uniformly, instead of by their rate of success |
+| `MEZIANTOU_FUZZ_MUTANT_I2S` | `off`: input-to-state only on the new corpus entries (not on the sampled mutants, nor the second replacement) |
 
 ## Results
 
-macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, December 2026.
+macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, December 2026. Each change is measured against the version before it, or with its experiment switch.
 
 | Change | Coverage (geometric mean) | Planted bugs |
 | --- | --- | --- |
@@ -55,7 +61,10 @@ macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, Decem
 | Rare-edge scheduling (`log`) | Similar to `sqrt`, with more variance | No difference |
 | Literal dictionary (`--literals`, off by default) | +0.2 % (JavaScript +5 %, HTML −2 %) | `Version` found about 2× slower |
 | `--concolic` | −0.3 % (noise), 7 % fewer executions per second | `CoupledEquations` found on 5/5 seeds in ~2,000 executions (never without it) |
+| Adaptive mutator scheduling | +5 % (against the same build with uniform choices: −1.0 % against `main`, +3.9 % with it) | No difference |
+| Input-to-state on mutants, second replacement | No difference; 6 % fewer executions per second | `Checksum` found on 3/5 seeds (0/5 without it); `JsonProperty` in ~360 executions instead of ~160 |
+| Concolic execution started when the coverage stalls | No difference | `CoupledEquations` found on 5/5 seeds after ~207,000 executions (never without `--concolic` before) |
 
-`KeywordSequence` and `Ini` are not found by any configuration in 2,000,000 executions: the progress through the keywords is not visible in the coverage (the same block is hit, through a hash table of the framework, which is not instrumented). They are left as goals.
+`KeywordSequence` and `Ini` are not found by any configuration in 2,000,000 executions. In `KeywordSequence`, the progress through the keywords is not visible in the coverage: the same blocks count the matches, so `begin into begin` has the features of `begin transaction`. In `Ini`, the last condition combines values of two sections, and an input that has both brings no new coverage until the values are right. They are left as goals.
 
 [SharpFuzz comparison](sharpfuzz/README.md): the same targets with SharpFuzz and libFuzzer, in a Linux container.

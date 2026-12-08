@@ -36,7 +36,25 @@ public sealed class Fuzzer : IDisposable
     // A comparison (site and operands) is used by input-to-state for at most this number of entries: the inputs found by
     // input-to-state have the same comparisons as their parent, and would otherwise give the same candidates forever
     private const int MaxInputToStateComparisonUses = 4;
+
+    // Input-to-state also runs on some of the mutated inputs whose comparisons are sampled, even when they find no new
+    // coverage: a value that the coverage doesn't see (a key that is not found, a field compared at the end) is replaced
+    // in the mutant, which may already have the other parts of the condition. At most this number of candidates per
+    // mutant, and this number of mutants waiting (the oldest are dropped).
+    private const int MaxMutantInputToStateCandidates = 32;
+    private const int MaxMutantInputToStateQueueLength = 64;
+
+    // After input-to-state on a corpus entry, this number of its candidates that found nothing run again with the
+    // comparison log, and are queued as mutants: a second replacement can then satisfy a check that depends on the first
+    // one, like a checksum over a field the first replacement changed (the repair of RedQueen)
+    private const int SecondOrderInputToStateCandidates = 8;
     private const long SolverCheckInterval = 1_000;
+
+    // AutoConcolic: the coverage stalls after this number of executions, or this duration (with a minimum of executions),
+    // without new coverage
+    private const long AutoConcolicStallExecutions = 200_000;
+    private const long AutoConcolicMinimumStallExecutions = 1_000;
+    private static readonly TimeSpan AutoConcolicStallTime = TimeSpan.FromMinutes(2);
     private const string InputToStateStage = "I2S";
     private const string SolverStage = "SOLVE";
     private const string ConcolicStage = "CONCOLIC";
@@ -88,6 +106,10 @@ public sealed class Fuzzer : IDisposable
     private FuzzerStopReason? _stopReason;
     private CancellationToken _cancellationToken;
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
+    private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons)> _mutantInputToStateQueue = new();
+
+    // Experiment switch of the benchmark (bench/README.md): input-to-state only on the new corpus entries
+    private static readonly bool MutantInputToState = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTANT_I2S") != "off";
     private readonly Dictionary<ulong, int> _inputToStateComparisonUses = [];
     private string? _stage;
     private readonly IConstraintSolver? _solver;
@@ -96,7 +118,10 @@ public sealed class Fuzzer : IDisposable
     private PendingSolve? _pendingSolve;
     private long _nextSolverCheck;
     private ConcolicExplorer? _concolicExplorer;
-    private readonly AgentProcessOptions? _concolicAgentOptions;
+
+    // AutoConcolic: what is needed to start concolic execution when the coverage stalls
+    private (string TargetPath, AgentProcessOptions AgentOptions)? _autoConcolic;
+    private AgentProcessOptions? _concolicAgentOptions;
     private AgentProcess? _concolicAgent;
     private readonly Queue<CorpusEntry> _concolicQueue = new();
     private PendingConcolic? _pendingConcolic;
@@ -187,6 +212,10 @@ public sealed class Fuzzer : IDisposable
                 _concolicExplorer = new ConcolicExplorer();
             }
         }
+        else if (options.AutoConcolic && _solver is not null && options.Instrument && options.WorkerIndex == 0)
+        {
+            _autoConcolic = (originalTargetPath, agentOptions);
+        }
 
         if (options.InProcess)
         {
@@ -233,7 +262,7 @@ public sealed class Fuzzer : IDisposable
                 LoadLiterals(context.LiteralDictionary, _instrumentedTarget);
             }
 
-            _dispatcher = new MutationDispatcher(context);
+            _dispatcher = new MutationDispatcher(context) { Adaptive = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTATORS") != "uniform" };
         }
         catch
         {
@@ -373,6 +402,11 @@ public sealed class Fuzzer : IDisposable
         if (_branchSolver is not null)
         {
             LogSolverSummary();
+            if (_options.Verbose && _dispatcher is not null)
+            {
+                var weights = _dispatcher.GetProbabilities().OrderByDescending(m => m.Probability).Select(m => string.Create(CultureInfo.InvariantCulture, $"{m.Name} {m.Probability:P0}"));
+                _log("INFO: Mutators: " + string.Join(", ", weights));
+            }
         }
 
         if (_concolicExplorer is not null)
@@ -641,6 +675,18 @@ public sealed class Fuzzer : IDisposable
             return;
         }
 
+        if (_mutantInputToStateQueue.Count > 0 && _stats.InputToStateExecutions <= _executions * InputToStateBudget)
+        {
+            var pending = _mutantInputToStateQueue.Dequeue();
+            RunInputToState(pending.Parent, pending.Data, readLog: null, pending.Comparisons, MaxMutantInputToStateCandidates);
+            return;
+        }
+
+        if (_autoConcolic is not null && IsCoverageStalled())
+        {
+            StartAutoConcolic();
+        }
+
         if (_concolicExplorer is not null && RunConcolic())
             return;
 
@@ -766,7 +812,7 @@ public sealed class Fuzzer : IDisposable
         if (_batchItems.Count == 0)
             return false;
 
-        var batch = ExecuteBatch(agent, _batchItems.Count);
+        var batch = ExecuteBatch(agent, _batchItems.Count, _batchItems[0].Parent);
         if (!batch.NeedsProcessing)
             return true;
 
@@ -797,7 +843,7 @@ public sealed class Fuzzer : IDisposable
     /// <see cref="RunAndProcess"/> and counts the executions. The input at the returned index still has to be processed
     /// (<see cref="ProcessResult"/>, which counts it) when <see cref="BatchResult.NeedsProcessing"/> is set.
     /// </summary>
-    private BatchResult ExecuteBatch(AgentProcess agent, int count)
+    private BatchResult ExecuteBatch(AgentProcess agent, int count, CorpusEntry? firstInputParent = null)
     {
         // Sample the comparisons once per CmpLogSampleInterval executions (on the first input)
         var sampleCmpLog = _options.UseCmpLog && _executions / CmpLogSampleInterval != (_executions + count) / CmpLogSampleInterval;
@@ -813,6 +859,12 @@ public sealed class Fuzzer : IDisposable
             var log = ReadCmpLog();
             _branchSolver?.Observe(log, entry: null);
             CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, log);
+
+            // The comparisons are those of the first input: when it found nothing, it is a mutant for input-to-state
+            if (batch.Index > 0 || !batch.NeedsProcessing)
+            {
+                EnqueueMutantInputToState(firstInputParent, agent.Memory.GetBatchInput(0), log);
+            }
         }
 
         // The inputs before the index ran without finding anything
@@ -850,9 +902,11 @@ public sealed class Fuzzer : IDisposable
             return null;
         }
 
+        List<CmpLogEntry>? sampledLog = null;
         if (sampleCmpLog || comparisons is not null)
         {
             var log = ReadCmpLog();
+            sampledLog = sampleCmpLog ? log : null;
             comparisons?.AddRange(log);
             _branchSolver?.Observe(log, entry: null);
             if (sampleCmpLog)
@@ -864,11 +918,11 @@ public sealed class Fuzzer : IDisposable
         var features = _agent.TakeCoverageFeatures(_feedback);
         CountEdgeHits(features);
         var isNew = _feedback.HasNewFeatures(features);
-        if (!isNew && !_corpus.IsSmallerThanOwner(features, data.Length))
+        if ((!isNew && !_corpus.IsSmallerThanOwner(features, data.Length)) || (!isNew && _corpus.Contains(data)))
+        {
+            EnqueueMutantInputToState(parent, data, sampledLog);
             return false;
-
-        if (!isNew && _corpus.Contains(data))
-            return false;
+        }
 
         var newFeatureCount = _feedback.Add(features);
         _agent.PublishFeatures(CollectionsMarshal.AsSpan(features), data.Length);
@@ -885,10 +939,14 @@ public sealed class Fuzzer : IDisposable
                 _corpus.InvalidateWeights();
             }
 
-            var word = _dispatcher.Context.LastDictionaryWord;
-            if (word is not null && !isSeed && _stage is null)
+            if (!isSeed && _stage is null)
             {
-                _dispatcher.Context.PersistentAutoDictionary.Add(word);
+                _dispatcher.RecordSuccess();
+                var word = _dispatcher.Context.LastDictionaryWord;
+                if (word is not null)
+                {
+                    _dispatcher.Context.PersistentAutoDictionary.Add(word);
+                }
             }
         }
 
@@ -975,6 +1033,26 @@ public sealed class Fuzzer : IDisposable
         _inputToStateQueue.Enqueue((entry, selected));
     }
 
+    /// <summary>Queues a mutated input that found nothing, with its sampled comparisons, for input-to-state.</summary>
+    private void EnqueueMutantInputToState(CorpusEntry? parent, ReadOnlySpan<byte> data, List<CmpLogEntry>? comparisons)
+    {
+        // Not for the inputs of input-to-state itself (their comparisons are those of the entry), nor without a parent
+        if (parent is null || comparisons is null || comparisons.Count == 0 || _stage is not null || !MutantInputToState)
+            return;
+
+        QueueMutantInputToState(parent, data.ToArray(), comparisons);
+    }
+
+    private void QueueMutantInputToState(CorpusEntry parent, byte[] data, List<CmpLogEntry> comparisons)
+    {
+        if (_mutantInputToStateQueue.Count >= MaxMutantInputToStateQueueLength)
+        {
+            _mutantInputToStateQueue.Dequeue();
+        }
+
+        _mutantInputToStateQueue.Enqueue((parent, data, comparisons));
+    }
+
     /// <summary>Identifies a comparison by its site and its operands (FNV-1a).</summary>
     private static ulong GetComparisonKey(CmpLogEntry comparison)
     {
@@ -1007,8 +1085,15 @@ public sealed class Fuzzer : IDisposable
 
     /// <summary>Replaces the operands of comparisons that come from the input by the other operand.</summary>
     private void RunInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
+        => RunInputToState(entry, entry.Data, entry.ReadLog, comparisons, MaxInputToStateCandidates);
+
+    /// <summary>
+    /// Replaces the operands of comparisons that come from <paramref name="data"/> (the data of <paramref name="entry"/>, or
+    /// a mutant of it) by the other operand.
+    /// </summary>
+    private void RunInputToState(CorpusEntry entry, byte[] data, FuzzInputRead[]? readLog, List<CmpLogEntry> comparisons, int maxCandidates)
     {
-        var candidates = InputToState.GetCandidates(entry.Data, comparisons, entry.ReadLog, _maxLength, MaxInputToStateCandidates);
+        var candidates = InputToState.GetCandidates(data, comparisons, readLog, _maxLength, maxCandidates);
         _stage = InputToStateStage;
         try
         {
@@ -1025,10 +1110,36 @@ public sealed class Fuzzer : IDisposable
                 _stats.InputToStateExecutions++;
                 RunAndProcess(candidates[next++], entry, isSeed: false);
             }
+
+            if (maxCandidates == MaxInputToStateCandidates && MutantInputToState)
+            {
+                QueueSecondOrderInputToState(entry, candidates);
+            }
         }
         finally
         {
             _stage = null;
+        }
+    }
+
+    /// <summary>Runs some candidates of input-to-state again with the comparison log, and queues them as mutants.</summary>
+    private void QueueSecondOrderInputToState(CorpusEntry entry, List<byte[]> candidates)
+    {
+        for (var i = 0; i < SecondOrderInputToStateCandidates && candidates.Count > 0 && !ShouldStop(); i++)
+        {
+            // The candidates follow the order of the comparisons: the last ones come from the deepest comparisons of the
+            // execution, the frontier (e.g. a magic value checked after a checksum). Half of them, then random ones.
+            var index = i < SecondOrderInputToStateCandidates / 2 ? candidates.Count - 1 : _random.Next(candidates.Count);
+            var candidate = candidates[index];
+            candidates[index] = candidates[^1];
+            candidates.RemoveAt(candidates.Count - 1);
+
+            var comparisons = new List<CmpLogEntry>();
+            _stats.InputToStateExecutions++;
+            if (RunAndProcess(candidate, entry, isSeed: false, comparisons) == false && comparisons.Count > 0)
+            {
+                QueueMutantInputToState(entry, candidate, comparisons);
+            }
         }
     }
 
@@ -1318,6 +1429,38 @@ public sealed class Fuzzer : IDisposable
     /// Runs the inputs found by the pending concolic query, or traces the next corpus entry and starts solving its
     /// branches in the background. Returns <see langword="false"/> when there is nothing to do.
     /// </summary>
+    private bool IsCoverageStalled()
+    {
+        var executions = _executions - _lastNewCoverageExecution;
+        return executions >= AutoConcolicStallExecutions
+            || (executions >= AutoConcolicMinimumStallExecutions && _stopwatch.Elapsed - _lastNewCoverageTime >= AutoConcolicStallTime);
+    }
+
+    /// <summary>Starts concolic execution on the whole corpus, when the coverage stalls (<see cref="FuzzerOptions.AutoConcolic"/>).</summary>
+    private void StartAutoConcolic()
+    {
+        var (targetPath, agentOptions) = _autoConcolic!.Value;
+        _autoConcolic = null;
+        try
+        {
+            _concolicAgentOptions = CreateConcolicAgentOptions(targetPath, agentOptions);
+        }
+        catch (Exception ex) when (ex is FuzzerException or IOException or InvalidOperationException or BadImageFormatException)
+        {
+            _log("WARNING: concolic execution can't start: " + ex.Message);
+            return;
+        }
+
+        _concolicExplorer = new ConcolicExplorer();
+        foreach (var entry in _corpus.Entries)
+        {
+            _concolicQueue.Enqueue(entry);
+        }
+
+        _stats.ConcolicAutoStarted = true;
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic execution: started, no new coverage in {_executions - _lastNewCoverageExecution:N0} executions (--no-auto-concolic to disable)"));
+    }
+
     private bool RunConcolic()
     {
         if (_pendingConcolic is { } pending)

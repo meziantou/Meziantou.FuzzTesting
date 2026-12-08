@@ -712,6 +712,52 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void Checksum_IsFound_ByRepairingTheChecksum()
+    {
+        // Input-to-state writes "BUG" in the payload, then a second replacement writes the hash the target computed over it
+        var options = CreateOptions("MutatorTargets.RepairableChecksum", maxExecutions: 50_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            AutoConcolic = false,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the bug behind the checksum", Assert.Single(result.Crashes).Crash.Message);
+    }
+
+    [Fact]
+    public void CoupledEquations_IsFound_WhenTheCoverageStalls()
+    {
+        // Concolic execution starts by itself once no new coverage was found in 200,000 executions
+        var options = CreateConcolicOptions(concolic: false);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = 600_000,
+            MaxTime = options.MaxTime,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.True(result.Stats.ConcolicAutoStarted);
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+        Assert.Contains(_log, line => line.Contains("INFO: Concolic execution: started", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void CoupledEquations_IsNotFound_WithoutConcolicExecution()
     {
         var result = Fuzzer.Run(CreateConcolicOptions(concolic: false), TestContext.Current.CancellationToken);

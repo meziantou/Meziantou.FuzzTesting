@@ -1,0 +1,76 @@
+name: Benchmark
+
+# Compares the fuzzer of a pull request with its base branch on the targets of bench/benchmark.json (a tenth of the
+# executions, 3 seeds), and writes the report in the summary of the run. Informational: it never fails on a regression,
+# the results of a shared runner vary too much for that. Run the full benchmark locally to decide (bench/README.md).
+on:
+  pull_request:
+    paths:
+      - 'src/Meziantou.FuzzTesting.Agent/**'
+      - 'src/Meziantou.FuzzTesting.Core/**'
+      - 'src/Meziantou.FuzzTesting.Engine/**'
+      - 'src/Meziantou.FuzzTesting.Instrumentation/**'
+      - 'src/Meziantou.FuzzTesting.Runtime/**'
+      - 'src/Meziantou.FuzzTesting.Solver/**'
+      - 'bench/**'
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'The ref to compare with'
+        default: 'main'
+      scale:
+        description: 'Multiplies the executions of each target'
+        default: '0.1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the base ref is built from a git worktree
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      - name: Build the benchmark
+        run: dotnet build bench/Meziantou.FuzzTesting.Bench --configuration Release
+
+      - name: Run
+        env:
+          BASE_REF: ${{ github.base_ref || inputs.base || 'main' }}
+          SCALE: ${{ inputs.scale || '0.1' }}
+        run: >
+          dotnet bench/Meziantou.FuzzTesting.Bench/bin/Release/net10.0/Meziantou.FuzzTesting.Bench.dll run
+          --config "base=git:origin/$BASE_REF"
+          --config "head=worktree"
+          --seeds 3 --parallel 2 --scale "$SCALE" --output bench-results
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f bench-results/report.md ]; then cat bench-results/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark
+          path: |
+            bench-results/results.json
+            bench-results/report.md
+          if-no-files-found: ignore

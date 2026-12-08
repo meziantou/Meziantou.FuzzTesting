@@ -164,7 +164,7 @@ Comparisons are instrumented, so the constants the target compares with (`== "ad
 
 ## Custom mutators
 
-The built-in mutations change bytes, and the comparison feedback and the solver fix the values the target compares. Some formats defeat them: a checksum or a signature over the data, a compressed or encrypted payload, a grammar where almost every random change is a syntax error. A custom mutator knows the format and produces valid inputs, like libFuzzer's `LLVMFuzzerCustomMutator`. Implement `IFuzzMutator` and register it with `[FuzzMutator]`:
+The built-in mutations change bytes, and the comparison feedback and the solver fix the values the target compares, including a checksum stored in the input and compared with the one the target computes (input-to-state replaces it). Some formats defeat them: a signature or a checksum that is not compared as such (e.g. used as a key), a compressed or encrypted payload, a grammar where almost every random change is a syntax error. A custom mutator knows the format and produces valid inputs, like libFuzzer's `LLVMFuzzerCustomMutator`. Implement `IFuzzMutator` and register it with `[FuzzMutator]`:
 
 ```csharp
 [FuzzTarget(MaxLength = 1024)]

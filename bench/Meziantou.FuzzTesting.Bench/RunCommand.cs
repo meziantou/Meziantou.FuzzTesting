@@ -157,7 +157,9 @@ internal static partial class RunCommand
             if (!File.Exists(config.CliPath))
             {
                 Console.WriteLine($"{config.Name}: building the CLI of {reference} ({sha[..7]})");
-                var checkout = Path.Combine(Path.GetTempPath(), "meziantou-fuzz-bench", sha);
+                // Without symbolic links (macOS: /var is a link to /private/var): the build of the CLI fails in a path that
+                // contains one (the references of the CLI are not found)
+                var checkout = Path.Combine(ResolveLinks(Path.GetTempPath()), "meziantou-fuzz-bench", sha);
                 if (Directory.Exists(checkout))
                 {
                     await ProcessRunner.RunAsync("git", ["worktree", "remove", "--force", checkout], root);
@@ -186,6 +188,24 @@ internal static partial class RunCommand
             if (!File.Exists(config.CliPath))
                 throw new BenchException($"{config.Name}: '{config.CliPath}' doesn't exist");
         }
+    }
+
+    /// <summary>Returns the path with the symbolic links of its directories resolved.</summary>
+    private static string ResolveLinks(string path)
+    {
+        var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        var root = Path.GetPathRoot(full)!;
+        var result = root;
+        foreach (var segment in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            result = Path.Combine(result, segment);
+            if (new DirectoryInfo(result).ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                result = target.FullName;
+            }
+        }
+
+        return result;
     }
 
     private static async Task BuildCliAsync(string root, string destination)

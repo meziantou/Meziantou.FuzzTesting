@@ -49,6 +49,40 @@ public sealed class CoverageFeedbackTests
         Assert.Equal(expected, feedback.GetFeatures(map));
     }
 
+    [Theory]
+    [InlineData(1000, 0.01)]
+    [InlineData(1000, 0.5)]
+    [InlineData(65536, 0.001)]
+    [InlineData(65536, 1)]
+    [InlineData(63, 0.5)]
+    public void GetFeaturesAndClear_MatchesGetFeatures_AndClearsTheMap(int size, double density)
+    {
+        var random = new Random(42);
+        var map = new byte[size];
+        for (var i = 0; i < map.Length; i++)
+        {
+            if (random.NextDouble() < density)
+            {
+                map[i] = (byte)random.Next(1, 256);
+            }
+        }
+
+        var expected = new List<int>();
+        for (var i = 0; i < map.Length; i++)
+        {
+            if (map[i] != 0)
+            {
+                expected.Add((i << 3) | CoverageFeedback.GetBucket(map[i]));
+            }
+        }
+
+        var feedback = new CoverageFeedback(size);
+        Assert.Equal(expected, feedback.GetFeatures(map));
+        Assert.Equal(expected, feedback.GetFeaturesAndClear(map));
+        Assert.All(map, b => Assert.Equal(0, b));
+        Assert.Empty(feedback.GetFeaturesAndClear(map));
+    }
+
     [Fact]
     public void Add_TracksNewFeatures()
     {

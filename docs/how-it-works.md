@@ -15,13 +15,29 @@ dotnet fuzz (engine)                                  agent process
 
 The engine never runs the code under test. It starts an **agent** process (`dotnet Meziantou.FuzzTesting.Agent.dll`, with the runtime version of the target), which loads the instrumented assemblies in its own `AssemblyLoadContext` and runs the target in a loop:
 
-1. the engine writes the input into the shared memory and sends `Run` on a named pipe;
-2. the agent clears the coverage map and the logs, decodes the parameters from the input, and calls the target on a dedicated thread with the configured stack size;
-3. the agent answers `Done` (success, ignored exception, or the exception with its stack trace) on the pipe. The stdout and stderr of the agent are captured for the crash reports.
+1. the engine writes the input into the shared memory, clears the coverage map, and increments the request sequence of the control block;
+2. the agent clears the logs, decodes the parameters from the input, and calls the target on a dedicated thread with the configured stack size;
+3. the agent writes the result into the control block (success or ignored exception) and increments the response sequence. A result with a message (an exception with its stack trace, a large allocation) is sent on the named pipe first. The stdout and stderr of the agent are captured for the crash reports.
 
-The shared memory is a memory-mapped file in the work directory (named mappings don't exist on Linux and macOS). It contains a header with the protocol version and the offsets, the input, the coverage map (64 KiB), the comparison log, the read log, and the block trace used by `coverage`.
+The two processes hand executions over through the shared memory, without a system call when both are busy: each side spins for a short time (200 µs) waiting for the sequence of the other, then blocks on the pipe after setting a flag that asks the other side to wake it up with a message. For a fast target, the latency of waking up a blocked thread was most of the cost of an execution: spinning makes fuzzing several times faster. Spinning uses a core per process, so it is disabled when the workers of `-j` (and their concolic agents) need more cores than the machine has.
 
-The engine always has the input that is running, so when the agent dies it knows which input killed it. It then reads the exit code and the stderr of the agent to classify the crash, and starts a new agent.
+The engine clears the coverage map, rather than the agent: the lines of the map stay in the cache of the core of the engine, and only the lines the target writes move between the processes. It clears it while it reads the features of an execution, in the same pass, and only the parts of the map that were hit.
+
+### Batches
+
+For a fast target, a round trip per execution still costs more than the target. The engine sends **batches** of mutated inputs instead (up to 64, `--batch-size`): the stacks of mutations of several corpus entries, written one after the other in a batch region of the shared memory. The agent runs them one after the other and decides itself whether an input is worth sending back: the engine publishes in the shared memory the buckets seen for each edge, and for each feature the length of its smallest corpus input. The agent stops the batch at the first input that crashes, or that hits a new feature or a feature with a larger smallest input (the same rule as the engine): the engine processes that input as any other execution, with its coverage in the map. The other inputs ran without finding anything: the agent clears the parts of the map they hit, and the engine only counts them.
+
+The batches are smaller for slow targets, so a batch runs for about 1 ms: the status lines and the stop conditions are not delayed. The timeout applies to each input: the agent writes the index of the input it runs in the shared memory, the watchdog of the engine restarts the timeout when it changes, and the engine knows which input crashed or killed the process. The comparisons are recorded on the first input of some batches, for the cmp dictionary. Custom mutations, the input-to-state, solver and concolic stages, and the inputs added to the corpus (run again to record their reads and comparisons) run one at a time.
+
+### In-process execution
+
+With `--in-process`, the engine loads the instrumented assemblies in its own process, in a separate `AssemblyLoadContext` (sharing the runtime and abstractions assemblies, like the agent), and calls the target directly, on a thread with the stack size of the target: no round trip at all. An exception, an ignored exception, an assertion failure, a large allocation and an out of memory exception are reported as with the agent.
+
+The target is not isolated. A stack overflow, `Environment.FailFast` or an access violation ends the process: the input of each execution is written to a memory-mapped file of the work directory (`in-process.shm`), with a marker while it runs, and the next run with the same output directory saves the input of an execution that never ended as a crash (`exit-*`), then stops (run it out of process to see the error). A timeout can't stop the target: the watchdog saves the input as a timeout crash and ends the process. An unhandled exception on another thread is saved before the process ends. The memory limit is not enforced (the malloc limit of each execution is). The coverage hooks are global to the process: `-j` is not supported in process.
+
+The shared memory is a memory-mapped file in the work directory (named mappings don't exist on Linux and macOS). It contains a header with the protocol version and the offsets, the control block, the input, a second input (for the cross-over of a custom mutator), the coverage map (64 KiB), the comparison log, the read log, the block trace used by `coverage`, and the batch region with the feedback published for the batches.
+
+The engine always has the input that is running (for a batch, the agent writes the index of the input it runs in the shared memory), so when the agent dies it knows which input killed it. It then reads the exit code and the stderr of the agent to classify the crash, and starts a new agent.
 
 ## Instrumentation
 
@@ -41,7 +57,7 @@ When the instrumented code runs outside the fuzzer, the hooks write to a private
 
 ## Feedback
 
-After each execution, the hit counts of the coverage map are put into buckets (1, 2, 3, 4-7, 8-15, 16-31, 32-127, 128+). A **feature** is an (edge, bucket) pair. An input is interesting when it has a feature never seen before: it is added to the corpus (`NEW`). An input that has the same features as a corpus entry but is smaller replaces it (`REDUCE`).
+After each execution (or by the agent for the inputs of a batch, see [Batches](#batches)), the hit counts of the coverage map are put into buckets (1, 2, 3, 4-7, 8-15, 16-31, 32-127, 128+). A **feature** is an (edge, bucket) pair. An input is interesting when it has a feature never seen before: it is added to the corpus (`NEW`). An input that has the same features as a corpus entry but is smaller replaces it (`REDUCE`).
 
 Each feature is owned by the smallest input that has it. Entries that don't own any feature are removed from the corpus. The scheduler chooses the entries to mutate with weights: favored (owning many features), small, fast entries, and entries whose mutations found new inputs, are chosen more often.
 
@@ -61,6 +77,8 @@ An input is mutated by a stack of 1 to 5 mutations, like libFuzzer:
 | `CmpDict` | A word from the operands of the comparisons of the last executions |
 | `PersAutoDict` | A word that led to new coverage before |
 | `TypedField` | Change a value read by the target as a whole: an integer with interesting values (0, -1, ±1, min, max, powers of 2), a string with a dictionary word… |
+
+When the target has a [custom mutator](writing-fuzz-targets.md#custom-mutators), each mutation of the stack is done by the custom mutator with its probability (`Custom`, or `CustomCrossOver` with another entry of the corpus for some of them), and by the mutators above otherwise. The custom mutator is code of the target: it runs in the agent, which mutates the input, writes the result to the shared memory (so the engine has it if the target kills the process), then runs it, in the same round trip.
 
 The **read log** makes the last one possible: `FuzzInput` (and the decoding of typed parameters) records the offset, the length and the type of each value read. The fuzzer knows that bytes 4 to 7 are an `int` and bytes 8 to 20 a string.
 

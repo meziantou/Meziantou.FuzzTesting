@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Meziantou.FuzzTesting.Core;
@@ -29,6 +31,15 @@ public sealed class Fuzzer : IDisposable
     private const int SymbolicNodeCapacity = 256 * 1024;
     private const int SymbolicBranchCapacity = 16 * 1024;
 
+    /// <summary>The maximum number of inputs of a batch when <see cref="FuzzerOptions.BatchSize"/> is not set.</summary>
+    public const int DefaultMaxBatchSize = 64;
+
+    /// <summary>The largest value of <see cref="FuzzerOptions.BatchSize"/>.</summary>
+    public const int MaxBatchSize = 4096;
+
+    // A batch runs for about this long: longer delays the reactions of the fuzzer (status, stop), shorter adds round trips
+    private static readonly double BatchTargetTicks = Stopwatch.Frequency / 1000d;
+
     private readonly FuzzerOptions _options;
     private readonly Action<string> _log;
     private readonly Random _random;
@@ -37,7 +48,11 @@ public sealed class Fuzzer : IDisposable
     private readonly string _corpusDirectory;
     private readonly string _crashDirectory;
     private readonly string _statsPath;
-    private readonly AgentProcess _agent;
+    private readonly IFuzzExecutor _agent;
+    private readonly AgentProcess? _batchAgent;
+    private readonly int _maxBatchSize;
+    private readonly List<BatchItem> _batchItems = [];
+    private double _averageExecutionTicks;
     private readonly Corpus _corpus;
     private readonly CrashStore _crashes;
     private readonly CoverageFeedback _feedback;
@@ -111,19 +126,25 @@ public sealed class Fuzzer : IDisposable
             targetPath = InstrumentTarget(targetPath);
         }
 
+        _maxBatchSize = options.InProcess ? 1 : Math.Clamp(options.BatchSize ?? DefaultMaxBatchSize, 1, MaxBatchSize);
+        var maxInputLength = Math.Max(options.MaxLength ?? 0, 1024 * 1024);
         var agentOptions = new AgentProcessOptions
         {
             TargetAssemblyPath = targetPath,
             TargetName = options.TargetName,
             AgentPath = options.AgentPath,
             WorkDirectory = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? ".work" : string.Create(CultureInfo.InvariantCulture, $".work-{options.WorkerIndex}")),
-            MaxInputLength = Math.Max(options.MaxLength ?? 0, 1024 * 1024),
+            MaxInputLength = maxInputLength,
+            // Each input of a batch takes its length plus 4 bytes: the largest input always fits
+            BatchCapacity = _maxBatchSize > 1 ? maxInputLength + ((_maxBatchSize + 1) * sizeof(int)) : 0,
             Timeout = options.Timeout,
             MemoryLimitMB = options.MemoryLimitMB,
             MallocLimitMB = options.MallocLimitMB,
             StackSizeKB = options.StackSizeKB,
+            SpinWaitMicroseconds = options.SpinWaitMicroseconds ?? AgentProcessOptions.GetDefaultSpinWaitMicroseconds(Math.Max(1, options.Jobs) * (options.Concolic ? 2 : 1)),
             Log = options.Log,
         };
+
         foreach (var (key, value) in options.EnvironmentVariables)
         {
             agentOptions.EnvironmentVariables[key] = value;
@@ -146,7 +167,26 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        _agent = AgentProcess.Start(agentOptions);
+        if (options.InProcess)
+        {
+            if (options.Jobs > 1)
+                throw new ArgumentException("In-process fuzzing doesn't support parallel workers: the coverage hooks are global to the process.", nameof(options));
+
+            var inProcess = InProcessExecutor.Start(agentOptions);
+            inProcess.FatalCrash = OnFatalCrash;
+            _agent = inProcess;
+        }
+        else
+        {
+            _batchAgent = AgentProcess.Start(agentOptions);
+            _agent = _batchAgent;
+            if (agentOptions.BatchCapacity == 0 || _agent.TargetInfo.CustomMutator is not null)
+            {
+                // The custom mutations run one at a time
+                _batchAgent = null;
+            }
+        }
+
         try
         {
             foreach (var warning in _agent.Warnings)
@@ -194,6 +234,9 @@ public sealed class Fuzzer : IDisposable
     public static FuzzerResult Run(FuzzerOptions options, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.InProcess && options.Jobs > 1)
+            throw new ArgumentException("In-process fuzzing doesn't support parallel workers: the coverage hooks are global to the process.", nameof(options));
+
         if (options.Jobs > 1)
             return ParallelFuzzer.Run(options, cancellationToken);
 
@@ -210,6 +253,35 @@ public sealed class Fuzzer : IDisposable
 
     public FuzzerResult Run(CancellationToken cancellationToken = default)
     {
+        if (_agent is not InProcessExecutor inProcess)
+            return RunCore(cancellationToken);
+
+        // The target runs on the thread of the loop: give it the stack size of the target, like the agent does
+        FuzzerResult? result = null;
+        ExceptionDispatchInfo? exception = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                result = RunCore(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                exception = ExceptionDispatchInfo.Capture(ex);
+            }
+        }, maxStackSize: inProcess.StackSizeKB * 1024)
+        {
+            Name = "Fuzz target",
+        };
+
+        thread.Start();
+        thread.Join();
+        exception?.Throw();
+        return result!;
+    }
+
+    private FuzzerResult RunCore(CancellationToken cancellationToken)
+    {
         _cancellationToken = cancellationToken;
         _stopwatch.Start();
         _stats.StartTime = DateTimeOffset.UtcNow;
@@ -225,6 +297,11 @@ public sealed class Fuzzer : IDisposable
         }
 
         _log("INFO: Solver: " + (_solver?.Name ?? "disabled"));
+        _log(_agent is InProcessExecutor ? "INFO: Execution: in process" : _batchAgent is null ? "INFO: Execution: agent process" : string.Create(CultureInfo.InvariantCulture, $"INFO: Execution: agent process, batches of up to {_maxBatchSize} inputs"));
+        if (TargetInfo.CustomMutator is not null)
+        {
+            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Custom mutator: {TargetInfo.CustomMutator} ({TargetInfo.CustomMutatorProbability:P0} of the mutations{(TargetInfo.CustomCrossOver ? ", with cross-over" : "")})"));
+        }
         if (_concolicWarning is not null)
         {
             _log("WARNING: " + _concolicWarning);
@@ -232,6 +309,12 @@ public sealed class Fuzzer : IDisposable
         else if (_concolicExplorer is not null)
         {
             _log("INFO: Concolic execution: enabled");
+        }
+
+        if (_agent is InProcessExecutor { RecoveredInput: { } recovered })
+        {
+            _log("INFO: The previous in-process session ended during an execution: its input is saved as a crash. Run it out of process (repro, or fuzz without --in-process) to see the error.");
+            HandleCrash(recovered, CrashAnalyzer.FromException(CrashKind.UnexpectedExit, exceptionType: null, "The process ended during this input (in-process session: stack overflow, FailFast, native crash, or the process was killed)", stackTrace: null));
         }
 
         LoadSeeds();
@@ -384,7 +467,7 @@ public sealed class Fuzzer : IDisposable
             RunAndProcess(data, parent: null, isSeed: true);
         }
 
-        if (_corpus.Count == 0)
+        if (_corpus.Count == 0 && !ShouldStop())
         {
             // Start from the empty input, even if it hits nothing interesting
             var outcome = RunAndProcess([], parent: null, isSeed: true);
@@ -392,6 +475,7 @@ public sealed class Fuzzer : IDisposable
             {
                 var features = outcome is null ? [] : _feedback.GetFeatures(_agent.Memory.Coverage);
                 _corpus.Add([], features, TimeSpan.Zero);
+                _agent.PublishFeatures(CollectionsMarshal.AsSpan(features), 0);
             }
         }
 
@@ -433,16 +517,29 @@ public sealed class Fuzzer : IDisposable
         if (_branchSolver is not null && RunSolver())
             return;
 
+        if (_batchAgent is not null && FuzzBatch(_batchAgent))
+            return;
+
         var parent = _corpus.Choose(_random);
         var size = Math.Min(parent.Data.Length, _maxLength);
         parent.Data.AsSpan(0, size).CopyTo(_buffer);
         _dispatcher.StartSequence(parent.ReadLog);
 
         var maxSize = Math.Max(_currentMaxLength, size);
+        var customMutatorProbability = TargetInfo.CustomMutator is null ? 0 : TargetInfo.CustomMutatorProbability;
         for (var depth = 0; depth < _options.MutationDepth; depth++)
         {
-            size = _dispatcher.Mutate(_buffer, size, maxSize);
-            var outcome = RunAndProcess(_buffer.AsSpan(0, size), parent, isSeed: false);
+            bool? outcome;
+            if (customMutatorProbability > 0 && _random.NextDouble() < customMutatorProbability)
+            {
+                outcome = RunCustomMutation(ref size, maxSize, parent);
+            }
+            else
+            {
+                size = _dispatcher.Mutate(_buffer, size, maxSize);
+                outcome = RunAndProcess(_buffer.AsSpan(0, size), parent, isSeed: false);
+            }
+
             if (outcome is null || ShouldStop())
                 break;
 
@@ -460,7 +557,139 @@ public sealed class Fuzzer : IDisposable
     {
         // Sample the comparisons of some executions to fill the cmp dictionary
         var sampleCmpLog = _options.UseCmpLog && !isSeed && _executions % CmpLogSampleInterval == 0;
+        var start = _batchAgent is null ? 0 : Stopwatch.GetTimestamp();
         var result = _agent.Run(data, sampleCmpLog || comparisons is not null ? RunFlags.CmpLog : RunFlags.None);
+        if (_batchAgent is not null && !result.IsCrash)
+        {
+            UpdateAverageExecutionTime(Stopwatch.GetTimestamp() - start, executions: 1);
+        }
+
+        return ProcessResult(data, result, parent, isSeed, comparisons, sampleCmpLog);
+    }
+
+    /// <summary>
+    /// Mutates <c>_buffer[..size]</c> with the custom mutator of the target and runs the result, in the agent (the
+    /// mutator is code of the target). <paramref name="size"/> is the size of the mutated input. Same result as
+    /// <see cref="RunAndProcess"/>.
+    /// </summary>
+    /// <exception cref="FuzzerException">The custom mutator failed.</exception>
+    private bool? RunCustomMutation(ref int size, int maxSize, CorpusEntry parent)
+    {
+        // Like libFuzzer, the cross-over of the mutator is used for some of the mutations
+        var crossOver = TargetInfo.CustomCrossOver && _corpus.Count >= 2 && _random.Next(4) == 0;
+        var other = crossOver ? _corpus.Entries[_random.Next(_corpus.Count)].Data : [];
+        var sampleCmpLog = _options.UseCmpLog && _executions % CmpLogSampleInterval == 0;
+        var result = _agent.RunMutated(_buffer.AsSpan(0, size), maxSize, _random.Next(), other, crossOver, sampleCmpLog ? RunFlags.CmpLog : RunFlags.None);
+        if (result.Status == ExecutionStatus.MutatorError)
+            throw new FuzzerException("The custom mutator '" + TargetInfo.CustomMutator + "' failed: " + result.MutatorError);
+
+        var mutated = _agent.Memory.Input;
+        _dispatcher.Record(crossOver ? "CustomCrossOver" : "Custom", sizeChanged: mutated.Length != size);
+        mutated.CopyTo(_buffer);
+        size = mutated.Length;
+        return ProcessResult(_buffer.AsSpan(0, size), result, parent, isSeed: false, comparisons: null, sampleCmpLog);
+    }
+
+    /// <summary>
+    /// Runs a batch of mutated inputs in one round trip (see <see cref="AgentProcess.RunBatch"/>): mutation chains, like
+    /// <see cref="FuzzOne"/> builds. The agent stops at the first input that crashes or may be interesting, which is
+    /// processed like any other execution. Returns <see langword="false"/> when a batch is not worth it (slow target).
+    /// </summary>
+    private bool FuzzBatch(AgentProcess agent)
+    {
+        var batchSize = (int)Math.Clamp(_averageExecutionTicks > 0 ? BatchTargetTicks / _averageExecutionTicks : 1, 1, _maxBatchSize);
+        if (_options.MaxExecutions is { } maxExecutions)
+        {
+            batchSize = (int)Math.Min(batchSize, maxExecutions - _executions);
+        }
+
+        if (batchSize <= 1)
+            return false;
+
+        var memory = agent.Memory;
+        memory.ClearBatch();
+        _batchItems.Clear();
+        var full = false;
+        while (!full && _batchItems.Count < batchSize)
+        {
+            var parent = _corpus.Choose(_random);
+            var size = Math.Min(parent.Data.Length, _maxLength);
+            parent.Data.AsSpan(0, size).CopyTo(_buffer);
+            _dispatcher.StartSequence(parent.ReadLog);
+            var maxSize = Math.Max(_currentMaxLength, size);
+            var chainStart = _batchItems.Count;
+            for (var depth = 0; depth < _options.MutationDepth && _batchItems.Count < batchSize; depth++)
+            {
+                size = _dispatcher.Mutate(_buffer, size, maxSize);
+                if (!memory.TryAddBatchInput(_buffer.AsSpan(0, size)))
+                {
+                    full = true;
+                    break;
+                }
+
+                _batchItems.Add(new BatchItem(parent, Sequence: [], depth + 1, _dispatcher.Context.LastDictionaryWord));
+            }
+
+            // The sequence of the input at each depth is a prefix of the sequence of the chain
+            var sequence = _dispatcher.Sequence.ToArray();
+            for (var i = chainStart; i < _batchItems.Count; i++)
+            {
+                _batchItems[i] = _batchItems[i] with { Sequence = sequence };
+            }
+        }
+
+        if (_batchItems.Count == 0)
+            return false;
+
+        // Sample the comparisons like RunAndProcess, once per CmpLogSampleInterval executions (on the first input)
+        var sampleCmpLog = _options.UseCmpLog && _executions / CmpLogSampleInterval != (_executions + _batchItems.Count) / CmpLogSampleInterval;
+        var start = Stopwatch.GetTimestamp();
+        var batch = agent.RunBatch(sampleCmpLog ? RunFlags.CmpLog : RunFlags.None);
+        if (!batch.Result.IsCrash)
+        {
+            UpdateAverageExecutionTime(Stopwatch.GetTimestamp() - start, batch.Index + 1);
+        }
+
+        if (sampleCmpLog && !(batch.Index == 0 && batch.Result.IsCrash))
+        {
+            var log = ReadCmpLog();
+            _branchSolver?.Observe(log, entry: null);
+            CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, log);
+        }
+
+        // The inputs before the index ran without finding anything
+        _executions += batch.Index;
+        if (!batch.NeedsProcessing)
+        {
+            _executions++;
+            return true;
+        }
+
+        var item = _batchItems[batch.Index];
+        _dispatcher.RestoreSequence(item.Sequence.AsSpan(0, item.SequenceLength));
+        _dispatcher.Context.LastDictionaryWord = item.DictionaryWord;
+        ProcessResult(memory.GetBatchInput(batch.Index), batch.Result, item.Parent, isSeed: false, comparisons: null, sampleCmpLog: false);
+        return true;
+    }
+
+    private void UpdateAverageExecutionTime(long ticks, int executions)
+    {
+        var value = (double)ticks / executions;
+        _averageExecutionTicks = _averageExecutionTicks == 0 ? value : (_averageExecutionTicks * 0.9) + (value * 0.1);
+    }
+
+    /// <summary>An input of a batch: where it comes from, to process it like an input of <see cref="FuzzOne"/>.</summary>
+    private readonly record struct BatchItem(CorpusEntry Parent, string[] Sequence, int SequenceLength, byte[]? DictionaryWord);
+
+    /// <summary>A crash the in-process executor can't recover from (timeout, unhandled exception): the process ends after it.</summary>
+    private void OnFatalCrash(ReadOnlyMemory<byte> input, CrashInfo crash)
+    {
+        HandleCrash(input.Span, crash);
+        WriteStats();
+    }
+
+    private bool? ProcessResult(ReadOnlySpan<byte> data, ExecutionResult result, CorpusEntry? parent, bool isSeed, List<CmpLogEntry>? comparisons, bool sampleCmpLog)
+    {
         _executions++;
         if (result.IsCrash)
         {
@@ -479,7 +708,7 @@ public sealed class Fuzzer : IDisposable
             }
         }
 
-        var features = _feedback.GetFeatures(_agent.Memory.Coverage);
+        var features = _agent.TakeCoverageFeatures(_feedback);
         var isNew = _feedback.HasNewFeatures(features);
         if (!isNew && !_corpus.IsSmallerThanOwner(features, data.Length))
             return false;
@@ -488,6 +717,7 @@ public sealed class Fuzzer : IDisposable
             return false;
 
         var newFeatureCount = _feedback.Add(features);
+        _agent.PublishFeatures(CollectionsMarshal.AsSpan(features), data.Length);
         var entry = _corpus.Add(data.ToArray(), features, result.Duration);
         _knownCorpusFiles.Add(entry.Id);
         if (isNew)
@@ -801,6 +1031,7 @@ public sealed class Fuzzer : IDisposable
             StackSizeKB = agentOptions.StackSizeKB,
             SymbolicNodeCapacity = SymbolicNodeCapacity,
             SymbolicBranchCapacity = SymbolicBranchCapacity,
+            SpinWaitMicroseconds = agentOptions.SpinWaitMicroseconds,
             Log = agentOptions.Log,
         };
 

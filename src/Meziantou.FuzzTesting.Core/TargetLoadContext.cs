@@ -1,13 +1,13 @@
 using System.Reflection;
 using System.Runtime.Loader;
 
-namespace Meziantou.FuzzTesting.Agent;
+namespace Meziantou.FuzzTesting.Core;
 
 /// <summary>
 /// Loads the (instrumented) fuzz target and its dependencies. The fuzzing assemblies are shared with the agent,
-/// so the target and the agent use the same <see cref="FuzzInput"/> type and the same runtime hooks.
+/// so the target and the agent (or the fuzzer, in process) use the same <see cref="FuzzInput"/> type and the same runtime hooks.
 /// </summary>
-internal sealed class TargetLoadContext : AssemblyLoadContext
+public sealed class TargetLoadContext : AssemblyLoadContext
 {
     private static readonly HashSet<string> SharedAssemblies = new(StringComparer.OrdinalIgnoreCase)
     {

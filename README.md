@@ -3,9 +3,9 @@
 Coverage-guided fuzzing for .NET.
 
 - Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from.
-- The code under test runs **out of process**: exceptions, stack overflows, out-of-memory, hangs, `Environment.FailFast` and access violations are reported as crashes, and fuzzing continues.
+- The code under test runs **out of process**: exceptions, stack overflows, out-of-memory, hangs, `Environment.FailFast` and access violations are reported as crashes, and fuzzing continues. Executions are handed over through shared memory, without a system call per execution, in batches: up to a million executions per second for a fast target. `--in-process` runs the target in the fuzzer process instead, when isolation matters less than speed.
 - Coverage comes from **IL rewriting** (System.Reflection.Metadata): edge coverage with hit counts, like AFL and libFuzzer.
-- **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read).
+- **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read), and **custom mutators** (`IFuzzMutator`, like `LLVMFuzzerCustomMutator`/`CustomCrossOver`) for formats with checksums, compression or a grammar.
 - **Comparison-guided fuzzing**: the operands of comparisons (`==`, `<`, `switch`, `string.Equals`, `StartsWith`, `SequenceEqual`…) feed a dictionary and are substituted into the input (input-to-state, like RedQueen).
 - A **constraint solver** (built-in, or Z3) flips the comparisons that mutations can't, such as `x * 3 + 7 == 0x12345678`.
 - Optional **concolic execution** (`--concolic`): a symbolic shadow of the IL evaluation stack records how integer values derive from the input, and the solver negates the branches of each path.
@@ -102,7 +102,7 @@ dotnet fuzz selftest
 
 ## Documentation
 
-- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, seeds, regression tests, tips.
+- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, seeds, custom mutators, regression tests, tips.
 - [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `promote`, `minimize`, `cmin`, `coverage`, `selftest`, project layout.
 - [How it works](docs/how-it-works.md): processes, instrumentation, feedback, mutations, comparisons, solver, concolic execution, crash detection.
 

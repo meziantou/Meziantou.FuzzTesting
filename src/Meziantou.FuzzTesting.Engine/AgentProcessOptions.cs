@@ -31,6 +31,12 @@ public sealed class AgentProcessOptions
     /// <summary>Capacity of the symbolic trace in branches.</summary>
     public int SymbolicBranchCapacity { get; init; }
 
+    /// <summary>
+    /// Size in bytes of the batch region, to run several inputs in one round trip with <see cref="AgentProcess.RunBatch"/>.
+    /// 0: no batches. Each input takes its length plus 4 bytes.
+    /// </summary>
+    public int BatchCapacity { get; init; }
+
     /// <summary>Maximum duration of one execution. <see langword="null"/>: the target's setting, or 10 seconds.</summary>
     public TimeSpan? Timeout { get; init; }
 
@@ -50,6 +56,19 @@ public sealed class AgentProcessOptions
 
     public IDictionary<string, string?> EnvironmentVariables { get; } = new Dictionary<string, string?>(StringComparer.Ordinal);
 
+    /// <summary>
+    /// How long the engine and the agent spin, waiting for each other, before blocking on the pipe. Spinning avoids the
+    /// latency of waking up a thread, the main cost of an execution for a fast target, but uses a core per process.
+    /// <see langword="null"/>: <see cref="GetDefaultSpinWaitMicroseconds"/> for one agent. 0: always block.
+    /// </summary>
+    public int? SpinWaitMicroseconds { get; init; }
+
     /// <summary>Receives warnings and information messages.</summary>
     public Action<string>? Log { get; init; }
+
+    /// <summary>
+    /// The default of <see cref="SpinWaitMicroseconds"/> when <paramref name="agentCount"/> agents run at the same time:
+    /// spinning, unless the engines and the agents need more cores than the machine has.
+    /// </summary>
+    public static int GetDefaultSpinWaitMicroseconds(int agentCount) => agentCount * 2 <= Environment.ProcessorCount ? 200 : 0;
 }

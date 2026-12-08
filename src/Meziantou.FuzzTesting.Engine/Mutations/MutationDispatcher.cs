@@ -58,5 +58,22 @@ public sealed class MutationDispatcher
         return size;
     }
 
+    /// <summary>Records a mutation applied outside of the dispatcher (e.g. by the custom mutator of the target).</summary>
+    public void Record(string name, bool sizeChanged)
+    {
+        _sequence.Add(name);
+        if (sizeChanged)
+        {
+            Context.IsReadLogValid = false;
+        }
+    }
+
+    /// <summary>Replaces the sequence, e.g. by the mutations of an input generated before others.</summary>
+    public void RestoreSequence(ReadOnlySpan<string> sequence)
+    {
+        _sequence.Clear();
+        _sequence.AddRange(sequence);
+    }
+
     public string FormatSequence() => string.Join('-', _sequence);
 }

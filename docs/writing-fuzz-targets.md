@@ -158,6 +158,40 @@ null="null"
 
 Comparisons are instrumented, so the constants the target compares with (`== "admin"`, `switch`, `StartsWith`) are found without a dictionary in most cases.
 
+## Custom mutators
+
+The built-in mutations change bytes, and the comparison feedback and the solver fix the values the target compares. Some formats defeat them: a checksum or a signature over the data, a compressed or encrypted payload, a grammar where almost every random change is a syntax error. A custom mutator knows the format and produces valid inputs, like libFuzzer's `LLVMFuzzerCustomMutator`. Implement `IFuzzMutator` and register it with `[FuzzMutator]`:
+
+```csharp
+[FuzzTarget(MaxLength = 1024)]
+[FuzzMutator(typeof(SignedMessageMutator))]
+public static void ReadMessage(ReadOnlySpan<byte> data) => MessageReader.Read(data);
+
+// The input is a payload followed by its CRC-32 (Crc32 from System.IO.Hashing): mutate the payload, then write the CRC of the result
+public sealed class SignedMessageMutator : IFuzzMutator
+{
+    public int Mutate(Span<byte> data, int size, int maxSize, Random random)
+    {
+        var payloadSize = Math.Max(0, Math.Min(size, maxSize) - 4);
+        if (payloadSize > 0)
+            data[random.Next(payloadSize)] = (byte)random.Next(256);
+
+        BinaryPrimitives.WriteUInt32LittleEndian(data[payloadSize..], Crc32.HashToUInt32(data[..payloadSize]));
+        return payloadSize + 4;
+    }
+
+    // Optional, like LLVMFuzzerCustomCrossOver: combine two inputs of the corpus. Return -1 to let the fuzzer do it.
+    public int CrossOver(ReadOnlySpan<byte> data1, ReadOnlySpan<byte> data2, Span<byte> output, Random random) => -1;
+}
+```
+
+- `Mutate` changes `data[..size]` in place and returns the new size. `data` has room for `maxSize` bytes; the size must be between 0 and `maxSize`. The input is the raw bytes: for typed parameters, it uses their encoding (see [Typed parameters](#typed-parameters)). A target with a single `string` parameter gets the whole input as UTF-8.
+- The fuzzer alternates the custom mutations with its own: `Probability` (default 0.5) is the fraction of the mutations done by the mutator; with `Probability = 1`, only the mutator changes the inputs. The built-in mutations still explore what the mutator doesn't know, so the mutator can focus on keeping the input valid. When it can't parse an input (e.g. one changed by a built-in mutation), it can return it unchanged or create a valid one.
+- Use the `Random` given to the methods for every random choice: `--seed` then reproduces the run.
+- Put the attribute on the class to use the mutator for all its targets. The mutator needs a public parameterless constructor. It runs in the agent process, next to the target, and the mutation and the execution are a single round trip: a custom mutation costs no more than a built-in one.
+- If the mutator throws, returns an invalid size, or kills the process, fuzzing stops with an error (exit code 2): this is a bug in the mutator, not in the code under test. A crash of the target saves the mutated input, as usual.
+- `dotnet fuzz list` shows the mutator of each target, and the status lines show `Custom` and `CustomCrossOver` in the mutations (`MS:`) of the inputs they found.
+
 ## Running the inputs as unit tests
 
 Once a crash is fixed, keep its input as a regression test: `dotnet fuzz promote` copies it to `Regressions/<Type.Method>/`. The `Meziantou.FuzzTesting.Xunit` package runs these inputs, the files of `Corpus/<Type.Method>/` and the `[FuzzSeed]` values as test cases (xUnit v3), without the fuzzer and without instrumentation:

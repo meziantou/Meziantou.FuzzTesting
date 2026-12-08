@@ -73,6 +73,36 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void MagicBytes_IsFound_WithoutBatches()
+    {
+        var options = CreateOptions("FuzzingTargets.MagicBytes");
+        var result = Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            MaxTime = options.MaxTime,
+            Seed = options.Seed,
+            StopOnFirstCrash = true,
+            BatchSize = 1,
+            Log = options.Log,
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found FUZZ", Assert.Single(result.Crashes).Crash.Message);
+        Assert.Contains("INFO: Execution: agent process", _log);
+    }
+
+    [Fact]
+    public void Batches_AreUsedByDefault()
+    {
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.MagicBytes"), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Contains("INFO: Execution: agent process, batches of up to " + Fuzzer.DefaultMaxBatchSize.ToString(System.Globalization.CultureInfo.InvariantCulture) + " inputs", _log);
+    }
+
+    [Fact]
     public void MaxExecutions_Stops()
     {
         var result = Fuzzer.Run(CreateOptions("CrashTargets.Ok", maxExecutions: 2000), TestContext.Current.CancellationToken);

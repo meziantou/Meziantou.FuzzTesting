@@ -10,7 +10,7 @@ public sealed unsafe class ProtocolTests
     {
         using var stream = new MemoryStream();
         var writer = new ProtocolStream(stream);
-        writer.WriteRun(RunFlags.CmpLog | RunFlags.TrackReads);
+        writer.Write(MessageType.Wake);
         writer.WriteReport(MessageType.Done, new ExecutionReport { Outcome = ExecutionOutcome.Exception, ElapsedTicks = 123, AllocatedBytes = 456, ExceptionType = "T", ExceptionMessage = "M", StackTrace = "S" });
         writer.WriteReport(MessageType.Done, new ExecutionReport { Outcome = ExecutionOutcome.Success });
         writer.WriteString(MessageType.Error, "error é");
@@ -20,9 +20,9 @@ public sealed unsafe class ProtocolTests
         stream.Position = 0;
         var reader = new ProtocolStream(stream);
 
-        var run = reader.Read()!.Value;
-        Assert.Equal(MessageType.Run, run.Type);
-        Assert.Equal(RunFlags.CmpLog | RunFlags.TrackReads, run.GetRunFlags());
+        var wake = reader.Read()!.Value;
+        Assert.Equal(MessageType.Wake, wake.Type);
+        Assert.Empty(wake.Payload);
 
         var report = reader.Read()!.Value.GetReport();
         Assert.Equal(ExecutionOutcome.Exception, report.Outcome);
@@ -91,11 +91,36 @@ public sealed unsafe class ProtocolTests
 
             // No block trace by default
             Assert.Equal(0, engine.BlockTrace.Length);
+
+            // The second input of the cross-over doesn't overlap the input
+            engine.SetSecondaryInput([7, 8]);
+            Assert.Equal([7, 8], agent.SecondaryInput.ToArray());
+            Assert.Equal([1, 2, 3], agent.Input.ToArray());
+            Assert.Throws<ArgumentException>(() => engine.SetSecondaryInput(new byte[101]));
+
+            // The control block is shared, on its own cache lines
+            engine.Control->RequestSequence = 12;
+            agent.Control->ResponseSequence = 34;
+            Assert.Equal(12, agent.Control->RequestSequence);
+            Assert.Equal(34, engine.Control->ResponseSequence);
+            Assert.Equal(0, (nint)engine.Control % 64);
         }
         finally
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void ExecutionControl_SpinUntil()
+    {
+        long sequence = 5;
+        Assert.True(ExecutionControl.SpinUntil(ref sequence, 5, spinMicroseconds: 0));
+        Assert.False(ExecutionControl.SpinUntil(ref sequence, 6, spinMicroseconds: 0));
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.False(ExecutionControl.SpinUntil(ref sequence, 6, spinMicroseconds: 2000));
+        Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(2));
     }
 
     [Fact]

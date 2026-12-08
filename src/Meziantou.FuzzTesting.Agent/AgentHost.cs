@@ -28,6 +28,7 @@ internal sealed unsafe class AgentHost
         _protocol = new ProtocolStream(pipe);
 
         FuzzTargetInvoker invoker;
+        CustomMutator? mutator;
         SharedMemory memory;
         try
         {
@@ -38,6 +39,7 @@ internal sealed unsafe class AgentHost
             var assembly = loadContext.LoadFromAssemblyPath(Path.GetFullPath(_arguments.AssemblyPath));
             var target = FuzzTargetDiscovery.Find(assembly, _arguments.TargetName);
             invoker = FuzzTargetInvoker.Create(target);
+            mutator = CustomMutator.Create(target);
         }
         catch (Exception ex)
         {
@@ -55,11 +57,11 @@ internal sealed unsafe class AgentHost
             var stackSizeKB = _arguments.StackSizeKB > 0 ? _arguments.StackSizeKB : attribute.StackSizeKB > 0 ? attribute.StackSizeKB : DefaultStackSizeKB;
             var mallocLimitMB = _arguments.MallocLimitMB != 0 ? _arguments.MallocLimitMB : attribute.MallocLimitMB;
 
-            _protocol.WriteReady(FuzzTargetInfo.Create(invoker.Target));
+            _protocol.WriteReady(FuzzTargetInfo.Create(invoker.Target, mutator));
 
             // Run the target on a thread with a known stack size: stack overflows happen at a known depth
             var exitCode = 0;
-            var thread = new Thread(() => exitCode = RunLoop(invoker, memory, mallocLimitMB > 0 ? mallocLimitMB * 1024 * 1024 : long.MaxValue), maxStackSize: stackSizeKB * 1024)
+            var thread = new Thread(() => exitCode = RunLoop(invoker, mutator, memory, mallocLimitMB > 0 ? mallocLimitMB * 1024 * 1024 : long.MaxValue), maxStackSize: stackSizeKB * 1024)
             {
                 Name = "Fuzz target",
             };
@@ -70,79 +72,242 @@ internal sealed unsafe class AgentHost
         }
     }
 
-    private int RunLoop(FuzzTargetInvoker invoker, SharedMemory memory, long mallocLimitBytes)
+    private int RunLoop(FuzzTargetInvoker invoker, CustomMutator? mutator, SharedMemory memory, long mallocLimitBytes)
     {
         var protocol = _protocol!;
-        var buffer = new byte[memory.InputCapacity];
-        var cmpLog = memory.CmpLog;
+        var control = memory.Control;
+        var buffer = new byte[Math.Max(memory.InputCapacity, memory.BatchCapacity)];
+        // The engine resets the sequences before starting the agent. Not read here: the engine may already have sent
+        // the first request after receiving Ready.
+        var handled = 0L;
+        var spin = new AdaptiveSpin(Volatile.Read(ref control->AgentSpinMicroseconds));
         while (true)
         {
-            var message = protocol.Read();
-            if (message is null || message.Value.Type == MessageType.Exit)
+            spin.Start();
+            if (!WaitForRequest(protocol, control, handled + 1, spin.CurrentMicroseconds))
                 return 0;
 
-            if (message.Value.Type != MessageType.Run)
-                continue;
+            spin.Complete();
 
-            var flags = message.Value.GetRunFlags();
-            var input = memory.Input;
-            input.CopyTo(buffer);
-            var fuzzInput = new FuzzInput(buffer.AsMemory(0, input.Length), trackReads: (flags & RunFlags.TrackReads) != 0);
-
-            FuzzRuntime.ResetCoverage();
-            if ((flags & RunFlags.CmpLog) != 0)
+            handled++;
+            var flags = (RunFlags)control->RequestFlags;
+            ExecutionOutcome outcome;
+            if ((flags & RunFlags.Batch) != 0)
             {
-                CmpLogHeader.Reset(cmpLog);
-                cmpLog->Enabled = 1;
+                outcome = RunBatch(invoker, memory, buffer, flags, mallocLimitBytes);
             }
-
-            var report = new ExecutionReport();
-            // All the threads: the continuations of an async target, Task.Run and Parallel.For allocate on other threads
-            var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
-            var start = Stopwatch.GetTimestamp();
-            try
+            else
             {
-                if ((flags & RunFlags.Symbolic) != 0)
+                var input = memory.Input;
+                input.CopyTo(buffer);
+                var size = input.Length;
+                if ((flags & RunFlags.Mutate) != 0)
                 {
-                    SymbolicExecution.Run(invoker, fuzzInput);
-                }
-                else
-                {
-                    invoker.InvokeAndWait(fuzzInput);
+                    if (!TryMutate(mutator, memory, buffer, ref size, flags))
+                        continue;
                 }
 
-                report.Outcome = ExecutionOutcome.Success;
-            }
-            catch (OutOfMemoryException ex)
-            {
-                report.Outcome = ExecutionOutcome.OutOfMemory;
-                SetException(report, ex);
-            }
-            catch (Exception ex)
-            {
-                report.Outcome = invoker.Target.IsIgnoredException(ex) ? ExecutionOutcome.IgnoredException : ExecutionOutcome.Exception;
-                SetException(report, ex);
+                outcome = RunOne(invoker, memory, buffer.AsMemory(0, size), flags, mallocLimitBytes);
             }
 
-            report.ElapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
-            report.AllocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
-            cmpLog->Enabled = 0;
-            memory.SetReadLog((flags & RunFlags.TrackReads) != 0 ? fuzzInput.Reads : []);
-
-            if (report.Outcome is ExecutionOutcome.Success or ExecutionOutcome.IgnoredException && report.AllocatedBytes > mallocLimitBytes)
-            {
-                report.Outcome = ExecutionOutcome.LargeAllocation;
-                report.ExceptionType = null;
-                report.ExceptionMessage = $"The execution allocated {report.AllocatedBytes} bytes, more than the limit of {mallocLimitBytes} bytes";
-            }
-
-            protocol.WriteReport(MessageType.Done, report);
-
-            if (report.Outcome == ExecutionOutcome.OutOfMemory)
+            Respond(protocol, control);
+            if (outcome == ExecutionOutcome.OutOfMemory)
             {
                 // The heap may be in a bad state, start from a fresh process
                 return 3;
             }
+        }
+    }
+
+    /// <summary>
+    /// Runs the inputs of the batch until one fails or may be interesting (see <see cref="CoverageTriage"/>): the result
+    /// of that input (or of the last one) is the response. The coverage map of the inputs that found nothing is cleared.
+    /// </summary>
+    private ExecutionOutcome RunBatch(FuzzTargetInvoker invoker, SharedMemory memory, byte[] buffer, RunFlags flags, long mallocLimitBytes)
+    {
+        var control = memory.Control;
+        var count = memory.BatchCount;
+        var position = memory.Batch + sizeof(int);
+        var virgin = memory.Virgin;
+        var owners = memory.OwnerLengths;
+        var inputFlags = flags & ~RunFlags.Batch;
+        control->BatchInteresting = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var length = *(int*)position;
+            new ReadOnlySpan<byte>(position + sizeof(int), length).CopyTo(buffer);
+            position += sizeof(int) + length;
+            Volatile.Write(ref control->BatchIndex, i);
+
+            var outcome = RunOne(invoker, memory, buffer.AsMemory(0, length), inputFlags, mallocLimitBytes);
+            if (control->ResponseOnPipe != 0)
+                return outcome;
+
+            // Only the first input records its comparisons: the engine reads them after the batch
+            inputFlags &= ~RunFlags.CmpLog;
+            if (CoverageTriage.IsInterestingOrClear(memory.Coverage, virgin, owners, length))
+            {
+                control->BatchInteresting = 1;
+                return outcome;
+            }
+
+            if (i == count - 1)
+                return outcome;
+        }
+
+        // Empty batch
+        control->Outcome = (int)ExecutionOutcome.Success;
+        control->ElapsedTicks = 0;
+        control->AllocatedBytes = 0;
+        return ExecutionOutcome.Success;
+    }
+
+    /// <summary>
+    /// Runs one input, and writes its result: in the control block for a success (or an ignored exception), otherwise
+    /// as a <see cref="MessageType.Done"/> message on the pipe (<see cref="ExecutionControl.ResponseOnPipe"/> is 1).
+    /// </summary>
+    private ExecutionOutcome RunOne(FuzzTargetInvoker invoker, SharedMemory memory, ReadOnlyMemory<byte> data, RunFlags flags, long mallocLimitBytes)
+    {
+        var control = memory.Control;
+        var cmpLog = memory.CmpLog;
+        var fuzzInput = new FuzzInput(data, trackReads: (flags & RunFlags.TrackReads) != 0);
+
+        // The engine cleared the coverage map before the request: clearing it here would move every line of the
+        // map to the cache of this core, and the engine would read them all back
+        Coverage.ResetPreviousBlock();
+        if ((flags & RunFlags.CmpLog) != 0)
+        {
+            CmpLogHeader.Reset(cmpLog);
+            cmpLog->Enabled = 1;
+        }
+
+        var outcome = ExecutionOutcome.Success;
+        Exception? exception = null;
+        // All the threads: the continuations of an async target, Task.Run and Parallel.For allocate on other threads
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
+        var start = Stopwatch.GetTimestamp();
+        try
+        {
+            if ((flags & RunFlags.Symbolic) != 0)
+            {
+                SymbolicExecution.Run(invoker, fuzzInput);
+            }
+            else
+            {
+                invoker.InvokeAndWait(fuzzInput);
+            }
+        }
+        catch (OutOfMemoryException ex)
+        {
+            outcome = ExecutionOutcome.OutOfMemory;
+            exception = ex;
+        }
+        catch (Exception ex)
+        {
+            outcome = invoker.Target.IsIgnoredException(ex) ? ExecutionOutcome.IgnoredException : ExecutionOutcome.Exception;
+            exception = ex;
+        }
+
+        var elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
+        var allocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
+        cmpLog->Enabled = 0;
+        memory.SetReadLog((flags & RunFlags.TrackReads) != 0 ? fuzzInput.Reads : []);
+
+        var largeAllocation = outcome is ExecutionOutcome.Success or ExecutionOutcome.IgnoredException && allocatedBytes > mallocLimitBytes;
+        if (largeAllocation || outcome is not (ExecutionOutcome.Success or ExecutionOutcome.IgnoredException))
+        {
+            // The result has a message: send it on the pipe, before the response sequence changes
+            var report = new ExecutionReport { Outcome = outcome, ElapsedTicks = elapsedTicks, AllocatedBytes = allocatedBytes };
+            if (largeAllocation)
+            {
+                report.Outcome = ExecutionOutcome.LargeAllocation;
+                report.ExceptionMessage = $"The execution allocated {allocatedBytes} bytes, more than the limit of {mallocLimitBytes} bytes";
+            }
+            else if (exception is not null)
+            {
+                SetException(report, exception);
+            }
+
+            _protocol!.WriteReport(MessageType.Done, report);
+            control->ResponseOnPipe = 1;
+        }
+        else
+        {
+            // The ignored exception is not reported: the engine doesn't use it
+            control->Outcome = (int)outcome;
+            control->ElapsedTicks = elapsedTicks;
+            control->AllocatedBytes = allocatedBytes;
+            control->ResponseOnPipe = 0;
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    /// Applies the custom mutator to the input, and writes the result to the shared memory before the target runs, so
+    /// the engine has the input if the target kills the process. Returns <see langword="false"/> when the mutator
+    /// failed: the error is sent to the engine, and the target doesn't run.
+    /// </summary>
+    private bool TryMutate(CustomMutator? mutator, SharedMemory memory, byte[] buffer, ref int size, RunFlags flags)
+    {
+        var control = memory.Control;
+        try
+        {
+            if (mutator is null)
+                throw new InvalidOperationException("The fuzz target has no custom mutator.");
+
+            size = mutator.Mutate(buffer, size, control->MutationMaxSize, memory.SecondaryInput, (flags & RunFlags.CrossOver) != 0, control->MutationSeed);
+        }
+        catch (Exception ex)
+        {
+            var report = new ExecutionReport { Outcome = ExecutionOutcome.MutatorError };
+            SetException(report, ex);
+            _protocol!.WriteReport(MessageType.Done, report);
+            control->ResponseOnPipe = 1;
+            Respond(_protocol, control);
+            return false;
+        }
+
+        memory.SetInput(buffer.AsSpan(0, size));
+        Volatile.Write(ref control->MutationApplied, 1);
+        return true;
+    }
+
+    /// <summary>Increments the response sequence, and wakes the engine if it is blocked on the pipe.</summary>
+    private static void Respond(ProtocolStream protocol, ExecutionControl* control)
+    {
+        Interlocked.Increment(ref control->ResponseSequence);
+        if (Volatile.Read(ref control->EngineWaiting) == 1 && Interlocked.CompareExchange(ref control->EngineWaiting, 0, 1) == 1)
+        {
+            protocol.Write(MessageType.Wake);
+        }
+    }
+
+    /// <summary>
+    /// Waits for the engine to increment the request sequence to <paramref name="expected"/>: spins, then blocks on
+    /// the pipe. Returns <see langword="false"/> when the engine asks to exit or closes the pipe.
+    /// </summary>
+    private static bool WaitForRequest(ProtocolStream protocol, ExecutionControl* control, long expected, int spinMicroseconds)
+    {
+        while (true)
+        {
+            if (ExecutionControl.SpinUntil(ref control->RequestSequence, expected, spinMicroseconds))
+                return true;
+
+            Interlocked.Exchange(ref control->AgentWaiting, 1);
+            if (Volatile.Read(ref control->RequestSequence) >= expected)
+            {
+                // The engine may have seen the flag and sent a wake: it is read and ignored by a later wait
+                Interlocked.Exchange(ref control->AgentWaiting, 0);
+                return true;
+            }
+
+            var message = protocol.Read();
+            if (message is null || message.Value.Type == MessageType.Exit)
+                return false;
+
+            // Wake (or a stale wake): check the sequence again, without spinning
+            spinMicroseconds = 0;
         }
     }
 

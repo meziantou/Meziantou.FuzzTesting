@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO.Pipes;
 using System.Text;
 using Meziantou.FuzzTesting.Core;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
 
 namespace Meziantou.FuzzTesting.Engine;
 
@@ -11,7 +12,7 @@ namespace Meziantou.FuzzTesting.Engine;
 /// the commands through a named pipe. When the process dies (crash, timeout, memory limit), the next call to
 /// <see cref="Run"/> starts a new one.
 /// </summary>
-public sealed class AgentProcess : IDisposable
+public sealed class AgentProcess : IFuzzExecutor
 {
     // The start of the output holds the error (e.g. "Stack overflow."), the end the outermost frames: keep both
     private const int MaxOutputHeadLength = 256 * 1024;
@@ -55,9 +56,14 @@ public sealed class AgentProcess : IDisposable
     private volatile bool _stackOverflowDetected;
     private volatile KillReason _killReason;
     private volatile bool _disposed;
+    private bool _coverageDirty = true;
     private long _executionsSinceStart;
+    private long _nextMemoryCheck = MemoryCheckInterval;
+    private volatile bool _batchRunning;
+    private int _watchdogBatchIndex;
     private long _omittedOutputLines;
     private TimeSpan _memoryPollInterval = SlowMemoryPollInterval;
+    private readonly AdaptiveSpin _spin;
 
     private AgentProcess(AgentProcessOptions options)
     {
@@ -75,8 +81,13 @@ public sealed class AgentProcess : IDisposable
         }
 
         var sharedMemoryDirectory = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : _workDirectory;
-        _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize, blockTraceSize: options.BlockTraceSize, symbolicNodeCapacity: options.SymbolicNodeCapacity, symbolicBranchCapacity: options.SymbolicBranchCapacity);
+        _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize, blockTraceSize: options.BlockTraceSize, symbolicNodeCapacity: options.SymbolicNodeCapacity, symbolicBranchCapacity: options.SymbolicBranchCapacity, batchCapacity: options.BatchCapacity);
         _runtimeConfigPath = TargetRuntimeConfig.GetOrCreate(options.TargetAssemblyPath, _workDirectory);
+        _spin = new AdaptiveSpin(options.SpinWaitMicroseconds ?? AgentProcessOptions.GetDefaultSpinWaitMicroseconds(agentCount: 1));
+        unsafe
+        {
+            _memory.Control->AgentSpinMicroseconds = _spin.MaxMicroseconds;
+        }
 
         _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "Fuzz agent watchdog" };
         _watchdog.Start();
@@ -96,6 +107,19 @@ public sealed class AgentProcess : IDisposable
 
     /// <summary>The shared memory (coverage map, cmp log, read log of the last execution).</summary>
     public SharedMemory Memory => _memory;
+
+    /// <summary>
+    /// Returns the features of the coverage map of the last execution (see <see cref="CoverageFeedback.GetFeatures"/>)
+    /// and clears the map in the same pass, so the next <see cref="Run"/> doesn't clear the whole map again. The list is
+    /// reused by the next call of the feedback.
+    /// </summary>
+    public List<int> TakeCoverageFeatures(CoverageFeedback feedback)
+    {
+        ArgumentNullException.ThrowIfNull(feedback);
+        var features = feedback.GetFeaturesAndClear(_memory.Coverage);
+        _coverageDirty = false;
+        return features;
+    }
 
     public TimeSpan Timeout { get; private set; }
 
@@ -150,6 +174,70 @@ public sealed class AgentProcess : IDisposable
 
         EnsureStarted();
         _memory.SetInput(input);
+        return RunRequest(flags);
+    }
+
+    /// <summary>
+    /// Runs the inputs added to the batch region of <see cref="Memory"/> (<see cref="SharedMemory.ClearBatch"/>,
+    /// <see cref="SharedMemory.TryAddBatchInput"/>) in one round trip. The agent stops at the first input that fails or
+    /// may hit new features (see <see cref="SharedMemory.PublishFeatures"/>): the inputs before it ran without finding
+    /// anything. The coverage of the input it stopped at is in the map when it is interesting. <see cref="RunFlags.CmpLog"/>
+    /// applies to the first input only. The timeout applies to each input.
+    /// </summary>
+    public unsafe BatchResult RunBatch(RunFlags flags = RunFlags.None)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var count = _memory.BatchCount;
+        if (count == 0)
+            throw new InvalidOperationException("The batch is empty");
+
+        if ((flags & (RunFlags.Mutate | RunFlags.Symbolic | RunFlags.TrackReads)) != 0)
+            throw new ArgumentException("A batch can only record the comparisons", nameof(flags));
+
+        EnsureStarted();
+        var control = _memory.Control;
+        control->BatchIndex = 0;
+        control->BatchInteresting = 0;
+        Volatile.Write(ref _watchdogBatchIndex, 0);
+        _batchRunning = true;
+        ExecutionResult result;
+        try
+        {
+            result = RunRequest(flags | RunFlags.Batch);
+        }
+        finally
+        {
+            _batchRunning = false;
+        }
+
+        // The agent writes the index before running each input: it is known even when the process died
+        var index = Math.Clamp(Volatile.Read(ref control->BatchIndex), 0, count - 1);
+        var interesting = result.Status == ExecutionStatus.Success && control->BatchInteresting != 0;
+        if (result.Status == ExecutionStatus.Success && !interesting)
+        {
+            // The agent cleared the map after each input
+            _coverageDirty = false;
+        }
+
+        ExecutionCount += index;
+        _executionsSinceStart += index;
+        return new BatchResult(index, interesting, result);
+    }
+
+    /// <inheritdoc/>
+    public void PublishFeatures(ReadOnlySpan<int> features, int length) => _memory.PublishFeatures(features, length);
+
+    private unsafe ExecutionResult RunRequest(RunFlags flags)
+    {
+        // Cleared here rather than by the agent: the lines of the map stay in the cache of the engine, and only the
+        // lines the target writes move between the processes. Not needed when the features of the previous execution
+        // were read with TakeCoverageFeatures, which clears the map in the same pass.
+        if (_coverageDirty)
+        {
+            _memory.Coverage.Clear();
+        }
+
+        _coverageDirty = true;
         ClearOutput();
         ExecutionCount++;
         _executionsSinceStart++;
@@ -157,11 +245,11 @@ public sealed class AgentProcess : IDisposable
         var start = Stopwatch.GetTimestamp();
         Volatile.Write(ref _deadline, start + (long)(Timeout.TotalSeconds * Stopwatch.Frequency));
         Message? message;
+        var inlineResult = false;
         bool timedOut;
         try
         {
-            _protocol!.WriteRun(flags);
-            message = _protocol.Read();
+            inlineResult = Execute(flags, out message);
         }
         catch (IOException)
         {
@@ -179,6 +267,21 @@ public sealed class AgentProcess : IDisposable
             // timeout, and the agent can't be used for the next input
             _killReason = KillReason.Timeout;
             message = null;
+            inlineResult = false;
+        }
+
+        if (inlineResult)
+        {
+            var control = _memory.Control;
+            var duration = TimeSpan.FromTicks(control->ElapsedTicks);
+            var allocated = control->AllocatedBytes;
+            var ignored = (ExecutionOutcome)control->Outcome == ExecutionOutcome.IgnoredException;
+            if (_executionsSinceStart >= _nextMemoryCheck)
+            {
+                RecycleIfMemoryGrew();
+            }
+
+            return new ExecutionResult { Status = ExecutionStatus.Success, Duration = duration, AllocatedBytes = allocated, IgnoredException = ignored };
         }
 
         if (message is null)
@@ -192,6 +295,7 @@ public sealed class AgentProcess : IDisposable
         {
             ExecutionOutcome.Success => new ExecutionResult { Status = ExecutionStatus.Success, Duration = report.Elapsed, AllocatedBytes = report.AllocatedBytes },
             ExecutionOutcome.IgnoredException => new ExecutionResult { Status = ExecutionStatus.Success, Duration = report.Elapsed, AllocatedBytes = report.AllocatedBytes, IgnoredException = true },
+            ExecutionOutcome.MutatorError => new ExecutionResult { Status = ExecutionStatus.MutatorError, MutatorError = report.StackTrace ?? report.ExceptionMessage },
             ExecutionOutcome.LargeAllocation => Crash(report, CrashAnalyzer.FromException(CrashKind.LargeAllocation, null, report.ExceptionMessage, null, GetOutput())),
             ExecutionOutcome.OutOfMemory => Crash(report, CrashAnalyzer.FromException(CrashKind.OutOfMemory, report.ExceptionType, report.ExceptionMessage, report.StackTrace, GetOutput())),
             _ => Crash(report, CrashAnalyzer.FromException(CrashKind.Exception, report.ExceptionType, report.ExceptionMessage, report.StackTrace, GetOutput())),
@@ -202,7 +306,7 @@ public sealed class AgentProcess : IDisposable
             // The agent exits after an out of memory: start a new one for the next execution
             StopProcess(graceful: true);
         }
-        else if (_executionsSinceStart % MemoryCheckInterval == 0)
+        else if (_executionsSinceStart >= _nextMemoryCheck)
         {
             RecycleIfMemoryGrew();
         }
@@ -210,6 +314,126 @@ public sealed class AgentProcess : IDisposable
         return result;
 
         static ExecutionResult Crash(ExecutionReport report, CrashInfo crash) => new() { Status = ExecutionStatus.Crash, Duration = report.Elapsed, AllocatedBytes = report.AllocatedBytes, Crash = crash };
+    }
+
+    /// <summary>
+    /// Hands the input over to the agent and waits for the result (see <see cref="ExecutionControl"/>). Returns
+    /// <see langword="true"/> when the result is a success stored in the control block; otherwise
+    /// <paramref name="message"/> is the <see cref="MessageType.Done"/> or <see cref="MessageType.Crash"/> message, or
+    /// <see langword="null"/> when the agent died.
+    /// </summary>
+    private unsafe bool Execute(RunFlags flags, out Message? message)
+    {
+        var control = _memory.Control;
+        var protocol = _protocol!;
+        control->RequestFlags = (int)flags;
+        // One response per request: the sequences are reset when an agent starts
+        var expected = Interlocked.Increment(ref control->RequestSequence);
+        if (Volatile.Read(ref control->AgentWaiting) == 1 && Interlocked.CompareExchange(ref control->AgentWaiting, 0, 1) == 1)
+        {
+            protocol.Write(MessageType.Wake);
+        }
+
+        _spin.Start();
+        var spinMicroseconds = _spin.CurrentMicroseconds;
+        while (true)
+        {
+            if (ExecutionControl.SpinUntil(ref control->ResponseSequence, expected, spinMicroseconds))
+            {
+                _spin.Complete();
+                return ReadResponse(control, protocol, out message);
+            }
+
+            Interlocked.Exchange(ref control->EngineWaiting, 1);
+            if (Volatile.Read(ref control->ResponseSequence) >= expected)
+            {
+                // The agent may have seen the flag and sent a wake: it is skipped by a later read
+                Interlocked.Exchange(ref control->EngineWaiting, 0);
+                _spin.Complete();
+                return ReadResponse(control, protocol, out message);
+            }
+
+            message = protocol.Read();
+            if (message is null)
+                return false;
+
+            switch (message.Value.Type)
+            {
+                case MessageType.Crash:
+                    Interlocked.Exchange(ref control->EngineWaiting, 0);
+                    return false;
+
+                case MessageType.Done:
+                    // Sent before the sequence changes
+                    Interlocked.Exchange(ref control->EngineWaiting, 0);
+                    _spin.Complete();
+                    return false;
+            }
+
+            // Wake (or a stale wake): check the sequence again, without spinning
+            spinMicroseconds = 0;
+        }
+    }
+
+    /// <summary>Resets the control block before an agent starts: the previous one may have died during an execution.</summary>
+    private unsafe void ResetControl()
+    {
+        var control = _memory.Control;
+        control->RequestSequence = 0;
+        control->ResponseSequence = 0;
+        control->AgentWaiting = 0;
+        control->EngineWaiting = 0;
+        control->ResponseOnPipe = 0;
+        Thread.MemoryBarrier();
+    }
+
+    private static unsafe bool ReadResponse(ExecutionControl* control, ProtocolStream protocol, out Message? message)
+    {
+        if (control->ResponseOnPipe == 0)
+        {
+            message = null;
+            return true;
+        }
+
+        // The message was written before the sequence changed. Skip the stale wakes.
+        do
+        {
+            message = protocol.Read();
+        }
+        while (message is { Type: MessageType.Wake });
+
+        return false;
+    }
+
+    /// <summary>
+    /// Mutates the input with the custom mutator of the target (see <see cref="FuzzTargetInfo.CustomMutator"/>), then
+    /// runs the result, in a single round trip. With <paramref name="crossOver"/>, the mutator combines the input with
+    /// <paramref name="other"/>. The mutated input is in <see cref="SharedMemory.Input"/> of <see cref="Memory"/> after the
+    /// call (unless the status is <see cref="ExecutionStatus.MutatorError"/>).
+    /// </summary>
+    public unsafe ExecutionResult RunMutated(ReadOnlySpan<byte> input, int maxSize, int seed, ReadOnlySpan<byte> other = default, bool crossOver = false, RunFlags flags = RunFlags.None)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var control = _memory.Control;
+        control->MutationSeed = seed;
+        control->MutationMaxSize = Math.Clamp(maxSize, 0, _options.MaxInputLength);
+        control->MutationApplied = 0;
+        flags |= RunFlags.Mutate;
+        if (crossOver)
+        {
+            _memory.SetSecondaryInput(other.Length > _options.MaxInputLength ? other[.._options.MaxInputLength] : other);
+            flags |= RunFlags.CrossOver;
+        }
+
+        var result = Run(input, flags);
+        if (result.IsCrash && Volatile.Read(ref control->MutationApplied) == 0)
+        {
+            // The agent died (or timed out) in the mutator, not in the target
+            var crash = result.Crash!;
+            return new ExecutionResult { Status = ExecutionStatus.MutatorError, Duration = result.Duration, MutatorError = $"The custom mutator crashed the process ({crash.Kind.ToFileName()}): {(crash.ExceptionType + " " + crash.Message).Trim()}" };
+        }
+
+        return result;
     }
 
     /// <summary>Stops the current agent process. The next execution starts a new one.</summary>
@@ -270,8 +494,11 @@ public sealed class AgentProcess : IDisposable
         Volatile.Write(ref _stackOverflowTimestamp, 0);
         _stackOverflowDetected = false;
         _executionsSinceStart = 0;
+        _nextMemoryCheck = MemoryCheckInterval;
         ClearOutput();
 
+        ResetControl();
+        _coverageDirty = true;
         var pipeName = "mzfz-" + Guid.NewGuid().ToString("N")[..20];
         // Synchronous pipe: the reads and writes of each execution are blocking calls. With an asynchronous pipe, a
         // synchronous read waits for a completion dispatched by the thread pool, and stalls for seconds (reported as a
@@ -549,6 +776,7 @@ public sealed class AgentProcess : IDisposable
 
     private void RecycleIfMemoryGrew()
     {
+        _nextMemoryCheck = _executionsSinceStart + MemoryCheckInterval;
         var process = _process;
         if (process is null || MemoryLimitMB <= 0)
             return;
@@ -581,6 +809,21 @@ public sealed class AgentProcess : IDisposable
 
             var deadline = Volatile.Read(ref _deadline);
             var now = Stopwatch.GetTimestamp();
+            if (_batchRunning && deadline > 0)
+            {
+                // The timeout applies to each input of a batch: the deadline moves when the agent starts the next one
+                var index = ReadBatchIndex();
+                if (index != Volatile.Read(ref _watchdogBatchIndex))
+                {
+                    Volatile.Write(ref _watchdogBatchIndex, index);
+                    var extended = now + (long)(Timeout.TotalSeconds * Stopwatch.Frequency);
+                    if (Interlocked.CompareExchange(ref _deadline, extended, deadline) == deadline)
+                    {
+                        deadline = extended;
+                    }
+                }
+            }
+
             // Claim the deadline: the execution may complete and clear it between the read and the kill
             if (deadline > 0 && now > deadline && Interlocked.CompareExchange(ref _deadline, DeadlineExpired, deadline) == deadline)
             {
@@ -617,6 +860,8 @@ public sealed class AgentProcess : IDisposable
             }
         }
     }
+
+    private unsafe int ReadBatchIndex() => Volatile.Read(ref _memory.Control->BatchIndex);
 
     private static void KillProcess(Process process)
     {

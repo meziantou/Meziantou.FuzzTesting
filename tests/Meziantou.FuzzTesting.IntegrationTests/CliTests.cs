@@ -53,6 +53,35 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_InProcess_FindsCrash()
+    {
+        // The only test of this process running a target in process (the coverage hooks are global)
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", _directory.GetPath("output"), "--runs", "2000000", "--seed", "1", "--in-process");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("INFO: Execution: in process", output, StringComparison.Ordinal);
+        Assert.Contains("Found FUZZ", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Run_BatchSize()
+    {
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", _directory.GetPath("output"), "--runs", "2000000", "--seed", "1", "--batch-size", "8");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("INFO: Execution: agent process, batches of up to 8 inputs", output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--in-process -j 2", "--in-process can't be used with --jobs")]
+    [InlineData("--batch-size 0", "--batch-size must be between 1 and 4096")]
+    [InlineData("--batch-size 5000", "--batch-size must be between 1 and 4096")]
+    public async Task Run_InvalidExecutionOptions(string arguments, string expectedError)
+    {
+        var (exitCode, _, error) = await RunAsync(["run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", .. arguments.Split(' ')]);
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains(expectedError, error, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Run_Jobs_FindsCrash()
     {
         var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", "--output", _directory.GetPath("output"), "--runs", "2000000", "--seed", "1", "-j", "2");

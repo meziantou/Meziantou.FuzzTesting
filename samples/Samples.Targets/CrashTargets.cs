@@ -67,6 +67,19 @@ public static class CrashTargets
     public static void FailFast(byte value) => Environment.FailFast("Fuzz failfast " + value);
 
     [FuzzTarget]
+    public static void FailFastIfOne(byte value)
+    {
+        if (value == 1)
+        {
+            Environment.FailFast("Fuzz failfast");
+        }
+    }
+
+    /// <summary>Sleeps for the given number of milliseconds.</summary>
+    [FuzzTarget]
+    public static void Sleep(byte milliseconds) => Thread.Sleep(milliseconds);
+
+    [FuzzTarget]
     public static unsafe void AccessViolation(byte value) => *(int*)unchecked((nint)0x0000_7F00_DEAD_0000) = value;
 
     [FuzzTarget]

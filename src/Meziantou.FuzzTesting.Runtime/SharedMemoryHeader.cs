@@ -4,7 +4,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 
 /// <summary>
 /// Header at the start of the shared memory between the engine and the agent.
-/// Layout: header | input (int length + bytes) | coverage map | cmp log | read log | block trace | symbolic trace.
+/// Layout: header | control | input | secondary input (int length + bytes) | coverage map | cmp log | read log | block trace | symbolic trace | batch | feedback.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SharedMemoryHeader
@@ -13,7 +13,7 @@ public struct SharedMemoryHeader
     public const uint ExpectedMagic = 0x5A465A4D;
 
     /// <summary>Incremented on every incompatible change of the layout.</summary>
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 5;
 
     public uint Magic;
     public int Version;
@@ -43,5 +43,22 @@ public struct SharedMemoryHeader
     /// <summary>Size of the symbolic trace region in bytes, 0 if none.</summary>
     public int SymbolicSize;
 
-    public long Reserved0;
+    /// <summary>Offset of the execution control block used by the engine and the agent to hand over executions.</summary>
+    public int ControlOffset;
+
+    /// <summary>Offset of the second input (int length + bytes, <see cref="InputCapacity"/> bytes), used by the cross-over of a custom mutator.</summary>
+    public int SecondaryInputOffset;
+
+    /// <summary>Offset of the batch of inputs (int count, then int length + bytes for each input), 0 if none.</summary>
+    public int BatchOffset;
+
+    /// <summary>Size of the batch region in bytes, 0 if none.</summary>
+    public int BatchCapacity;
+
+    /// <summary>
+    /// Offset of the feedback published by the engine for the batches, 0 if none: the buckets seen so far for each
+    /// edge (<see cref="CoverageSize"/> bytes), then for each feature (edge * 8 + bucket) the length of its smallest
+    /// corpus input plus 1, 0 when no input has it (<see cref="CoverageSize"/> * 8 ints).
+    /// </summary>
+    public int FeedbackOffset;
 }

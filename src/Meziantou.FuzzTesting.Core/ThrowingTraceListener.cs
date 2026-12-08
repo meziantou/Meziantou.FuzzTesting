@@ -1,9 +1,11 @@
 using System.Diagnostics;
 
+// The namespace of the agent, where these types were first defined: the name of the exception is part of the crash
+// reports and of their signatures
 namespace Meziantou.FuzzTesting.Agent;
 
 /// <summary>Turns <c>Debug.Assert</c> and <c>Trace.Assert</c> failures into exceptions instead of terminating the process.</summary>
-internal sealed class ThrowingTraceListener : TraceListener
+public sealed class ThrowingTraceListener : TraceListener
 {
     public override void Fail(string? message, string? detailMessage)
     {

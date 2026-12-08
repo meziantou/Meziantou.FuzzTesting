@@ -105,6 +105,9 @@ internal sealed class CliApplication
                 if (target.Name != target.FullName[(target.FullName.LastIndexOf('.') + 1)..])
                     line = target.Name + ": " + line;
 
+                if (target.CustomMutator is not null)
+                    line += "  [mutator: " + target.CustomMutator + "]";
+
                 if (target.Error is not null)
                     line += "  [invalid: " + target.Error + "]";
 
@@ -134,6 +137,8 @@ internal sealed class CliApplication
         var concolic = new Option<bool>("--concolic") { Description = "Also explore the paths of the corpus inputs with concolic execution (slower; requires the solver)." };
         var solver = new Option<SolverKind>("--solver") { Description = "Solver: Auto (built-in, then Z3 when available), BuiltIn or Z3. Set Z3_LIBRARY_PATH to use a libz3 not shipped for this platform.", DefaultValueFactory = _ => SolverKind.Auto };
         var jobs = new Option<int>("--jobs", "-j") { Description = "Number of workers fuzzing in parallel, sharing the corpus.", DefaultValueFactory = _ => 1 };
+        var inProcess = new Option<bool>("--in-process") { Description = "Run the target in the fuzzer process: faster, but a crash that ends the process (stack overflow, FailFast) ends the fuzzer, and the memory limit is not enforced." };
+        var batchSize = new Option<int?>("--batch-size") { Description = "Maximum number of inputs the agent runs per round trip (default: " + Fuzzer.DefaultMaxBatchSize.ToString(CultureInfo.InvariantCulture) + "; 1 disables batches)." };
 
         var command = new Command("run", "Fuzz a target.");
         AddTargetSourceOptions(command);
@@ -155,14 +160,23 @@ internal sealed class CliApplication
         command.Options.Add(concolic);
         command.Options.Add(solver);
         command.Options.Add(jobs);
+        command.Options.Add(inProcess);
+        command.Options.Add(batchSize);
         AddLimitOptions(command);
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
         {
-            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
-            var targetName = parseResult.GetValue(_target);
             if (parseResult.GetValue(jobs) < 1)
                 throw new CliException("--jobs must be at least 1.");
+
+            if (parseResult.GetValue(inProcess) && parseResult.GetValue(jobs) > 1)
+                throw new CliException("--in-process can't be used with --jobs: the coverage hooks are global to the process.");
+
+            if (parseResult.GetValue(batchSize) is < 1 or > Fuzzer.MaxBatchSize)
+                throw new CliException("--batch-size must be between 1 and " + Fuzzer.MaxBatchSize.ToString(CultureInfo.InvariantCulture) + ".");
+
+            var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+            var targetName = parseResult.GetValue(_target);
 
             var instrumentation = new InstrumentationOptions { InstrumentComparisons = !parseResult.GetValue(noCmpLog) };
             foreach (var value in parseResult.GetValue(_include) ?? [])
@@ -198,6 +212,8 @@ internal sealed class CliApplication
                 Concolic = parseResult.GetValue(concolic),
                 Solver = parseResult.GetValue(solver),
                 Jobs = parseResult.GetValue(jobs),
+                InProcess = parseResult.GetValue(inProcess),
+                BatchSize = parseResult.GetValue(batchSize),
                 Log = _output.WriteLine,
             };
 

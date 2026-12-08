@@ -1,6 +1,7 @@
 using System.Text;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Samples.Targets;
 
 namespace Meziantou.FuzzTesting.Tests;
@@ -45,6 +46,61 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         Assert.True(stopwatch.Elapsed < options.StartupTimeout / 2, stopwatch.Elapsed.ToString());
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(200)]
+    [InlineData(1_000_000)]
+    public void Run_SpinWait_HandsOverEveryExecution(int spinMicroseconds)
+    {
+        // Alternate the results sent in the shared memory (success, ignored exception) and on the pipe (exception), with
+        // pauses so each side also blocks on the pipe and must be woken up
+        using var agent = AgentProcess.Start(new AgentProcessOptions
+        {
+            TargetAssemblyPath = SamplesPath,
+            TargetName = "CrashTargets." + nameof(CrashTargets.ThrowIfStartsWithX),
+            SpinWaitMicroseconds = spinMicroseconds,
+        });
+
+        for (var i = 0; i < 600; i++)
+        {
+            var crash = i % 3 == 0;
+            var result = agent.Run(crash ? "X"u8 : "a"u8);
+            Assert.Equal(crash ? ExecutionStatus.Crash : ExecutionStatus.Success, result.Status);
+            if (crash)
+            {
+                Assert.Equal(CrashKind.Exception, result.Crash!.Kind);
+            }
+
+            if (i % 50 == 0)
+            {
+                Thread.Sleep(2);
+            }
+        }
+
+        Assert.Equal(1, agent.ProcessStartCount);
+        Assert.Equal(600, agent.ExecutionCount);
+    }
+
+    [Fact]
+    public void Run_SpinWait_AfterRestart()
+    {
+        // A crash that kills the agent: the next agent starts with fresh sequences
+        using var agent = AgentProcess.Start(new AgentProcessOptions
+        {
+            TargetAssemblyPath = SamplesPath,
+            TargetName = "CrashTargets." + nameof(CrashTargets.FailFast),
+            SpinWaitMicroseconds = 200,
+        });
+
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(CrashKind.FailFast, agent.Run([1]).Crash!.Kind);
+        }
+
+        Assert.Equal(3, agent.ProcessStartCount);
+    }
+
     [Fact]
     public void Run_Success()
     {
@@ -70,6 +126,171 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
 
         agent.Run(""u8);
         Assert.NotEqual(first, agent.Memory.Coverage.ToArray());
+    }
+
+    [Fact]
+    public void TakeCoverageFeatures_ClearsTheMap_NextRunHasItsOwnCoverage()
+    {
+        using var agent = Start(nameof(CrashTargets.ThrowIfStartsWithX), assemblyPath: _instrumented.InstrumentedPath);
+        var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
+        agent.Run("a"u8);
+        var expectedA = feedback.GetFeatures(agent.Memory.Coverage).ToArray();
+        agent.Run(""u8);
+        var expectedEmpty = feedback.GetFeatures(agent.Memory.Coverage).ToArray();
+        Assert.NotEqual(expectedA, expectedEmpty);
+
+        agent.Run("a"u8);
+        Assert.Equal(expectedA, agent.TakeCoverageFeatures(feedback));
+        Assert.DoesNotContain(agent.Memory.Coverage.ToArray(), b => b != 0);
+
+        // Run doesn't clear the map again: it must only contain the edges of the new execution
+        agent.Run(""u8);
+        Assert.Equal(expectedEmpty, agent.TakeCoverageFeatures(feedback));
+        agent.Run("a"u8);
+        Assert.Equal(expectedA, agent.TakeCoverageFeatures(feedback));
+    }
+
+    private static AgentProcess StartBatchAgent(string target, string assemblyPath, TimeSpan? timeout = null) => AgentProcess.Start(new AgentProcessOptions
+    {
+        TargetAssemblyPath = assemblyPath,
+        TargetName = "CrashTargets." + target,
+        Timeout = timeout,
+        BatchCapacity = 4096,
+    });
+
+    private static void SetBatch(AgentProcess agent, params byte[][] inputs)
+    {
+        agent.Memory.ClearBatch();
+        foreach (var input in inputs)
+        {
+            Assert.True(agent.Memory.TryAddBatchInput(input));
+        }
+    }
+
+    /// <summary>Runs an input and publishes its features, as the fuzzer does for a new corpus input.</summary>
+    private static int[] RunAndPublish(AgentProcess agent, CoverageFeedback feedback, byte[] input)
+    {
+        Assert.Equal(ExecutionStatus.Success, agent.Run(input).Status);
+        var features = agent.TakeCoverageFeatures(feedback).ToArray();
+        Assert.NotEmpty(features);
+        feedback.Add([.. features]);
+        agent.PublishFeatures(features, input.Length);
+        return features;
+    }
+
+    [Fact]
+    public void RunBatch_KnownCoverage_RunsEveryInput_AndClearsTheMap()
+    {
+        using var agent = StartBatchAgent(nameof(CrashTargets.ThrowIfStartsWithX), _instrumented.InstrumentedPath);
+        var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
+        RunAndPublish(agent, feedback, "a"u8.ToArray());
+        var executions = agent.ExecutionCount;
+
+        SetBatch(agent, "a"u8.ToArray(), "b"u8.ToArray(), "c"u8.ToArray());
+        var result = agent.RunBatch();
+        Assert.Equal(2, result.Index);
+        Assert.False(result.Interesting);
+        Assert.False(result.NeedsProcessing);
+        Assert.Equal(ExecutionStatus.Success, result.Result.Status);
+        Assert.Equal(executions + 3, agent.ExecutionCount);
+        Assert.DoesNotContain(agent.Memory.Coverage.ToArray(), b => b != 0);
+
+        // The map is clean: a single run after the batch only has its own coverage
+        agent.Run(""u8);
+        var empty = feedback.GetFeatures(agent.Memory.Coverage).ToArray();
+        agent.Run(""u8);
+        Assert.Equal(empty, agent.TakeCoverageFeatures(feedback));
+    }
+
+    [Fact]
+    public void RunBatch_StopsAtTheFirstInterestingInput_WithItsCoverage()
+    {
+        using var agent = StartBatchAgent(nameof(CrashTargets.ThrowIfStartsWithX), _instrumented.InstrumentedPath);
+        var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
+        agent.Run(""u8);
+        var expected = agent.TakeCoverageFeatures(feedback).ToArray();
+        RunAndPublish(agent, feedback, "a"u8.ToArray());
+
+        SetBatch(agent, "b"u8.ToArray(), [], "c"u8.ToArray());
+        var result = agent.RunBatch();
+        Assert.Equal(1, result.Index);
+        Assert.True(result.Interesting);
+        Assert.True(result.NeedsProcessing);
+        Assert.Equal(expected, agent.TakeCoverageFeatures(feedback));
+    }
+
+    [Fact]
+    public void RunBatch_SmallerInputWithTheSameCoverage_IsInteresting()
+    {
+        using var agent = StartBatchAgent(nameof(CrashTargets.ThrowIfStartsWithX), _instrumented.InstrumentedPath);
+        var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
+        RunAndPublish(agent, feedback, "aa"u8.ToArray());
+
+        SetBatch(agent, "bb"u8.ToArray(), "ccc"u8.ToArray(), "d"u8.ToArray(), "e"u8.ToArray());
+        var result = agent.RunBatch();
+        Assert.Equal(2, result.Index);
+        Assert.True(result.Interesting);
+    }
+
+    [Fact]
+    public void RunBatch_Exception_StopsAtTheCrashingInput()
+    {
+        using var agent = StartBatchAgent(nameof(CrashTargets.ThrowIfStartsWithX), _instrumented.InstrumentedPath);
+        var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
+        RunAndPublish(agent, feedback, "a"u8.ToArray());
+        var pid = agent.ProcessId;
+
+        SetBatch(agent, "a"u8.ToArray(), "Xyz"u8.ToArray(), "a"u8.ToArray());
+        var result = agent.RunBatch(RunFlags.CmpLog);
+        Assert.Equal(1, result.Index);
+        Assert.False(result.Interesting);
+        Assert.True(result.NeedsProcessing);
+        Assert.Equal(CrashKind.Exception, result.Result.Crash!.Kind);
+        Assert.Equal("Input starts with X", result.Result.Crash.Message);
+
+        // The agent keeps running, and the next execution doesn't see the coverage of the crash
+        Assert.Equal(pid, agent.ProcessId);
+        agent.Run("a"u8);
+        Assert.False(feedback.HasNewFeatures(agent.TakeCoverageFeatures(feedback)));
+    }
+
+    [Fact]
+    public void RunBatch_Timeout_ReportsTheInputThatHangs()
+    {
+        // Not instrumented: no coverage, nothing is interesting
+        using var agent = StartBatchAgent(nameof(CrashTargets.Hang), SamplesPath, timeout: TimeSpan.FromMilliseconds(500));
+        SetBatch(agent, [0], [2], [1], [0]);
+        var result = agent.RunBatch();
+        Assert.Equal(2, result.Index);
+        Assert.Equal(CrashKind.Timeout, result.Result.Crash!.Kind);
+
+        // A new agent runs the next inputs
+        SetBatch(agent, [0], [2]);
+        result = agent.RunBatch();
+        Assert.Equal(1, result.Index);
+        Assert.False(result.NeedsProcessing);
+        Assert.Equal(2, agent.ProcessStartCount);
+    }
+
+    [Fact]
+    public void RunBatch_TheTimeoutAppliesToEachInput()
+    {
+        // Each input takes 150 ms: the batch takes longer than the timeout, but no input does
+        using var agent = StartBatchAgent(nameof(CrashTargets.Sleep), SamplesPath, timeout: TimeSpan.FromMilliseconds(400));
+        SetBatch(agent, [150], [150], [150], [150]);
+        var result = agent.RunBatch();
+        Assert.Equal(3, result.Index);
+        Assert.Equal(ExecutionStatus.Success, result.Result.Status);
+    }
+
+    [Fact]
+    public void RunBatch_ProcessDeath_ReportsTheInputThatKilledIt()
+    {
+        using var agent = StartBatchAgent(nameof(CrashTargets.FailFastIfOne), SamplesPath);
+        SetBatch(agent, [0], [0], [1], [0]);
+        var result = agent.RunBatch();
+        Assert.Equal(2, result.Index);
+        Assert.Equal(CrashKind.FailFast, result.Result.Crash!.Kind);
     }
 
     [Fact]

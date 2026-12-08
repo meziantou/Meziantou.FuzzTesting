@@ -43,6 +43,7 @@ internal static class Program
                 try
                 {
                     _ = FuzzTargetInvoker.Create(target);
+                    _ = CustomMutator.Create(target);
                 }
                 catch (FuzzTargetException ex)
                 {

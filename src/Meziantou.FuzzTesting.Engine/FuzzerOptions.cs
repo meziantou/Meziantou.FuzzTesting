@@ -102,6 +102,28 @@ public sealed class FuzzerOptions
     /// </summary>
     public int Jobs { get; init; } = 1;
 
+    /// <summary>
+    /// How long the engine and the agent spin, waiting for each other, before blocking (see
+    /// <see cref="AgentProcessOptions.SpinWaitMicroseconds"/>). <see langword="null"/>: spin when the machine has a core
+    /// for each engine and agent (<see cref="Jobs"/> workers, with a second agent for <see cref="Concolic"/>). 0: never spin.
+    /// </summary>
+    public int? SpinWaitMicroseconds { get; init; }
+
+    /// <summary>
+    /// Maximum number of inputs run by the agent in one round trip: the agent stops a batch at the first input that
+    /// crashes or may find new coverage. Batches are smaller for slower targets, so a batch runs for about 1 ms.
+    /// <see langword="null"/>: <see cref="Fuzzer.DefaultMaxBatchSize"/>. 1: no batches. At most <see cref="Fuzzer.MaxBatchSize"/>.
+    /// </summary>
+    public int? BatchSize { get; init; }
+
+    /// <summary>
+    /// Run the target in the process of the fuzzer instead of an agent process: no round trip per execution, but no
+    /// isolation. A crash that ends the process (stack overflow, FailFast, native crash) ends the fuzzer: its input is
+    /// saved as a crash the next time the fuzzer starts with the same output directory. A timeout saves the input and
+    /// ends the process. The memory limit is not enforced. Not supported with <see cref="Jobs"/> greater than 1.
+    /// </summary>
+    public bool InProcess { get; init; }
+
     /// <summary>Interval between two loads of the inputs found by the other workers.</summary>
     public TimeSpan CorpusSyncInterval { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -139,6 +161,9 @@ public sealed class FuzzerOptions
             AgentPath = AgentPath,
             Log = log,
             Jobs = Jobs,
+            SpinWaitMicroseconds = SpinWaitMicroseconds,
+            BatchSize = BatchSize,
+            InProcess = InProcess,
             CorpusSyncInterval = CorpusSyncInterval,
             WorkerIndex = index,
         };

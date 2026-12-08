@@ -7,7 +7,7 @@ namespace Meziantou.FuzzTesting.Core;
 
 /// <summary>
 /// Memory shared by the engine and the agent, backed by a file (named memory-mapped files are not supported on Unix).
-/// Layout: <see cref="SharedMemoryHeader"/> | input (int length + bytes) | coverage map | cmp log | read log (int count + entries) | block trace | symbolic trace.
+/// Layout: <see cref="SharedMemoryHeader"/> | <see cref="ExecutionControl"/> | input | secondary input (int length + bytes) | coverage map | cmp log | read log (int count + entries) | block trace | symbolic trace | batch | feedback.
 /// </summary>
 public sealed unsafe class SharedMemory : IDisposable
 {
@@ -17,6 +17,7 @@ public sealed unsafe class SharedMemory : IDisposable
     private readonly MemoryMappedViewAccessor _view;
     private readonly byte* _pointer;
     private bool _disposed;
+    private int _batchWriteOffset;
 
     private SharedMemory(string path, MemoryMappedFile file, MemoryMappedViewAccessor view)
     {
@@ -34,6 +35,9 @@ public sealed unsafe class SharedMemory : IDisposable
 
     public int InputCapacity => Header->InputCapacity;
 
+    /// <summary>The control block used to hand over executions.</summary>
+    public ExecutionControl* Control => (ExecutionControl*)(_pointer + Header->ControlOffset);
+
     /// <summary>The coverage map.</summary>
     public Span<byte> Coverage => new(_pointer + Header->CoverageOffset, Header->CoverageSize);
 
@@ -48,8 +52,28 @@ public sealed unsafe class SharedMemory : IDisposable
     /// <summary>The symbolic trace of the last execution, or <see langword="null"/> if the shared memory has none.</summary>
     public SymbolicTraceHeader* Symbolic => Header->SymbolicSize > 0 ? (SymbolicTraceHeader*)(_pointer + Header->SymbolicOffset) : null;
 
-    /// <summary>Creates the shared memory file. Used by the engine.</summary>
-    public static SharedMemory Create(string path, int inputCapacity, int coverageSize = FuzzRuntime.DefaultCoverageSize, int cmpLogSlotCount = CmpLogHeader.DefaultSlotCount, int readLogCapacity = 4096, int blockTraceSize = 0, int symbolicNodeCapacity = 0, int symbolicBranchCapacity = 0)
+    /// <summary>The batch region (see <see cref="RunFlags.Batch"/>), or <see langword="null"/> if the shared memory has none.</summary>
+    public byte* Batch => Header->BatchCapacity > 0 ? _pointer + Header->BatchOffset : null;
+
+    public int BatchCapacity => Header->BatchCapacity;
+
+    /// <summary>Number of inputs in the batch region.</summary>
+    public int BatchCount => Header->BatchCapacity > 0 ? *(int*)Batch : 0;
+
+    /// <summary>
+    /// The buckets seen so far for each edge, published by the engine for the batches (see
+    /// <see cref="SharedMemoryHeader.FeedbackOffset"/>). Empty if the shared memory has no batch region.
+    /// </summary>
+    public Span<byte> Virgin => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset, Header->CoverageSize) : default;
+
+    /// <summary>For each feature, the length of its smallest corpus input plus 1 (0: none). Empty if the shared memory has no batch region.</summary>
+    public Span<int> OwnerLengths => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + Header->CoverageSize, Header->CoverageSize * 8) : default;
+
+    /// <summary>
+    /// Creates the shared memory file. Used by the engine. With a batch region (<c>batchCapacity</c> greater than 0,
+    /// see <see cref="RunFlags.Batch"/>), the shared memory also holds the feedback of the engine.
+    /// </summary>
+    public static SharedMemory Create(string path, int inputCapacity, int coverageSize = FuzzRuntime.DefaultCoverageSize, int cmpLogSlotCount = CmpLogHeader.DefaultSlotCount, int readLogCapacity = 4096, int blockTraceSize = 0, int symbolicNodeCapacity = 0, int symbolicBranchCapacity = 0, int batchCapacity = 0)
     {
         if (coverageSize <= 0 || (coverageSize & (coverageSize - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(coverageSize), "The coverage size must be a power of 2");
@@ -60,15 +84,23 @@ public sealed unsafe class SharedMemory : IDisposable
 
         ArgumentOutOfRangeException.ThrowIfNegative(symbolicNodeCapacity);
         ArgumentOutOfRangeException.ThrowIfNegative(symbolicBranchCapacity);
+        ArgumentOutOfRangeException.ThrowIfNegative(batchCapacity);
+        if (batchCapacity > 0 && batchCapacity < sizeof(int) * 2)
+            throw new ArgumentOutOfRangeException(nameof(batchCapacity), "The batch region is too small");
 
-        var inputOffset = Align(sizeof(SharedMemoryHeader));
-        var coverageOffset = Align(inputOffset + sizeof(int) + inputCapacity);
+        var controlOffset = Align(sizeof(SharedMemoryHeader));
+        var inputOffset = Align(controlOffset + sizeof(ExecutionControl));
+        var secondaryInputOffset = Align(inputOffset + sizeof(int) + inputCapacity);
+        var coverageOffset = Align(secondaryInputOffset + sizeof(int) + inputCapacity);
         var cmpLogOffset = Align(coverageOffset + coverageSize);
         var readLogOffset = Align(cmpLogOffset + CmpLogHeader.GetRegionSize(cmpLogSlotCount));
         var blockTraceOffset = Align(readLogOffset + sizeof(int) + (readLogCapacity * Unsafe.SizeOf<FuzzInputRead>()));
         var symbolicOffset = Align(blockTraceOffset + blockTraceSize);
         var symbolicSize = symbolicNodeCapacity > 0 ? SymbolicTraceHeader.GetRegionSize(symbolicNodeCapacity, symbolicBranchCapacity) : 0;
-        var totalSize = Align(symbolicOffset + symbolicSize);
+        var batchOffset = Align(symbolicOffset + symbolicSize);
+        var feedbackOffset = Align(batchOffset + batchCapacity);
+        var feedbackSize = batchCapacity > 0 ? coverageSize + (coverageSize * 8 * sizeof(int)) : 0;
+        var totalSize = Align(feedbackOffset + feedbackSize);
 
         var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         stream.SetLength(totalSize);
@@ -81,8 +113,10 @@ public sealed unsafe class SharedMemory : IDisposable
         header->Magic = SharedMemoryHeader.ExpectedMagic;
         header->Version = SharedMemoryHeader.CurrentVersion;
         header->TotalSize = totalSize;
+        header->ControlOffset = controlOffset;
         header->InputOffset = inputOffset;
         header->InputCapacity = inputCapacity;
+        header->SecondaryInputOffset = secondaryInputOffset;
         header->CoverageOffset = coverageOffset;
         header->CoverageSize = coverageSize;
         header->CmpLogOffset = cmpLogOffset;
@@ -93,6 +127,9 @@ public sealed unsafe class SharedMemory : IDisposable
         header->BlockTraceSize = blockTraceSize;
         header->SymbolicOffset = symbolicSize > 0 ? symbolicOffset : 0;
         header->SymbolicSize = symbolicSize;
+        header->BatchOffset = batchCapacity > 0 ? batchOffset : 0;
+        header->BatchCapacity = batchCapacity;
+        header->FeedbackOffset = batchCapacity > 0 ? feedbackOffset : 0;
         if (symbolicSize > 0)
         {
             SymbolicTraceHeader.Initialize(memory._pointer + symbolicOffset, symbolicNodeCapacity, symbolicBranchCapacity);
@@ -128,6 +165,82 @@ public sealed unsafe class SharedMemory : IDisposable
 
         input.CopyTo(new Span<byte>(_pointer + Header->InputOffset + sizeof(int), InputCapacity));
         *(int*)(_pointer + Header->InputOffset) = input.Length;
+    }
+
+    /// <summary>The second input given to the cross-over of a custom mutator.</summary>
+    public ReadOnlySpan<byte> SecondaryInput => new(_pointer + Header->SecondaryInputOffset + sizeof(int), *(int*)(_pointer + Header->SecondaryInputOffset));
+
+    public void SetSecondaryInput(ReadOnlySpan<byte> input)
+    {
+        if (input.Length > InputCapacity)
+            throw new ArgumentException($"The input is longer than the capacity ({InputCapacity} bytes)", nameof(input));
+
+        input.CopyTo(new Span<byte>(_pointer + Header->SecondaryInputOffset + sizeof(int), InputCapacity));
+        *(int*)(_pointer + Header->SecondaryInputOffset) = input.Length;
+    }
+
+    /// <summary>Empties the batch region. Used by the engine before adding the inputs of a batch.</summary>
+    public void ClearBatch()
+    {
+        if (BatchCapacity == 0)
+            throw new InvalidOperationException("The shared memory has no batch region");
+
+        *(int*)Batch = 0;
+        _batchWriteOffset = sizeof(int);
+    }
+
+    /// <summary>Adds an input to the batch region. Returns <see langword="false"/> when it is full.</summary>
+    public bool TryAddBatchInput(ReadOnlySpan<byte> input)
+    {
+        if (BatchCapacity == 0)
+            throw new InvalidOperationException("The shared memory has no batch region");
+
+        if (_batchWriteOffset < sizeof(int) || (long)_batchWriteOffset + sizeof(int) + input.Length > BatchCapacity)
+            return false;
+
+        var batch = Batch;
+        *(int*)(batch + _batchWriteOffset) = input.Length;
+        input.CopyTo(new Span<byte>(batch + _batchWriteOffset + sizeof(int), input.Length));
+        _batchWriteOffset += sizeof(int) + input.Length;
+        (*(int*)batch)++;
+        return true;
+    }
+
+    /// <summary>Returns an input of the batch region.</summary>
+    public ReadOnlySpan<byte> GetBatchInput(int index)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, BatchCount);
+        var position = Batch + sizeof(int);
+        for (var i = 0; i < index; i++)
+        {
+            position += sizeof(int) + *(int*)position;
+        }
+
+        return new ReadOnlySpan<byte>(position + sizeof(int), *(int*)position);
+    }
+
+    /// <summary>
+    /// Publishes the features of a corpus input for the batches: marks them as seen, and records
+    /// <paramref name="length"/> when it is smaller than the smallest input known for the feature. Does nothing if the
+    /// shared memory has no batch region.
+    /// </summary>
+    public void PublishFeatures(ReadOnlySpan<int> features, int length)
+    {
+        if (Header->FeedbackOffset == 0)
+            return;
+
+        var virgin = Virgin;
+        var owners = OwnerLengths;
+        foreach (var feature in features)
+        {
+            virgin[feature >> 3] |= (byte)(1 << (feature & 7));
+            var current = owners[feature];
+            if (current == 0 || current - 1 > length)
+            {
+                owners[feature] = length + 1;
+            }
+        }
     }
 
     /// <summary>The reads done by the target during the last execution, when read tracking was enabled.</summary>

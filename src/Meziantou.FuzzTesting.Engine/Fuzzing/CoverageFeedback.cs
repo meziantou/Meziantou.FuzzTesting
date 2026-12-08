@@ -1,5 +1,8 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using Meziantou.FuzzTesting.Core;
 
 namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 
@@ -9,8 +12,6 @@ namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 /// </summary>
 public sealed class CoverageFeedback
 {
-    private static readonly byte[] BucketLookup = CreateBucketLookup();
-
     // For each edge, the buckets seen so far (one bit per bucket)
     private readonly byte[] _virgin;
     private readonly List<int> _features = [];
@@ -29,7 +30,7 @@ public sealed class CoverageFeedback
     public int MapSize => _virgin.Length;
 
     /// <summary>Returns the bucket bit (0-7) of a hit count, or -1 for 0.</summary>
-    public static int GetBucket(byte hitCount) => hitCount == 0 ? -1 : BitOperations.Log2(BucketLookup[hitCount]);
+    public static int GetBucket(byte hitCount) => hitCount == 0 ? -1 : BitOperations.Log2(CoverageTriage.BucketBits[hitCount]);
 
     /// <summary>Returns the features (edge * 8 + bucket) of a coverage map, sorted. The list is reused by the next call.</summary>
     public List<int> GetFeatures(ReadOnlySpan<byte> map)
@@ -84,60 +85,79 @@ public sealed class CoverageFeedback
         }
     }
 
-    internal static void CollectFeatures(ReadOnlySpan<byte> map, List<int> features)
+    /// <summary>
+    /// Returns the features of a coverage map like <see cref="GetFeatures(ReadOnlySpan{byte})"/>, and sets the map to
+    /// zero in the same pass: only the non-zero parts of the map are written.
+    /// </summary>
+    public List<int> GetFeaturesAndClear(Span<byte> map)
     {
+        _features.Clear();
+        CollectFeatures(map, _features, clear: true);
+        return _features;
+    }
+
+    internal static void CollectFeatures(ReadOnlySpan<byte> map, List<int> features)
+        => CollectFeatures(MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(map), map.Length), features, clear: false);
+
+    private static void CollectFeatures(Span<byte> map, List<int> features, bool clear)
+    {
+        // Most of the map is zero: skip 64 bytes at a time, and in a non-zero block, only visit the non-zero bytes
+        const int ChunkSize = 64;
         var index = 0;
-        if (Vector.IsHardwareAccelerated && map.Length >= Vector<byte>.Count)
+        ref var start = ref MemoryMarshal.GetReference(map);
+        ref var lookup = ref MemoryMarshal.GetReference(CoverageTriage.BucketBits);
+        if (Vector128.IsHardwareAccelerated)
         {
-            var vectors = MemoryMarshal.Cast<byte, Vector<byte>>(map);
-            for (var v = 0; v < vectors.Length; v++)
+            var end = map.Length - ChunkSize;
+            for (; index <= end; index += ChunkSize)
             {
-                if (vectors[v] == Vector<byte>.Zero)
+                var v0 = Vector128.LoadUnsafe(ref start, (nuint)index);
+                var v1 = Vector128.LoadUnsafe(ref start, (nuint)(index + 16));
+                var v2 = Vector128.LoadUnsafe(ref start, (nuint)(index + 32));
+                var v3 = Vector128.LoadUnsafe(ref start, (nuint)(index + 48));
+                if ((v0 | v1 | v2 | v3) == Vector128<byte>.Zero)
                     continue;
 
-                var start = v * Vector<byte>.Count;
-                for (var i = start; i < start + Vector<byte>.Count; i++)
+                AddFeatures(v0, index, ref lookup, features);
+                AddFeatures(v1, index + 16, ref lookup, features);
+                AddFeatures(v2, index + 32, ref lookup, features);
+                AddFeatures(v3, index + 48, ref lookup, features);
+                if (clear)
                 {
-                    AddFeature(map, i, features);
+                    Vector128<byte>.Zero.StoreUnsafe(ref start, (nuint)index);
+                    Vector128<byte>.Zero.StoreUnsafe(ref start, (nuint)(index + 16));
+                    Vector128<byte>.Zero.StoreUnsafe(ref start, (nuint)(index + 32));
+                    Vector128<byte>.Zero.StoreUnsafe(ref start, (nuint)(index + 48));
                 }
             }
-
-            index = vectors.Length * Vector<byte>.Count;
         }
 
         for (; index < map.Length; index++)
         {
-            AddFeature(map, index, features);
-        }
-    }
-
-    private static void AddFeature(ReadOnlySpan<byte> map, int index, List<int> features)
-    {
-        var count = map[index];
-        if (count != 0)
-        {
-            features.Add((index << 3) | BitOperations.Log2(BucketLookup[count]));
-        }
-    }
-
-    private static byte[] CreateBucketLookup()
-    {
-        var lookup = new byte[256];
-        for (var i = 1; i < 256; i++)
-        {
-            lookup[i] = i switch
+            var count = map[index];
+            if (count != 0)
             {
-                1 => 1,
-                2 => 2,
-                3 => 4,
-                <= 7 => 8,
-                <= 15 => 16,
-                <= 31 => 32,
-                <= 127 => 64,
-                _ => 128,
-            };
+                features.Add((index << 3) | BitOperations.Log2(Unsafe.Add(ref lookup, count)));
+                if (clear)
+                {
+                    map[index] = 0;
+                }
+            }
         }
+    }
 
-        return lookup;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddFeatures(Vector128<byte> values, int offset, ref byte lookup, List<int> features)
+    {
+        if (values == Vector128<byte>.Zero)
+            return;
+
+        var mask = (~Vector128.Equals(values, Vector128<byte>.Zero)).ExtractMostSignificantBits();
+        while (mask != 0)
+        {
+            var i = BitOperations.TrailingZeroCount(mask);
+            mask &= mask - 1;
+            features.Add(((offset + i) << 3) | BitOperations.Log2(Unsafe.Add(ref lookup, values.GetElement(i))));
+        }
     }
 }

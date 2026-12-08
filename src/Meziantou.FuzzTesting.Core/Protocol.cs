@@ -11,10 +11,9 @@ public enum MessageType : byte
     /// <summary>Agent → engine: the target is loaded. Payload: <see cref="FuzzTargetInfo"/> (JSON).</summary>
     Ready = 1,
 
-    /// <summary>Engine → agent: run the input stored in the shared memory. Payload: <see cref="RunFlags"/>.</summary>
-    Run = 2,
+    // 2 was Run: executions are requested through the ExecutionControl of the shared memory
 
-    /// <summary>Agent → engine: the execution completed. Payload: <see cref="ExecutionReport"/>.</summary>
+    /// <summary>Agent → engine: the execution completed with a message (exception...). Payload: <see cref="ExecutionReport"/>. Sent before the response sequence of the <see cref="ExecutionControl"/> changes.</summary>
     Done = 3,
 
     /// <summary>Agent → engine: the agent cannot start (e.g. target not found). Payload: message.</summary>
@@ -25,6 +24,9 @@ public enum MessageType : byte
 
     /// <summary>Engine → agent: exit.</summary>
     Exit = 6,
+
+    /// <summary>Either direction: the sequence of the <see cref="ExecutionControl"/> changed while the other side was blocked on the pipe.</summary>
+    Wake = 7,
 }
 
 [Flags]
@@ -40,6 +42,22 @@ public enum RunFlags
 
     /// <summary>Record the symbolic trace (target instrumented for concolic execution).</summary>
     Symbolic = 4,
+
+    /// <summary>
+    /// Mutate the input with the custom mutator of the target before running it, and write the result to the input of
+    /// the shared memory (see <see cref="ExecutionControl.MutationSeed"/>).
+    /// </summary>
+    Mutate = 8,
+
+    /// <summary>With <see cref="Mutate"/>: combine the input with the secondary input (cross-over of the custom mutator).</summary>
+    CrossOver = 16,
+
+    /// <summary>
+    /// Run the inputs of the batch region one after the other (see <see cref="SharedMemory.Batch"/>), and stop at the
+    /// first one that fails or may hit new features (see <see cref="CoverageTriage"/>). <see cref="CmpLog"/> applies to the
+    /// first input only.
+    /// </summary>
+    Batch = 32,
 }
 
 /// <summary>How an execution ended, as reported by the agent.</summary>
@@ -61,6 +79,9 @@ public enum ExecutionOutcome : byte
 
     /// <summary>An exception on another thread is terminating the process.</summary>
     UnhandledException = 5,
+
+    /// <summary>The custom mutator threw an exception or returned an invalid size. The target didn't run.</summary>
+    MutatorError = 6,
 }
 
 public sealed class ExecutionReport
@@ -145,11 +166,24 @@ public sealed class FuzzTargetInfo
     /// <summary>The inputs given with <see cref="FuzzSeedAttribute"/>.</summary>
     public byte[][] Seeds { get; set; } = [];
 
-    public static FuzzTargetInfo Create(FuzzTargetDescriptor target)
+    /// <summary>The type of the custom mutator (<see cref="FuzzMutatorAttribute"/>), if any.</summary>
+    public string? CustomMutator { get; set; }
+
+    /// <summary>The fraction of the mutations done by the custom mutator.</summary>
+    public double CustomMutatorProbability { get; set; }
+
+    /// <summary>The custom mutator implements <see cref="IFuzzMutator.CrossOver"/>.</summary>
+    public bool CustomCrossOver { get; set; }
+
+    public static FuzzTargetInfo Create(FuzzTargetDescriptor target, Core.CustomMutator? mutator = null)
     {
         var attribute = target.Attribute;
+        var mutatorAttribute = mutator?.Attribute ?? Core.CustomMutator.GetAttribute(target);
         return new FuzzTargetInfo
         {
+            CustomMutator = mutatorAttribute?.MutatorType.FullName,
+            CustomMutatorProbability = mutatorAttribute?.Probability ?? 0,
+            CustomCrossOver = mutator?.SupportsCrossOver ?? false,
             Name = target.Name,
             FullName = target.FullName,
             Parameters = "(" + string.Join(", ", target.Method.GetParameters().Select(p => FormatType(p.ParameterType))) + ")",
@@ -248,13 +282,6 @@ public sealed class ProtocolStream
         }
     }
 
-    public void WriteRun(RunFlags flags)
-    {
-        Span<byte> payload = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(payload, (int)flags);
-        Write(MessageType.Run, payload);
-    }
-
     public void WriteReport(MessageType type, ExecutionReport report)
     {
         using var stream = new MemoryStream();
@@ -318,8 +345,6 @@ public sealed class ProtocolStream
 
 public readonly record struct Message(MessageType Type, byte[] Payload)
 {
-    public RunFlags GetRunFlags() => Payload.Length >= 4 ? (RunFlags)BinaryPrimitives.ReadInt32LittleEndian(Payload) : RunFlags.None;
-
     public string GetString() => Encoding.UTF8.GetString(Payload);
 
     public FuzzTargetInfo GetTargetInfo() => JsonSerializer.Deserialize(Payload, ProtocolJsonContext.Default.FuzzTargetInfo) ?? new FuzzTargetInfo();

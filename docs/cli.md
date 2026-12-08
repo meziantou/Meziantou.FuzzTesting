@@ -36,7 +36,7 @@ The project is built with `dotnet build`. The assemblies of its output folder ar
 
 ## `list`
 
-Lists the targets, with their parameters. Invalid targets (e.g. a `FuzzInput` that is not the last parameter) are listed with the reason, and the exit code is 2.
+Lists the targets, with their parameters and their [custom mutator](writing-fuzz-targets.md#custom-mutators), if any. Invalid targets (e.g. a `FuzzInput` that is not the last parameter) are listed with the reason, and the exit code is 2.
 
 ```shell
 dotnet fuzz list -p tests/MyLib.Fuzzing
@@ -69,6 +69,8 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
 | `--concolic` | Also explore the corpus inputs with concolic execution: the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |
 | `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. |
+| `--batch-size` | Maximum number of inputs the agent runs in one round trip (default: 64, at most 4096; `1` disables batches). Batches are smaller for slow targets, so a batch runs for about 1 ms. |
+| `--in-process` | Run the target in the fuzzer process, without an agent (see [In-process execution](how-it-works.md#in-process-execution)). Faster for fast targets, but a crash that ends the process (stack overflow, `FailFast`, access violation) ends the fuzzer: its input is saved as a crash at the next run with the same output directory. A timeout saves the input and exits. The memory limit is not enforced. The target must run on the runtime of the fuzzer, without another shared framework (ASP.NET Core). Not supported with `-j`. |
 
 `Ctrl+C` stops fuzzing and writes the statistics.
 
@@ -83,7 +85,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
   fuzzer-stats.json            Executions, coverage, corpus, crashes... (fuzzer-stats-<n>.json for the workers of -j)
   .instrumented/               The instrumented assemblies (reused when the target didn't change)
   .concolic/                   The assemblies instrumented for concolic execution (with --concolic)
-  .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j)
+  .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j), in-process.shm with --in-process
   .work-concolic/              Shared memory and logs of the concolic agent (with --concolic)
 ```
 
@@ -120,7 +122,7 @@ Crashes are deduplicated by kind and by the top frames of the stack trace: the h
 | `lim` | Current maximum length (it grows when the corpus stops growing). |
 | `exec/s`, `rss` | Speed and memory of the agent. |
 | `L` | Length of the input / maximum length. |
-| `MS` | Mutations that produced the input. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `CONCOLIC` an input from concolic execution, `SYNC` an input of another worker. |
+| `MS` | Mutations that produced the input. `Custom` and `CustomCrossOver` are mutations of the custom mutator. `I2S` is a comparison operand put in the input, `SOLVE` an input from the solver, `CONCOLIC` an input from concolic execution, `SYNC` an input of another worker. |
 
 ## `repro`
 

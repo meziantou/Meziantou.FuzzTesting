@@ -7,6 +7,12 @@ public enum ExecutionStatus
 
     /// <summary>The input crashed the target, see <see cref="ExecutionResult.Crash"/>.</summary>
     Crash,
+
+    /// <summary>
+    /// The custom mutator failed (exception, invalid size, or it killed the process), see
+    /// <see cref="ExecutionResult.MutatorError"/>. The target didn't run.
+    /// </summary>
+    MutatorError,
 }
 
 public enum CrashKind
@@ -93,6 +99,9 @@ public sealed class ExecutionResult
 
     /// <summary>The target threw an exception listed in <see cref="FuzzTargetAttribute.IgnoredExceptions"/>.</summary>
     public bool IgnoredException { get; init; }
+
+    /// <summary>The error of the custom mutator, when <see cref="Status"/> is <see cref="ExecutionStatus.MutatorError"/>.</summary>
+    public string? MutatorError { get; init; }
 
     public bool IsCrash => Status == ExecutionStatus.Crash;
 }

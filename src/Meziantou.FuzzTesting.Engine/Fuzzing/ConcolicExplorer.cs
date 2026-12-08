@@ -42,7 +42,7 @@ public sealed class ConcolicTrace
 
 /// <summary>An input variable of a concolic problem.</summary>
 /// <param name="ReadIndex">The read of the input the variable comes from.</param>
-/// <param name="ByteIndex">For a byte of a byte array read, the index of the byte in the array; otherwise -1 (the integer value of the read).</param>
+/// <param name="ByteIndex">For a byte of a byte array read or an ASCII character of a string read, the index of the byte in the read; otherwise -1 (the integer value of the read).</param>
 public readonly record struct ConcolicVariable(int ReadIndex, int ByteIndex);
 
 /// <summary>A branch outcome to reach: a solver problem (the path to the branch and the negated branch).</summary>
@@ -89,10 +89,15 @@ public sealed class ConcolicExplorer
 
     private const int MaxSwitchCases = 16;
 
-    private readonly HashSet<(int Site, int Outcome)> _seen = [];
-    private readonly Dictionary<(int Site, int Outcome), int> _attempts = [];
+    /// <summary>
+    /// The occurrences of a branch in a trace (the iterations of a loop) are distinct targets up to this one; the later ones are one target.
+    /// </summary>
+    private const int MaxOccurrence = 8;
 
-    /// <summary>Number of distinct branch outcomes seen in the traces.</summary>
+    private readonly HashSet<(int Site, int Outcome, int Occurrence)> _seen = [];
+    private readonly Dictionary<(int Site, int Outcome, int Occurrence), int> _attempts = [];
+
+    /// <summary>Number of distinct branch outcomes seen in the traces (the first occurrences of a branch are distinct outcomes).</summary>
     public int SeenOutcomeCount => _seen.Count;
 
     /// <summary>Returns the branch outcomes to try to reach from this trace, most recent first in the path.</summary>
@@ -101,17 +106,25 @@ public sealed class ConcolicExplorer
         ArgumentNullException.ThrowIfNull(trace);
         ArgumentNullException.ThrowIfNull(reads);
 
-        foreach (var branch in trace.Branches)
+        // Occurrence of each branch of the trace: a condition checked in a loop is a distinct target at each iteration
+        var occurrences = new int[trace.Branches.Length];
+        var counts = new Dictionary<int, int>();
+        for (var i = 0; i < trace.Branches.Length; i++)
         {
-            _seen.Add((branch.Site, branch.Outcome));
+            var site = trace.Branches[i].Site;
+            var count = counts.GetValueOrDefault(site);
+            occurrences[i] = Math.Min(count, MaxOccurrence);
+            counts[site] = count + 1;
+            _seen.Add((site, trace.Branches[i].Outcome, occurrences[i]));
         }
 
         var builder = new ExpressionBuilder(trace, input, reads);
         var result = new List<ConcolicTarget>();
         var path = new List<SolverConstraint>(); // Constraint of each branch that could be converted, in order
-        var targeted = new HashSet<(int, int)>();
-        foreach (var branch in trace.Branches)
+        var targeted = new HashSet<(int, int, int)>();
+        for (var i = 0; i < trace.Branches.Length; i++)
         {
+            var branch = trace.Branches[i];
             var expression = builder.Get(branch.Node);
             if (expression is null)
                 continue;
@@ -120,7 +133,7 @@ public sealed class ConcolicExplorer
             {
                 foreach (var outcome in GetOtherOutcomes(branch))
                 {
-                    var key = (branch.Site, outcome);
+                    var key = (branch.Site, outcome, occurrences[i]);
                     if (_seen.Contains(key) || !targeted.Add(key) || _attempts.GetValueOrDefault(key) >= MaxAttempts)
                         continue;
 
@@ -276,6 +289,7 @@ public sealed class ConcolicExplorer
         private readonly int[] _depths;
         private readonly bool[] _built;
         private readonly Dictionary<ConcolicVariable, int> _variableIds = [];
+        private readonly Dictionary<int, StringReadLayout> _strings = [];
         private readonly List<(ConcolicVariable Source, SolverVariable Variable)> _variables = [];
 
         public ExpressionBuilder(ConcolicTrace trace, ReadOnlySpan<byte> input, IReadOnlyList<FuzzInputRead> reads)
@@ -438,6 +452,9 @@ public sealed class ConcolicExplorer
             var read = _reads[readIndex];
             if (node.Left >= 0)
             {
+                if (read.Kind is FuzzInputReadKind.String or FuzzInputReadKind.RemainingString)
+                    return CreateCharacter(node, readIndex, read);
+
                 // A byte of a byte array read: only plain bytes can be written back
                 if (read.Kind is not (FuzzInputReadKind.Bytes or FuzzInputReadKind.RemainingBytes) || node.Left >= read.Length || read.Offset + node.Left >= _input.Length)
                     return null;
@@ -464,6 +481,27 @@ public sealed class ConcolicExplorer
             });
 
             return SolverExpression.Variable(variableId, node.Width);
+        }
+
+        // Character Left of a string read, whose value is Right: a 7-bit variable for the byte it comes from (so that the solution is ASCII,
+        // one byte per character), or its value when it doesn't come from one byte (multi-byte UTF-8 sequence, escaped backslash...)
+        private SolverExpression CreateCharacter(SymbolicNode node, int readIndex, FuzzInputRead read)
+        {
+            var value = SolverExpression.Constant(unchecked((ulong)node.Right) & BitVector.Mask(node.Width), node.Width);
+            if (!_strings.TryGetValue(readIndex, out var layout))
+            {
+                layout = StringReadLayout.Decode(_input, read);
+                _strings[readIndex] = layout;
+            }
+
+            var index = node.Left;
+            if (index >= layout.Text.Length || layout.Text[index] != node.Right || layout.ByteIndexes[index] < 0)
+                return value;
+
+            var byteIndex = layout.ByteIndexes[index];
+            var source = new ConcolicVariable(readIndex, byteIndex);
+            var id = GetOrAddVariable(source, () => new SolverVariable(0, 7) { CurrentValue = _input[read.Offset + byteIndex] & 0x7FUL, Name = $"read{readIndex}[{byteIndex}]" });
+            return SolverExpression.Variable(id, 7).Resize(node.Width, signed: false);
         }
 
         private int GetOrAddVariable(ConcolicVariable source, Func<SolverVariable> create)

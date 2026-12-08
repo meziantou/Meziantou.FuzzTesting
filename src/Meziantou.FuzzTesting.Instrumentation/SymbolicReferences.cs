@@ -21,6 +21,9 @@ internal sealed class SymbolicReferences
         AfterCall = Create("AfterCall", v, i32, i32, i32);
         InputRead = Create("InputRead", v, i32, i32, i32, i32);
         InputBytes = Create("InputBytes", v, obj);
+        InputString = Create("InputString", v, obj);
+        StringChar = Create("StringChar", i32, ElementString, i32, i32);
+        DeriveString = Create("DeriveString", v, obj);
         Copy = Create("Copy", v, i32, i32);
         Clear = Create("Clear", v, i32);
         LoadField = Create("LoadField", v, obj, i32, i32);
@@ -60,6 +63,9 @@ internal sealed class SymbolicReferences
     public MemberReferenceHandle AfterCall { get; }
     public MemberReferenceHandle InputRead { get; }
     public MemberReferenceHandle InputBytes { get; }
+    public MemberReferenceHandle InputString { get; }
+    public MemberReferenceHandle StringChar { get; }
+    public MemberReferenceHandle DeriveString { get; }
     public MemberReferenceHandle Copy { get; }
     public MemberReferenceHandle Clear { get; }
     public MemberReferenceHandle LoadField { get; }

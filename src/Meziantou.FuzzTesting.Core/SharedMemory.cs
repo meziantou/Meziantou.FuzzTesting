@@ -7,7 +7,7 @@ namespace Meziantou.FuzzTesting.Core;
 
 /// <summary>
 /// Memory shared by the engine and the agent, backed by a file (named memory-mapped files are not supported on Unix).
-/// Layout: <see cref="SharedMemoryHeader"/> | <see cref="ExecutionControl"/> | input | secondary input (int length + bytes) | coverage map | cmp log | read log (int count + entries) | block trace | symbolic trace | batch | feedback.
+/// Layout: <see cref="SharedMemoryHeader"/> | <see cref="ExecutionControl"/> | input | secondary input (int length + bytes) | coverage map and extra features | cmp log | read log (int count + entries) | block trace | symbolic trace | batch | feedback.
 /// </summary>
 public sealed unsafe class SharedMemory : IDisposable
 {
@@ -38,8 +38,21 @@ public sealed unsafe class SharedMemory : IDisposable
     /// <summary>The control block used to hand over executions.</summary>
     public ExecutionControl* Control => (ExecutionControl*)(_pointer + Header->ControlOffset);
 
-    /// <summary>The coverage map.</summary>
-    public Span<byte> Coverage => new(_pointer + Header->CoverageOffset, Header->CoverageSize);
+    /// <summary>The coverage map: the edges (<see cref="EdgeMapSize"/> bytes), then the extra features (state transitions, value profile).</summary>
+    public Span<byte> Coverage => new(_pointer + Header->CoverageOffset, MapSize);
+
+    /// <summary>Size of the edge map: the indexes of the coverage map below it are edges, the others are extra features.</summary>
+    public int EdgeMapSize => Header->CoverageSize;
+
+    /// <summary>Size of the coverage map, extra features included.</summary>
+    public int MapSize => Header->CoverageSize + Header->ExtraFeatureSize;
+
+    /// <summary>Records the value profile of the comparisons in the extra features (see <see cref="SharedMemoryHeader.ValueProfile"/>). Read by the agent when it attaches.</summary>
+    public bool ValueProfile
+    {
+        get => Header->ValueProfile != 0;
+        set => Header->ValueProfile = value ? 1 : 0;
+    }
 
     /// <summary>The cmp log table.</summary>
     public CmpLogHeader* CmpLog => (CmpLogHeader*)(_pointer + Header->CmpLogOffset);
@@ -64,25 +77,35 @@ public sealed unsafe class SharedMemory : IDisposable
     /// The buckets seen so far for each edge, published by the engine for the batches (see
     /// <see cref="SharedMemoryHeader.FeedbackOffset"/>). Empty if the shared memory has no batch region.
     /// </summary>
-    public Span<byte> Virgin => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset, Header->CoverageSize) : default;
+    public Span<byte> Virgin => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset, MapSize) : default;
 
     /// <summary>For each feature, the length of its smallest corpus input plus 1 (0: none). Empty if the shared memory has no batch region.</summary>
-    public Span<int> OwnerLengths => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + Header->CoverageSize, Header->CoverageSize * 8) : default;
+    public Span<int> OwnerLengths => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + MapSize, MapSize * 8) : default;
 
     /// <summary>
     /// For each edge, the number of executions that hit it: counted by the agent for the inputs of a batch that found
     /// nothing, and by the engine for the inputs it processes. Empty if the shared memory has no batch region.
     /// </summary>
-    public Span<uint> EdgeHits => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + Header->CoverageSize + (Header->CoverageSize * 8 * sizeof(int)), Header->CoverageSize) : default;
+    public Span<uint> EdgeHits => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + MapSize + (MapSize * 8 * sizeof(int)), MapSize) : default;
+
+    /// <summary>
+    /// For each edge, the largest of the <see cref="OwnerLengths"/> of its features (length + 1, 0: none, at most <see cref="ushort.MaxValue"/>):
+    /// an input at least this long can't replace the smallest input of a feature of the edge. 2 bytes per edge, where
+    /// <see cref="OwnerLengths"/> has 32: the agent checks it first. Empty if the shared memory has no batch region.
+    /// </summary>
+    public Span<ushort> MaxOwnerLengths => Header->FeedbackOffset > 0 ? new(_pointer + Header->FeedbackOffset + MapSize + (MapSize * 8 * sizeof(int)) + (MapSize * sizeof(uint)), MapSize) : default;
 
     /// <summary>
     /// Creates the shared memory file. Used by the engine. With a batch region (<c>batchCapacity</c> greater than 0,
     /// see <see cref="RunFlags.Batch"/>), the shared memory also holds the feedback of the engine.
     /// </summary>
-    public static SharedMemory Create(string path, int inputCapacity, int coverageSize = FuzzRuntime.DefaultCoverageSize, int cmpLogSlotCount = CmpLogHeader.DefaultSlotCount, int readLogCapacity = 4096, int blockTraceSize = 0, int symbolicNodeCapacity = 0, int symbolicBranchCapacity = 0, int batchCapacity = 0)
+    public static SharedMemory Create(string path, int inputCapacity, int coverageSize = FuzzRuntime.DefaultCoverageSize, int cmpLogSlotCount = CmpLogHeader.DefaultSlotCount, int readLogCapacity = 4096, int blockTraceSize = 0, int symbolicNodeCapacity = 0, int symbolicBranchCapacity = 0, int batchCapacity = 0, int extraFeatureSize = FuzzRuntime.DefaultExtraFeatureSize)
     {
         if (coverageSize <= 0 || (coverageSize & (coverageSize - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(coverageSize), "The coverage size must be a power of 2");
+
+        if (extraFeatureSize < 0 || (extraFeatureSize & (extraFeatureSize - 1)) != 0)
+            throw new ArgumentOutOfRangeException(nameof(extraFeatureSize), "The size of the extra features must be 0 or a power of 2");
 
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(inputCapacity);
         if (blockTraceSize < 0 || (blockTraceSize & (blockTraceSize - 1)) != 0)
@@ -98,14 +121,15 @@ public sealed unsafe class SharedMemory : IDisposable
         var inputOffset = Align(controlOffset + sizeof(ExecutionControl));
         var secondaryInputOffset = Align(inputOffset + sizeof(int) + inputCapacity);
         var coverageOffset = Align(secondaryInputOffset + sizeof(int) + inputCapacity);
-        var cmpLogOffset = Align(coverageOffset + coverageSize);
+        var mapSize = coverageSize + extraFeatureSize;
+        var cmpLogOffset = Align(coverageOffset + mapSize);
         var readLogOffset = Align(cmpLogOffset + CmpLogHeader.GetRegionSize(cmpLogSlotCount));
         var blockTraceOffset = Align(readLogOffset + sizeof(int) + (readLogCapacity * Unsafe.SizeOf<FuzzInputRead>()));
         var symbolicOffset = Align(blockTraceOffset + blockTraceSize);
         var symbolicSize = symbolicNodeCapacity > 0 ? SymbolicTraceHeader.GetRegionSize(symbolicNodeCapacity, symbolicBranchCapacity) : 0;
         var batchOffset = Align(symbolicOffset + symbolicSize);
         var feedbackOffset = Align(batchOffset + batchCapacity);
-        var feedbackSize = batchCapacity > 0 ? coverageSize + (coverageSize * 8 * sizeof(int)) + (coverageSize * sizeof(uint)) : 0;
+        var feedbackSize = batchCapacity > 0 ? mapSize + (mapSize * 8 * sizeof(int)) + (mapSize * sizeof(uint)) + (mapSize * sizeof(ushort)) : 0;
         var totalSize = Align(feedbackOffset + feedbackSize);
 
         var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
@@ -125,6 +149,7 @@ public sealed unsafe class SharedMemory : IDisposable
         header->SecondaryInputOffset = secondaryInputOffset;
         header->CoverageOffset = coverageOffset;
         header->CoverageSize = coverageSize;
+        header->ExtraFeatureSize = extraFeatureSize;
         header->CmpLogOffset = cmpLogOffset;
         header->CmpLogSlotCount = cmpLogSlotCount;
         header->ReadLogOffset = readLogOffset;
@@ -238,13 +263,24 @@ public sealed unsafe class SharedMemory : IDisposable
 
         var virgin = Virgin;
         var owners = OwnerLengths;
+        var maxOwners = MaxOwnerLengths;
         foreach (var feature in features)
         {
-            virgin[feature >> 3] |= (byte)(1 << (feature & 7));
+            var edge = feature >> 3;
+            virgin[edge] |= (byte)(1 << (feature & 7));
             var current = owners[feature];
             if (current == 0 || current - 1 > length)
             {
                 owners[feature] = length + 1;
+
+                // The largest owner of the edge may have changed (decreased, or a first owner)
+                var max = 0;
+                foreach (var owner in owners.Slice(edge << 3, 8))
+                {
+                    max = Math.Max(max, owner);
+                }
+
+                maxOwners[edge] = (ushort)Math.Min(max, ushort.MaxValue);
             }
         }
     }

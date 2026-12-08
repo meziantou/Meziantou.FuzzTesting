@@ -74,6 +74,40 @@ public static class PlantedBugs
         }
     }
 
+    private static readonly FrozenDictionary<(TransactionState State, Keyword Keyword), TransactionState> TransactionTransitions = new Dictionary<(TransactionState, Keyword), TransactionState>
+    {
+        [(TransactionState.None, Keyword.Begin)] = TransactionState.Begun,
+        [(TransactionState.Begun, Keyword.Transaction)] = TransactionState.InTransaction,
+        [(TransactionState.InTransaction, Keyword.Isolation)] = TransactionState.Isolation,
+        [(TransactionState.Isolation, Keyword.Level)] = TransactionState.Level,
+        [(TransactionState.Level, Keyword.Serializable)] = TransactionState.Serializable,
+        [(TransactionState.Serializable, Keyword.Commit)] = TransactionState.Committed,
+    }.ToFrozenDictionary();
+
+    private enum TransactionState
+    {
+        None, Begun, InTransaction, Isolation, Level, Serializable, Committed,
+    }
+
+    /// <summary>
+    /// The statement of <see cref="KeywordSequence"/> parsed by a state machine driven by a table, with the state in an
+    /// enum: every step runs the same code, so only the transitions of the state show the progress.
+    /// </summary>
+    [FuzzTarget(MaxLength = 256)]
+    public static void TransactionStateMachine(FuzzInput input)
+    {
+        var state = TransactionState.None;
+        foreach (var token in input.ReadRemainingString().Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Keywords.TryGetValue(token, out var keyword))
+                return;
+
+            state = TransactionTransitions.TryGetValue((state, keyword), out var next) ? next : TransactionState.None;
+            if (state == TransactionState.Committed)
+                throw new InvalidOperationException("Planted bug: TransactionStateMachine");
+        }
+    }
+
     /// <summary>An INI file with several conditions in different sections: depth, each step is reached by few inputs.</summary>
     [FuzzTarget(MaxLength = 512)]
     public static void Ini(FuzzInput input)
@@ -214,5 +248,24 @@ public static class PlantedBugs
             if (unchecked(a - b) == 0x2468AD)
                 throw new InvalidOperationException("Planted bug: CoupledEquations");
         }
+    }
+
+    /// <summary>Each condition combines characters of the key and of the value of <c>key=value</c>: only concolic execution with symbolic characters models them.</summary>
+    [FuzzTarget]
+    public static void KeyValueEquations(FuzzInput input)
+    {
+        var parts = input.ReadRemainingString().Split('=');
+        if (parts.Length != 2 || parts[0].Length != 4 || parts[1].Length != 4)
+            return;
+
+        var key = parts[0];
+        var value = parts[1];
+        for (var i = 0; i < 4; i++)
+        {
+            if (key[i] + value[i] != "port"[i] + "8443"[i] || key[i] - value[i] != "port"[i] - "8443"[i])
+                return;
+        }
+
+        throw new InvalidOperationException("Planted bug: KeyValueEquations");
     }
 }

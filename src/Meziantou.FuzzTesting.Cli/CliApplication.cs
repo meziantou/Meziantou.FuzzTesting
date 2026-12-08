@@ -142,6 +142,8 @@ internal sealed class CliApplication
         var ignoreKnownCrashes = new Option<bool>("--ignore-known-crashes") { Description = "Exit with 0 when the only crashes are known crashes: seeds of Regressions/ that still crash (e.g. a nightly run that should fail only on new crashes)." };
         var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
         var literals = new Option<bool>("--literals") { Description = "Also use the string literals of the instrumented assemblies as a dictionary (helps when keywords are looked up where the comparison hooks don't see them, e.g. a custom hash table)." };
+        var valueProfile = new Option<bool>("--value-profile") { Description = "Also keep the inputs that get closer to satisfying a comparison (more equal bits, a longer common prefix) or that match a new value at a comparison. Larger corpus, slower executions." };
+        var noStates = new Option<bool>("--no-states") { Description = "Don't use the transitions of the state variables (fields and locals of an enum type) as coverage." };
         var noSolver = new Option<bool>("--no-solver") { Description = "Don't solve the comparisons that mutations don't flip." };
         var noAutoConcolic = new Option<bool>("--no-auto-concolic") { Description = "Don't start concolic execution when the coverage stalls (no new coverage in 200,000 executions or 2 minutes)." };
         var concolic = new Option<bool>("--concolic") { Description = "Also explore the paths of the corpus inputs with concolic execution (slower; requires the solver)." };
@@ -168,6 +170,8 @@ internal sealed class CliApplication
         command.Options.Add(ignoreKnownCrashes);
         command.Options.Add(noCmpLog);
         command.Options.Add(literals);
+        command.Options.Add(valueProfile);
+        command.Options.Add(noStates);
         command.Options.Add(noSolver);
         command.Options.Add(concolic);
         command.Options.Add(noAutoConcolic);
@@ -193,7 +197,7 @@ internal sealed class CliApplication
             var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
             var targetName = parseResult.GetValue(_target);
 
-            var instrumentation = new InstrumentationOptions { InstrumentComparisons = !parseResult.GetValue(noCmpLog) };
+            var instrumentation = new InstrumentationOptions { InstrumentComparisons = !parseResult.GetValue(noCmpLog), InstrumentStates = !parseResult.GetValue(noStates) };
             foreach (var value in parseResult.GetValue(_include) ?? [])
             {
                 instrumentation.Include.Add(value);
@@ -225,6 +229,7 @@ internal sealed class CliApplication
                 StopOnFirstCrash = !parseResult.GetValue(keepGoing),
                 UseCmpLog = !parseResult.GetValue(noCmpLog),
                 UseLiteralDictionary = parseResult.GetValue(literals),
+                ValueProfile = parseResult.GetValue(valueProfile),
                 UseSolver = !parseResult.GetValue(noSolver),
                 Concolic = parseResult.GetValue(concolic),
                 AutoConcolic = !parseResult.GetValue(noAutoConcolic),

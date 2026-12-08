@@ -232,7 +232,7 @@ By default, only your code is instrumented: the fuzzing project and the projects
 `--include` and `--exclude` take globs on the assembly name:
 
 - `--include` instruments more assemblies, in addition to your code. Use it for a dependency whose code takes part in parsing the input: `--include Newtonsoft.Json`.
-- Framework assemblies (`System.*`, `Microsoft.*`) and test frameworks (`xunit*`) are instrumented only when the pattern names them explicitly: `--include System.Text.Json` or `--include Microsoft.Extensions.*` work, `--include *` doesn't instrument them. This only works for the assemblies copied to the target folder (NuGet packages); the assemblies of the shared framework are always loaded from the runtime, and a warning says so when one of them is included. The fuzzing assemblies, `System.Private.*` and `System.Runtime` are never instrumented.
+- Framework assemblies (`System.*`, `Microsoft.*`) and test frameworks (`xunit*`) are instrumented only when the pattern names them explicitly: `--include System.Text.Json` or `--include Microsoft.Extensions.*` work, `--include *` doesn't instrument them. An assembly of the shared framework that the pattern names is instrumented from the runtime the target runs on, and loaded instead of the one of the runtime (see [Framework assemblies](how-it-works.md#framework-assemblies)): `--include System.Text.Json` instruments the JSON reader, so the fuzzer can build a document without a seed. The fuzzing assemblies, `System.Private.*` and `System.Runtime` are never instrumented.
 - `--exclude` wins over everything else: `--exclude MyApp.Cli` skips a project that doesn't handle the input.
 
 The log of `dotnet fuzz run` lists the instrumented assemblies and how many package assemblies were left out.

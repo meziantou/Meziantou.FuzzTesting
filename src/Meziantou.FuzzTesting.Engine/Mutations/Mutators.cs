@@ -26,6 +26,15 @@ public static class Mutators
         -128, -129, -32768, -32769, int.MaxValue, int.MinValue, uint.MaxValue, long.MaxValue, long.MinValue,
     ];
 
+    /// <summary>The mutators of text inputs (lines and tokens, see <see cref="TextStructure"/>).</summary>
+    internal static bool IsTextMutator(IMutator mutator) => mutator is SpliceLinesMutator or EditLinesMutator or TokensMutator;
+
+    /// <summary>
+    /// <see cref="Default"/>, without the text mutators when the environment variable <c>MEZIANTOU_FUZZ_TEXT</c> is
+    /// <c>off</c> (to measure them with the benchmark).
+    /// </summary>
+    internal static IReadOnlyList<IMutator> ForFuzzing => Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_TEXT") == "off" ? [.. Default.Where(m => !IsTextMutator(m))] : Default;
+
     public static IReadOnlyList<IMutator> Default { get; } =
     [
         new EraseBytesMutator(),
@@ -38,6 +47,9 @@ public static class Mutators
         new ChangeBinaryIntegerMutator(),
         new CopyPartMutator(),
         new CrossOverMutator(),
+        new SpliceLinesMutator(),
+        new EditLinesMutator(),
+        new TokensMutator(),
         new DictionaryMutator("ManualDict", c => c.ManualDictionary),
         new DictionaryMutator("LitDict", c => c.LiteralDictionary),
         new DictionaryMutator("CmpDict", c => c.CmpDictionary),

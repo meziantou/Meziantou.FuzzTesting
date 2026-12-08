@@ -98,9 +98,17 @@ internal static class TargetInstrumentation
     /// <paramref name="cacheDirectory"/>, instrumenting it if needed (see <see cref="InstrumentationCache"/>), and logs a
     /// summary. The list of the instrumented assemblies is logged when <paramref name="verbose"/> is set or when it changed.
     /// </summary>
-    public static InstrumentedTarget Instrument(string targetPath, string cacheDirectory, InstrumentationOptions options, bool verbose, Action<string> log)
+    /// <param name="targetPath">The target assembly.</param>
+    /// <param name="cacheDirectory">The cache of the instrumented snapshots.</param>
+    /// <param name="options">The instrumentation options.</param>
+    /// <param name="verbose">Log the instrumented assemblies even when they didn't change.</param>
+    /// <param name="log">Receives the log lines.</param>
+    /// <param name="agentPath">The agent that runs the target (it tells which shared frameworks the target runs on).</param>
+    /// <param name="inProcess">The target runs in this process, on its shared frameworks.</param>
+    public static InstrumentedTarget Instrument(string targetPath, string cacheDirectory, InstrumentationOptions options, bool verbose, Action<string> log, string? agentPath = null, bool inProcess = false)
     {
         var watch = Stopwatch.StartNew();
+        options = TargetFrameworkDirectories.Resolve(options, targetPath, agentPath, inProcess, log);
         var result = InstrumentationCache.Acquire(cacheDirectory, targetPath, options, log);
         var summary = result.Summary;
         foreach (var warning in summary.Warnings)

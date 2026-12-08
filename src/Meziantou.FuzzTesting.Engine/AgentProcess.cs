@@ -90,6 +90,7 @@ public sealed class AgentProcess : IFuzzExecutor
 
         var sharedMemoryDirectory = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : _workDirectory;
         _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize, blockTraceSize: options.BlockTraceSize, symbolicNodeCapacity: options.SymbolicNodeCapacity, symbolicBranchCapacity: options.SymbolicBranchCapacity, batchCapacity: options.BatchCapacity);
+        _memory.ValueProfile = options.ValueProfile;
         _runtimeConfigPath = TargetRuntimeConfig.GetOrCreate(options.TargetAssemblyPath, _workDirectory);
         _spin = new AdaptiveSpin(options.SpinWaitMicroseconds ?? AgentProcessOptions.GetDefaultSpinWaitMicroseconds(agentCount: 1));
         unsafe

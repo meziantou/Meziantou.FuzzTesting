@@ -17,6 +17,7 @@ internal sealed class InstrumentedMethod
     private readonly ModuleState _module;
     private readonly ImmutableArray<StackType> _parameterTypes;
     private ImmutableArray<StackType>? _localTypes;
+    private ImmutableArray<bool>? _stateLocals;
     private List<SequencePoint>? _sequencePoints;
 
     public InstrumentedMethod(ModuleState module, ILMethodBody body)
@@ -47,6 +48,8 @@ internal sealed class InstrumentedMethod
     public MetadataReader Reader => _module.Context.Reader;
 
     public StackTypeProvider Types => _module.Types;
+
+    public StateTypeProvider States => _module.States;
 
     public RuntimeReferences References => _module.References;
 
@@ -123,6 +126,13 @@ internal sealed class InstrumentedMethod
         return index >= 0 && index < _localTypes.Value.Length ? _localTypes.Value[index] : StackType.Unknown;
     }
 
+    /// <summary>The local is a state variable: its type is an enum (see <see cref="StateInstrumenter"/>).</summary>
+    public bool IsStateLocal(int index)
+    {
+        _stateLocals ??= _module.States.GetStateLocals(Body.OriginalLocalSignature);
+        return index >= 0 && index < _stateLocals.Value.Length && _stateLocals.Value[index];
+    }
+
     /// <summary>The method called by a call/callvirt/newobj/calli, or <see langword="null"/> for other instructions.</summary>
     public CallInfo? GetCall(ILInstruction instruction) => instruction.OpCode switch
     {
@@ -167,6 +177,7 @@ internal sealed class ModuleState
         Context = context;
         References = references;
         Types = new StackTypeProvider(context.Reader, context.TypeResolver);
+        States = new StateTypeProvider(context.Reader, context.TypeResolver);
         Mvid = context.Reader.GetGuid(context.Reader.GetModuleDefinition().Mvid);
     }
 
@@ -175,6 +186,8 @@ internal sealed class ModuleState
     public RuntimeReferences References { get; }
 
     public StackTypeProvider Types { get; }
+
+    public StateTypeProvider States { get; }
 
     public Guid Mvid { get; }
 

@@ -54,10 +54,10 @@ public static class CorpusMinimizer
         var workDirectory = options.WorkDirectory ?? Directory.CreateTempSubdirectory("mzfz-cmin-").FullName;
         try
         {
-            using var instrumented = TargetInstrumentation.Instrument(targetPath, options.InstrumentationCacheDirectory ?? Path.Combine(workDirectory, "instrumented"), options.Instrumentation, options.Verbose, log);
+            using var instrumented = TargetInstrumentation.Instrument(targetPath, options.InstrumentationCacheDirectory ?? Path.Combine(workDirectory, "instrumented"), options.Instrumentation, options.Verbose, log, options.AgentPath);
             var maxLength = files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), int.MaxValue / 2);
             using var agent = AgentProcess.Start(options.CreateAgentOptions(instrumented.TargetPath, Path.Combine(workDirectory, "agent"), maxLength));
-            var feedback = new CoverageFeedback(agent.Memory.Coverage.Length);
+            var feedback = new CoverageFeedback(agent.Memory.Coverage.Length, agent.Memory.EdgeMapSize);
 
             // Run each distinct input once
             var runs = new List<(string File, byte[] Data, List<int> Features)>();

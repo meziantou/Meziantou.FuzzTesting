@@ -300,6 +300,35 @@ public static class InstrumentationSamples
         }
     }
 
+    private static Phase s_lastPhase;
+
+    /// <summary>Stores to enum locals, fields (of a class and of a struct) and static fields: the state instrumentation.</summary>
+    public static string States(int value)
+    {
+        var phase = Phase.Idle;
+        var machine = new Machine();
+        var counter = new PhaseCounter();
+        var options = Options.None;
+        var result = new StringBuilder();
+        for (var i = 0; i < Math.Abs(value) % 6; i++)
+        {
+            phase = phase switch
+            {
+                Phase.Idle => Phase.Running,
+                Phase.Running => value % 2 == 0 ? Phase.Paused : Phase.Stopped,
+                Phase.Paused => Phase.Running,
+                _ => Phase.Idle,
+            };
+            machine.Phase = phase;
+            counter.Last = phase;
+            s_lastPhase = (Phase)((int)phase ^ 1);
+            options |= (Options)(1 << i);
+            result.Append((int)phase).Append((int)machine.Phase).Append((int)counter.Last).Append((int)s_lastPhase);
+        }
+
+        return result.Append(':').Append((int)options).ToString();
+    }
+
     public static string Comparisons(int value)
     {
         long l = value;
@@ -336,8 +365,38 @@ public static class InstrumentationSamples
     public static string[] AllMethodNames { get; } =
     [
         nameof(Branches), nameof(Loops), nameof(Switch), nameof(Exceptions), nameof(LoopWithTryFinally), nameof(Async),
-        nameof(Iterator), nameof(Generics), nameof(Lambdas), nameof(Patterns), nameof(Recursion), nameof(Using), nameof(Unsafe), nameof(Comparisons),
+        nameof(Iterator), nameof(Generics), nameof(Lambdas), nameof(Patterns), nameof(Recursion), nameof(Using), nameof(Unsafe), nameof(Comparisons), nameof(States),
     ];
+
+    private enum Phase : byte
+    {
+        Idle,
+        Running,
+        Paused,
+        Stopped,
+    }
+
+    [Flags]
+    private enum Options
+    {
+        None = 0,
+        A = 1,
+        B = 2,
+        C = 4,
+        D = 8,
+        E = 16,
+        F = 32,
+    }
+
+    private sealed class Machine
+    {
+        public Phase Phase;
+    }
+
+    private struct PhaseCounter
+    {
+        public Phase Last;
+    }
 
     private sealed class Box<T>(T value)
     {

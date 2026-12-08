@@ -101,6 +101,47 @@ public sealed unsafe class InstrumentationTests : IClassFixture<InstrumentedSamp
     }
 
     [Fact]
+    public void StateTransitions_AreExtraFeatures()
+    {
+        var map = InstrumentationMap.Load(_samples.MapPath);
+        var states = map.States.Where(s => s.Method.EndsWith("InstrumentationSamples::States", StringComparison.Ordinal)).ToList();
+
+        // The local (and the temporaries of the switch expression), the field of the class, the field of the struct and
+        // the static field. A field has the same id at each store; the [Flags] enum is not a state.
+        Assert.True(states.Select(s => s.Id).Distinct().Count() >= 4);
+        Assert.Contains(map.States, s => s.Method.EndsWith("InstrumentationSamples::States", StringComparison.Ordinal) && states.Count(o => o.Id == s.Id) > 1);
+
+        var instrumented = _samples.Assembly.GetType(typeof(InstrumentationSamples).FullName!)!.GetMethod(nameof(InstrumentationSamples.States))!;
+        var extra = (byte*)NativeMemory.AllocZeroed(MapSize + FuzzRuntime.DefaultExtraFeatureSize);
+        try
+        {
+            FuzzRuntime.Attach(extra, MapSize, null, FuzzRuntime.DefaultExtraFeatureSize);
+            var short1 = RunExtra(instrumented, 2);
+            var long1 = RunExtra(instrumented, 4);
+            var odd = RunExtra(instrumented, 3);
+            Assert.Equal(RunExtra(instrumented, 2), short1);
+
+            // Idle → Running → Paused: more transitions; Running → Stopped: other transitions
+            Assert.True(long1.Count(b => b != 0) > short1.Count(b => b != 0));
+            Assert.NotEqual(long1, odd);
+        }
+        finally
+        {
+            FuzzRuntime.Attach(_coverage, MapSize, null);
+            NativeMemory.Free(extra);
+        }
+
+        static byte[] RunExtra(MethodInfo method, int input)
+        {
+            // The static field keeps its value from the previous call: its first transition would depend on it
+            method.DeclaringType!.GetField("s_lastPhase", BindingFlags.NonPublic | BindingFlags.Static)!.SetValue(null, Enum.ToObject(method.DeclaringType.GetField("s_lastPhase", BindingFlags.NonPublic | BindingFlags.Static)!.FieldType, 0));
+            FuzzRuntime.ResetCoverage();
+            method.Invoke(null, [input]);
+            return FuzzRuntime.ExtraFeatureSpan.ToArray();
+        }
+    }
+
+    [Fact]
     public void SamePath_GivesSameMap()
     {
         var instrumented = _samples.Assembly.GetType(typeof(InstrumentationSamples).FullName!)!.GetMethod(nameof(InstrumentationSamples.Branches))!;

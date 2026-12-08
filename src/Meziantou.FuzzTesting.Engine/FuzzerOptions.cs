@@ -100,6 +100,13 @@ public sealed class FuzzerOptions
     /// </summary>
     public bool AutoConcolic { get; init; } = true;
 
+    /// <summary>
+    /// Use the value profile of the comparisons as feedback (like libFuzzer's <c>-use_value_profile</c>): an input whose
+    /// comparison operands are closer (more equal bits, a longer common prefix) or that matches a new value at a
+    /// comparison is kept. Finds comparisons that input-to-state can't, at the cost of a larger corpus and slower executions.
+    /// </summary>
+    public bool ValueProfile { get; init; }
+
     /// <summary>Maximum number of mutations stacked on an input before it is replaced.</summary>
     public int MutationDepth { get; init; } = 5;
 
@@ -179,6 +186,7 @@ public sealed class FuzzerOptions
             SolverTimeout = SolverTimeout,
             Concolic = Concolic,
             AutoConcolic = AutoConcolic,
+            ValueProfile = ValueProfile,
             MutationDepth = MutationDepth,
             StatusInterval = StatusInterval,
             AgentPath = AgentPath,

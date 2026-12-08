@@ -60,6 +60,8 @@ public sealed class AssemblyInstrumenter
         var newCache = new Dictionary<string, string>(StringComparer.Ordinal);
         var files = Directory.GetFiles(inputDirectory, "*", SearchOption.AllDirectories);
         var assemblies = files.Where(f => f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var frameworkAssemblies = FindFrameworkAssemblies(inputDirectory, options);
+        options = WithIsolatedAssemblies(options, inputDirectory, assemblies, frameworkAssemblies, manifest);
 
         foreach (var file in files)
         {
@@ -85,11 +87,6 @@ public sealed class AssemblyInstrumenter
                 }
 
                 continue;
-            }
-
-            if (IsDefaultExcluded(name) && IsSharedFrameworkAssembly(name, origin))
-            {
-                result.Warnings.Add($"'{relativePath}' is loaded from the shared framework, not from the target folder: instrumenting it has no effect.");
             }
 
             var key = ComputeCacheKey(file, options);
@@ -125,6 +122,41 @@ public sealed class AssemblyInstrumenter
             }
         }
 
+        // Framework assemblies named by an include pattern: the target load context loads the instrumented copy instead of the shared one
+        foreach (var file in frameworkAssemblies)
+        {
+            var relativePath = Path.GetFileName(file);
+            var outputPath = Path.Combine(outputDirectory, relativePath);
+            var key = ComputeCacheKey(file, options);
+            if (cache.TryGetValue(relativePath, out var cachedKey) && cachedKey == key && File.Exists(outputPath))
+            {
+                newCache[relativePath] = key;
+                result.CachedAssemblies.Add(relativePath);
+                continue;
+            }
+
+            try
+            {
+                var assemblyResult = InstrumentAssembly(file, outputPath, options);
+                if (assemblyResult.IsInstrumented)
+                {
+                    newCache[relativePath] = key;
+                    result.InstrumentedAssemblies.Add(relativePath);
+                    result.BlockCount += assemblyResult.BlockCount;
+                    result.ComparisonCount += assemblyResult.ComparisonCount;
+                }
+                else
+                {
+                    result.Warnings.Add($"Cannot instrument the framework assembly '{file}'.");
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                result.Warnings.Add($"Cannot instrument the framework assembly '{file}': {ex.Message}");
+                TryDelete(outputPath);
+            }
+        }
+
         File.WriteAllText(cachePath, JsonSerializer.Serialize(newCache));
         return result;
 
@@ -133,6 +165,83 @@ public sealed class AssemblyInstrumenter
             var path = Path.Combine(outputDirectory, Path.GetRelativePath(inputDirectory, file));
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             return path;
+        }
+    }
+
+    /// <summary>
+    /// Returns the assemblies of <see cref="InstrumentationOptions.FrameworkDirectories"/> that an include pattern names explicitly
+    /// (<c>System.Text.Json</c>, not <c>*</c>) and that the target folder doesn't have.
+    /// </summary>
+    private static List<string> FindFrameworkAssemblies(string inputDirectory, InstrumentationOptions options)
+    {
+        var result = new List<string>();
+        if (options.Include.Count == 0)
+            return result;
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var directory in options.FrameworkDirectories)
+        {
+            if (!Directory.Exists(directory))
+                continue;
+
+            foreach (var file in Directory.EnumerateFiles(directory, "*.dll").Order(StringComparer.Ordinal))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (!IsDefaultExcluded(name) || !IsIncluded(name, options, AssemblyOrigin.Package) || File.Exists(Path.Combine(inputDirectory, name + ".dll")) || !names.Add(name) || !IsManagedAssembly(file))
+                    continue;
+
+                result.Add(file);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// The assemblies the target load context loads from the target folder (the instrumented framework assemblies, and those the
+    /// target ships) are not the ones the comparison wrappers use: the calls taking their types are not redirected.
+    /// </summary>
+    private static InstrumentationOptions WithIsolatedAssemblies(InstrumentationOptions options, string inputDirectory, HashSet<string> assemblies, List<string> frameworkAssemblies, DependencyManifest? manifest)
+    {
+        var wrapperAssemblies = ComparisonInstrumenter.GetWrapperAssemblies().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var isolated = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in frameworkAssemblies)
+        {
+            isolated.Add(Path.GetFileNameWithoutExtension(file));
+        }
+
+        foreach (var file in assemblies)
+        {
+            // Only the assemblies at the root of the folder are loaded (not the satellite or runtime-specific ones in subfolders)
+            if (!string.Equals(Path.GetDirectoryName(file), inputDirectory, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var name = Path.GetFileNameWithoutExtension(file);
+            var origin = manifest?.GetOrigin(name) ?? AssemblyOrigin.Unknown;
+            if (wrapperAssemblies.Contains(name) && (origin is AssemblyOrigin.Package or AssemblyOrigin.Project or AssemblyOrigin.Reference || IsIncluded(name, options, origin)))
+            {
+                isolated.Add(name);
+            }
+        }
+
+        isolated.IntersectWith(wrapperAssemblies);
+        if (isolated.SetEquals(options.IsolatedAssemblies))
+            return options;
+
+        var result = options.Clone();
+        result.IsolatedAssemblies.Clear();
+        result.IsolatedAssemblies.UnionWith(isolated);
+        return result;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
         }
     }
 
@@ -217,6 +326,16 @@ public sealed class AssemblyInstrumenter
         return origin is AssemblyOrigin.Unknown or AssemblyOrigin.Project or AssemblyOrigin.Reference;
     }
 
+    /// <summary>
+    /// Returns <see langword="true"/> if an include pattern names framework assemblies explicitly (<c>System.Text.Json</c>, <c>Microsoft.Extensions.*</c>):
+    /// those of the shared framework are instrumented from <see cref="InstrumentationOptions.FrameworkDirectories"/>.
+    /// </summary>
+    public static bool NamesFrameworkAssemblies(string includePattern)
+    {
+        ArgumentNullException.ThrowIfNull(includePattern);
+        return DefaultExcludes.Any(exclude => Glob.IsMatch(includePattern, exclude)) && !AlwaysExcluded.Any(exclude => Glob.IsMatch(includePattern, exclude));
+    }
+
     private static bool IsDefaultExcluded(string assemblyName) => DefaultExcludes.Any(pattern => Glob.IsMatch(assemblyName, pattern));
 
     private static bool IsAlwaysExcluded(string assemblyName) => AlwaysExcluded.Any(pattern => Glob.IsMatch(assemblyName, pattern));
@@ -235,23 +354,12 @@ public sealed class AssemblyInstrumenter
         }
     }
 
-    /// <summary>
-    /// The target load context resolves the assemblies listed in the dependency manifest from the target folder. The other
-    /// ones are loaded from the shared framework when it has an assembly with the same name.
-    /// </summary>
-    private static bool IsSharedFrameworkAssembly(string assemblyName, AssemblyOrigin origin)
-    {
-        if (origin is AssemblyOrigin.Project or AssemblyOrigin.Reference or AssemblyOrigin.Package)
-            return false;
-
-        var frameworkDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location);
-        return !string.IsNullOrEmpty(frameworkDirectory) && File.Exists(Path.Combine(frameworkDirectory, assemblyName + ".dll"));
-    }
-
     private static bool CanInstrument(PEReader peReader, MetadataReader reader)
     {
-        // Mixed-mode and ReadyToRun images are not IL-only
-        if ((peReader.PEHeaders.CorHeader!.Flags & CorFlags.ILOnly) == 0)
+        // Mixed-mode images are not IL-only. ReadyToRun images aren't either, but they have the IL of every method: the
+        // instrumented copy has no native code (see AssemblyRewriter)
+        var flags = peReader.PEHeaders.CorHeader!.Flags;
+        if ((flags & (CorFlags.ILOnly | CorFlags.ILLibrary)) == 0 || (flags & CorFlags.NativeEntryPoint) != 0)
             return false;
 
         foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
@@ -294,6 +402,7 @@ public sealed class AssemblyInstrumenter
             {
                 map.Blocks.AddRange(points.Blocks);
                 map.Comparisons.AddRange(points.Comparisons);
+                map.States.AddRange(points.States);
             }
 
             return map;
@@ -331,7 +440,7 @@ public sealed class AssemblyInstrumenter
                 }
                 else
                 {
-                    new MethodInstrumenter(method).Instrument(points, options.InstrumentComparisons);
+                    new MethodInstrumenter(method).Instrument(points, options.InstrumentComparisons, options.InstrumentStates, options.IsolatedAssemblies);
                 }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)

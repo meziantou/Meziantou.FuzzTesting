@@ -16,6 +16,7 @@ ReadOnlySpanAction target = args[0] switch
     "LibraryTargets.NuGetVersionRange" => s => LibraryTargets.NuGetVersionRange(new FuzzInput(s.ToArray())),
     "PlantedBugs.Version" => s => PlantedBugs.Version(new FuzzInput(s.ToArray())),
     "PlantedBugs.KeywordSequence" => s => PlantedBugs.KeywordSequence(new FuzzInput(s.ToArray())),
+    "PlantedBugs.TransactionStateMachine" => s => PlantedBugs.TransactionStateMachine(new FuzzInput(s.ToArray())),
     "PlantedBugs.Ini" => s => PlantedBugs.Ini(new FuzzInput(s.ToArray())),
     "PlantedBugs.JsonProperty" => s => PlantedBugs.JsonProperty(s),
     "PlantedBugs.Checksum" => s => PlantedBugs.Checksum(s),
@@ -25,6 +26,7 @@ ReadOnlySpanAction target = args[0] switch
         if (s.Length >= 8)
             PlantedBugs.CoupledEquations(BinaryPrimitives.ReadInt32LittleEndian(s), BinaryPrimitives.ReadInt32LittleEndian(s[4..]));
     },
+    "PlantedBugs.KeyValueEquations" => s => PlantedBugs.KeyValueEquations(new FuzzInput(s.ToArray())),
     _ => throw new ArgumentException("Unknown target " + args[0]),
 };
 

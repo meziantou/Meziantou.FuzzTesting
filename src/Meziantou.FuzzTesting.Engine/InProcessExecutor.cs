@@ -72,9 +72,11 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
             var path = Path.Combine(_workDirectory, MemoryFileName);
             RecoveredInput = TryRecover(path);
             _memory = SharedMemory.Create(path, options.MaxInputLength, options.CoverageSize);
+            _memory.ValueProfile = options.ValueProfile;
             _buffer = new byte[options.MaxInputLength];
             var coverage = _memory.Coverage;
-            FuzzRuntime.Attach((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(coverage)), coverage.Length, _memory.CmpLog);
+            FuzzRuntime.Attach((byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(coverage)), _memory.EdgeMapSize, _memory.CmpLog, _memory.Header->ExtraFeatureSize);
+            FuzzRuntime.ValueProfile = options.ValueProfile;
             attached = true;
 
             var loadContext = new TargetLoadContext(targetPath);

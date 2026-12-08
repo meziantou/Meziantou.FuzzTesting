@@ -5,6 +5,7 @@ internal static class InstrumentationIds
 {
     public const uint BlockSalt = 0x9E3779B9;
     public const uint ComparisonSalt = 0x85EBCA6B;
+    public const uint StateSalt = 0xC2B2AE35;
 
     public static int Create(Guid mvid, int metadataToken, int ilOffset, uint salt)
     {

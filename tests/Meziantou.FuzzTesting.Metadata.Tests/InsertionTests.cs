@@ -89,7 +89,7 @@ public sealed class InsertionTests(ITestOutputHelper output)
         }
     }
 
-    private static HashSet<string> SkipLocalsInitMethods(string path)
+    internal static HashSet<string> SkipLocalsInitMethods(string path)
     {
         using var peReader = new PEReader(File.OpenRead(path));
         var reader = peReader.GetMetadataReader();

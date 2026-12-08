@@ -6,7 +6,7 @@ namespace Meziantou.FuzzTesting.Instrumentation;
 /// <summary>Instruments the body of a method: a call to <c>Coverage.Hit(id)</c> at the start of each basic block.</summary>
 internal sealed class MethodInstrumenter(InstrumentedMethod method)
 {
-    public void Instrument(InstrumentationMap map, bool instrumentComparisons)
+    public void Instrument(InstrumentationMap map, bool instrumentComparisons, bool instrumentStates = false, ISet<string>? isolatedAssemblies = null)
     {
         // Find the leaders before modifying anything: insertions keep the instruction objects (an insertion "takes over"
         // the instruction it is inserted before), so leaders found on the original body are still right afterwards.
@@ -14,7 +14,12 @@ internal sealed class MethodInstrumenter(InstrumentedMethod method)
 
         if (instrumentComparisons)
         {
-            new ComparisonInstrumenter(method).Instrument(map);
+            new ComparisonInstrumenter(method, isolatedAssemblies).Instrument(map);
+        }
+
+        if (instrumentStates)
+        {
+            new StateInstrumenter(method).Instrument(map);
         }
 
         var hit = method.References.CoverageHit;

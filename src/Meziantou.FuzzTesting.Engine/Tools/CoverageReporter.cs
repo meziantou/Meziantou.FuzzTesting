@@ -188,7 +188,7 @@ public static class CoverageReporter
             foreach (var exclude in options.Instrumentation.Exclude)
                 instrumentation.Exclude.Add(exclude);
 
-            using var instrumented = TargetInstrumentation.Instrument(targetPath, options.InstrumentationCacheDirectory ?? Path.Combine(workDirectory, "instrumented"), instrumentation, options.Verbose, log);
+            using var instrumented = TargetInstrumentation.Instrument(targetPath, options.InstrumentationCacheDirectory ?? Path.Combine(workDirectory, "instrumented"), instrumentation, options.Verbose, log, options.AgentPath);
             var maxLength = files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), int.MaxValue / 2);
             using var agent = AgentProcess.Start(options.CreateAgentOptions(instrumented.TargetPath, Path.Combine(workDirectory, "agent"), maxLength, options.BlockTraceSize));
             agent.Memory.BlockTrace.Clear();

@@ -4,7 +4,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 
 /// <summary>
 /// Header at the start of the shared memory between the engine and the agent.
-/// Layout: header | control | input | secondary input (int length + bytes) | coverage map | cmp log | read log | block trace | symbolic trace | batch | feedback.
+/// Layout: header | control | input | secondary input (int length + bytes) | coverage map, then the extra features | cmp log | read log | block trace | symbolic trace | batch | feedback.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct SharedMemoryHeader
@@ -13,7 +13,7 @@ public struct SharedMemoryHeader
     public const uint ExpectedMagic = 0x5A465A4D;
 
     /// <summary>Incremented on every incompatible change of the layout.</summary>
-    public const int CurrentVersion = 6;
+    public const int CurrentVersion = 8;
 
     public uint Magic;
     public int Version;
@@ -23,7 +23,19 @@ public struct SharedMemoryHeader
     public int InputCapacity;
 
     public int CoverageOffset;
+
+    /// <summary>Size of the edge map (a power of 2). The extra features follow it.</summary>
     public int CoverageSize;
+
+    /// <summary>
+    /// Size of the extra features (a power of 2, or 0), right after the edge map: features that are not edges, such as
+    /// the state transitions (see <see cref="Coverage.StateTransition"/>) and the comparison value profile. The engine
+    /// handles the edge map and the extra features as one map of <see cref="CoverageSize"/> + <see cref="ExtraFeatureSize"/> bytes.
+    /// </summary>
+    public int ExtraFeatureSize;
+
+    /// <summary>1 to record the value profile of the comparisons in the extra features (see <see cref="CmpLog"/>), 0 otherwise.</summary>
+    public int ValueProfile;
 
     public int CmpLogOffset;
     public int CmpLogSlotCount;

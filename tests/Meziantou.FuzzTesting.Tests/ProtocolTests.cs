@@ -77,7 +77,8 @@ public sealed unsafe class ProtocolTests
 
             agent.Coverage[10] = 5;
             Assert.Equal(5, engine.Coverage[10]);
-            Assert.Equal(1024, engine.Coverage.Length);
+            Assert.Equal(1024 + FuzzRuntime.DefaultExtraFeatureSize, engine.Coverage.Length);
+            Assert.Equal(1024, engine.EdgeMapSize);
 
             Assert.Equal(16, engine.CmpLog->SlotCount);
             Assert.Equal(CmpLogHeader.DefaultHistoryLength, agent.CmpLog->HistoryLength);

@@ -37,6 +37,11 @@ internal sealed class SymbolicInstrumenter
 
     private static readonly HashSet<string> InputBytesMethods = new(StringComparer.Ordinal) { "ReadBytes", "ReadRemainingBytes", "ReadVariableLengthBytes" };
 
+    private static readonly HashSet<string> InputStringMethods = new(StringComparer.Ordinal) { "ReadString", "ReadRemainingString" };
+
+    // String methods whose result is a part of the string (the characters of a part of the input stay symbolic)
+    private static readonly HashSet<string> DerivedStringMethods = new(StringComparer.Ordinal) { "Substring", "Trim", "TrimStart", "TrimEnd", "Split" };
+
     private readonly InstrumentedMethod _method;
     private readonly ILMethodBody _body;
     private readonly SymbolicReferences _hooks;
@@ -335,11 +340,23 @@ internal sealed class SymbolicInstrumenter
             {
                 After(instruction, [ILCode.Dup(), Call(_hooks.InputBytes)]);
             }
+            else if (InputStringMethods.Contains(called.Name) && returnType == StackType.Other)
+            {
+                After(instruction, [ILCode.Dup(), Call(_hooks.InputString)]);
+            }
             else if (PushesInteger(returnType))
             {
                 After(instruction, Clear(firstSlot));
             }
 
+            return;
+        }
+
+        var isString = !isNewobj && TypeNameProvider.GetFullName(reader, called.DeclaringType) == "System.String";
+        if (isString && called.Name == "get_Chars" && popCount == 2 && stack[^1] == StackType.Int32 && !_method.IsPrefixed(instruction))
+        {
+            // s[i]: the character is symbolic if it comes from the input
+            Replace(instruction, [Ldc(firstSlot), Call(_hooks.StringChar)]);
             return;
         }
 
@@ -354,6 +371,11 @@ internal sealed class SymbolicInstrumenter
         if (resultSlot < 0 && returnType == StackType.Unknown)
         {
             after.AddRange(Clear(firstSlot));
+        }
+
+        if (isString && returnType == StackType.Other && DerivedStringMethods.Contains(called.Name))
+        {
+            after.AddRange([ILCode.Dup(), Call(_hooks.DeriveString)]);
         }
 
         After(instruction, [.. after]);

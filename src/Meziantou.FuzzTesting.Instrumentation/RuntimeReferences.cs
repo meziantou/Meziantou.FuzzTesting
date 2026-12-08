@@ -30,6 +30,8 @@ internal sealed class RuntimeReferences
 
         var coverageType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "Coverage");
         CoverageHit = CreateStatic(coverageType, traceBlocks ? "HitTraced" : "Hit", ElementVoid, ElementInt32);
+        StateTransition = CreateStatic(coverageType, "StateTransition", ElementVoid, ElementInt32, ElementInt32, ElementInt32);
+        StateTransitionTo = CreateStatic(coverageType, "StateTransitionTo", ElementVoid, ElementInt32, ElementInt32, ElementInt32);
 
         _cmpLogType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "CmpLog");
         Compare4 = CreateStatic(_cmpLogType, "Compare4", ElementVoid, ElementInt32, ElementInt32, ElementInt32, ElementInt32);
@@ -50,6 +52,12 @@ internal sealed class RuntimeReferences
     public SymbolicReferences? Symbolic { get; }
 
     public MemberReferenceHandle CoverageHit { get; }
+
+    /// <summary><c>Coverage.StateTransition(previous, value, variable)</c>.</summary>
+    public MemberReferenceHandle StateTransition { get; }
+
+    /// <summary><c>Coverage.StateTransitionTo(value, previous, variable)</c>.</summary>
+    public MemberReferenceHandle StateTransitionTo { get; }
 
     public MemberReferenceHandle Compare4 { get; }
 

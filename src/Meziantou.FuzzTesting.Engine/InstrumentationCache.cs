@@ -115,6 +115,7 @@ public static class InstrumentationCache
         key.Append(string.Join(',', options.Include)).Append('\n');
         key.Append(string.Join(',', options.Exclude)).Append('\n');
         key.Append(options.InstrumentComparisons).Append(options.TraceBlocks).Append(options.Symbolic).Append(options.WriteMap).Append('\n');
+        key.Append(string.Join(',', options.FrameworkDirectories)).Append('\n');
         return Hash(key.ToString());
     }
 

@@ -22,6 +22,13 @@ public sealed class AgentProcessOptions
 
     public int CoverageSize { get; init; } = Runtime.FuzzRuntime.DefaultCoverageSize;
 
+    /// <summary>
+    /// Records the value profile of the comparisons as extra features: how close the operands of each comparison are
+    /// (number of equal bits, length of the common prefix). An input that gets closer to satisfying a comparison is
+    /// kept, even without new edges. More corpus inputs and slower executions.
+    /// </summary>
+    public bool ValueProfile { get; init; }
+
     /// <summary>Size in bytes of the block trace bitmap (a power of 2), for targets instrumented with <c>TraceBlocks</c>. 0: disabled.</summary>
     public int BlockTraceSize { get; init; }
 

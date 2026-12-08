@@ -140,6 +140,7 @@ internal sealed unsafe class AgentHost
         var position = memory.Batch + sizeof(int);
         var virgin = memory.Virgin;
         var owners = memory.OwnerLengths;
+        var maxOwners = memory.MaxOwnerLengths;
         var edgeHits = memory.EdgeHits;
         var inputFlags = flags & ~RunFlags.Batch;
         control->BatchInteresting = 0;
@@ -156,7 +157,7 @@ internal sealed unsafe class AgentHost
 
             // Only the first input records its comparisons: the engine reads them after the batch
             inputFlags &= ~RunFlags.CmpLog;
-            if (CoverageTriage.IsInterestingOrClear(memory.Coverage, virgin, owners, length, ++_executionCount % CoverageTriage.EdgeHitSampleInterval == 0 ? edgeHits : default))
+            if (CoverageTriage.IsInterestingOrClear(GetTriagedMap(memory), virgin, owners, maxOwners, length, ++_executionCount % CoverageTriage.EdgeHitSampleInterval == 0 ? edgeHits : default))
             {
                 control->BatchInteresting = 1;
                 return outcome;
@@ -351,5 +352,13 @@ internal sealed unsafe class AgentHost
         catch (IOException)
         {
         }
+    }
+
+    // The extra features (state transitions, value profile) are a region after the edges, usually not written: only the
+    // edges are checked and cleared then
+    private static Span<byte> GetTriagedMap(SharedMemory memory)
+    {
+        var map = memory.Coverage;
+        return FuzzRuntime.TakeExtraFeaturesWritten() ? map : map[..memory.EdgeMapSize];
     }
 }

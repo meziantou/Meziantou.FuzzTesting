@@ -19,6 +19,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 public static unsafe class Symbolic
 {
     private const int MaxFrames = 1_000_000;
+    private const int MaxTrackedStrings = 64;
 
     private static readonly SymbolicTraceHeader* DummyTrace = CreateDummyTrace();
     private static SymbolicTraceHeader* s_trace = DummyTrace;
@@ -228,6 +229,102 @@ public static unsafe class Symbolic
         if (readIndex >= 0 && array is byte[] bytes)
         {
             RegisterInputBytes(bytes, readIndex);
+        }
+    }
+
+    /// <summary>Called after a call to a <c>FuzzInput</c> method returning a string, with the string.</summary>
+    /// <remarks>
+    /// The expression of character <c>k</c> is a variable for character <c>k</c> of the read, with its value: the engine decodes the bytes of the read to find
+    /// the byte it comes from, and uses the value when it doesn't come from a single byte (multi-byte UTF-8 sequence, escape sequence...).
+    /// </remarks>
+    public static void InputString(object? value)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var readIndex = state.TakeNewRead();
+        if (readIndex >= 0 && value is string text)
+        {
+            state.AddString(text, new StringShadow(readIndex, 0, text.Length));
+        }
+    }
+
+    /// <summary>Replaces <c>string.get_Chars</c>: returns <c>s[index]</c>, and its expression if the character comes from the input.</summary>
+    public static int StringChar(string s, int index, int slot)
+    {
+        var value = s[index]; // Throws like the original call
+        var state = t_state;
+        if (state is null)
+            return value;
+
+        var node = 0;
+        if (state.Strings.TryGetValue(s, out var shadow) && index < shadow.Tracked)
+        {
+            shadow.Nodes ??= new int[shadow.Tracked];
+            node = shadow.Nodes[index];
+            if (node == 0)
+            {
+                node = Resize(NewNode(SymbolicOp.Variable, 16, left: shadow.Offset + index, right: value, value: shadow.ReadIndex), 32, signed: false);
+                shadow.Nodes[index] = node;
+            }
+        }
+
+        state.Set(slot, node);
+        return value;
+    }
+
+    /// <summary>
+    /// Called after <c>Substring</c>, <c>Trim</c> or <c>Split</c> with its result: finds the part of a string of the input it comes from, so its characters stay symbolic.
+    /// </summary>
+    public static void DeriveString(object? result)
+    {
+        var state = t_state;
+        if (state is null || state.Strings.Count == 0)
+            return;
+
+        if (result is string text)
+        {
+            Derive(state, text, start: 0);
+        }
+        else if (result is string[] parts)
+        {
+            // The parts are in the order of the source: search each one after the previous one
+            var start = 0;
+            foreach (var part in parts)
+            {
+                if (part is not null)
+                {
+                    var end = Derive(state, part, start);
+                    if (end >= 0)
+                    {
+                        start = end;
+                    }
+                }
+            }
+        }
+
+        static int Derive(State state, string text, int start)
+        {
+            if (text.Length == 0 || state.Strings.ContainsKey(text))
+                return -1;
+
+            for (var i = state.RecentStrings.Count - 1; i >= 0; i--)
+            {
+                var source = state.RecentStrings[i];
+                var shadow = state.Strings[source];
+                if (start >= shadow.Tracked || ReferenceEquals(source, text))
+                    continue;
+
+                var index = source.IndexOf(text, Math.Min(start, source.Length), StringComparison.Ordinal);
+                if (index < 0 || index >= shadow.Tracked)
+                    continue;
+
+                state.AddString(text, new StringShadow(shadow.ReadIndex, shadow.Offset + index, Math.Min(text.Length, shadow.Tracked - index)));
+                return index + text.Length;
+            }
+
+            return -1;
         }
     }
 
@@ -1000,6 +1097,15 @@ public static unsafe class Symbolic
         public override int GetHashCode() => HashCode.Combine(_instance is null ? 0 : RuntimeHelpers.GetHashCode(_instance), _key);
     }
 
+    /// <summary>Where the characters of a string come from: character <c>k &lt; Tracked</c> is character <c>Offset + k</c> of the read.</summary>
+    private sealed class StringShadow(int readIndex, int offset, int tracked)
+    {
+        public int ReadIndex { get; } = readIndex;
+        public int Offset { get; } = offset;
+        public int Tracked { get; } = tracked;
+        public int[]? Nodes { get; set; }
+    }
+
     private sealed class State
     {
         private Frame[] _frames = new Frame[64];
@@ -1023,6 +1129,24 @@ public static unsafe class Symbolic
 
         public readonly Dictionary<object, int[]> Arrays = new(ReferenceEqualityComparer.Instance);
         public readonly Dictionary<FieldKey, int> Fields = [];
+
+        // Strings whose characters come from the input, most recent last (the sources DeriveString searches)
+        public readonly Dictionary<string, StringShadow> Strings = new(ReferenceEqualityComparer.Instance);
+        public readonly List<string> RecentStrings = [];
+
+        public void AddString(string text, StringShadow shadow)
+        {
+            if (shadow.Tracked <= 0 || !Strings.TryAdd(text, shadow))
+                return;
+
+            if (RecentStrings.Count == MaxTrackedStrings)
+            {
+                Strings.Remove(RecentStrings[0]);
+                RecentStrings.RemoveAt(0);
+            }
+
+            RecentStrings.Add(text);
+        }
 
         public int CurrentKey => FrameCount > 0 ? _frames[FrameCount - 1].Key : 0;
 

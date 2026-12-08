@@ -101,6 +101,7 @@ internal static class ParallelFuzzer
             CorpusSize = corpusFiles.Sum(f => f.Length),
             Edges = stats.Max(s => s.Edges),
             Features = stats.Max(s => s.Features),
+            ExtraFeatures = stats.Max(s => s.ExtraFeatures),
             UniqueCrashes = crashes.Count,
             KnownCrashes = crashes.Count(c => c.IsKnown),
             TotalCrashes = stats.Sum(s => s.TotalCrashes),

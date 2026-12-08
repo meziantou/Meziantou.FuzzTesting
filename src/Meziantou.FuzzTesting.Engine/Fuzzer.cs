@@ -188,6 +188,7 @@ public sealed class Fuzzer : IDisposable
             MallocLimitMB = options.MallocLimitMB,
             StackSizeKB = options.StackSizeKB,
             SpinWaitMicroseconds = options.SpinWaitMicroseconds ?? AgentProcessOptions.GetDefaultSpinWaitMicroseconds(Math.Max(1, options.Jobs) * (options.Concolic ? 2 : 1)),
+            ValueProfile = options.ValueProfile,
             Log = options.Log,
         };
 
@@ -246,7 +247,7 @@ public sealed class Fuzzer : IDisposable
 
             _corpus = new Corpus(_corpusDirectory);
             _crashes = new CrashStore(_crashDirectory);
-            _feedback = new CoverageFeedback(_agent.Memory.Coverage.Length);
+            _feedback = new CoverageFeedback(_agent.Memory.Coverage.Length, _agent.Memory.EdgeMapSize);
 
             var context = new MutationContext(_random) { Corpus = _corpus };
             foreach (var file in options.DictionaryFiles)
@@ -262,7 +263,7 @@ public sealed class Fuzzer : IDisposable
                 LoadLiterals(context.LiteralDictionary, _instrumentedTarget);
             }
 
-            _dispatcher = new MutationDispatcher(context) { Adaptive = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTATORS") != "uniform" };
+            _dispatcher = new MutationDispatcher(context, Mutators.ForFuzzing) { Adaptive = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTATORS") != "uniform" };
         }
         catch
         {
@@ -439,7 +440,7 @@ public sealed class Fuzzer : IDisposable
 
     private string InstrumentTarget(string targetPath)
     {
-        _instrumentedTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), _options.Instrumentation, _options.Verbose, _log);
+        _instrumentedTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), _options.Instrumentation, _options.Verbose, _log, _options.AgentPath, _options.InProcess);
         return _instrumentedTarget.TargetPath;
     }
 
@@ -798,7 +799,8 @@ public sealed class Fuzzer : IDisposable
                     break;
                 }
 
-                _batchItems.Add(new BatchItem(parent, Sequence: [], depth + 1, _dispatcher.Context.LastDictionaryWord));
+                // Not depth + 1: a mutation that applies to nothing (an input of the maximum length) isn't in the sequence
+                _batchItems.Add(new BatchItem(parent, Sequence: [], _dispatcher.Sequence.Count, _dispatcher.Context.LastDictionaryWord));
             }
 
             // The sequence of the input at each depth is a prefix of the sequence of the chain
@@ -924,6 +926,7 @@ public sealed class Fuzzer : IDisposable
             return false;
         }
 
+        var edgeFeatureCount = _feedback.FeatureCount;
         var newFeatureCount = _feedback.Add(features);
         _agent.PublishFeatures(CollectionsMarshal.AsSpan(features), data.Length);
         var entry = _corpus.Add(data.ToArray(), features, result.Duration);
@@ -931,8 +934,14 @@ public sealed class Fuzzer : IDisposable
         _knownCorpusFiles.Add(entry.Id);
         if (isNew)
         {
-            _lastNewCoverageExecution = _executions;
-            _lastNewCoverageTime = _stopwatch.Elapsed;
+            // Only the edges are new coverage for the length control and the stall detection: the value profile finds
+            // extra features for a long time without reaching new code
+            if (_feedback.FeatureCount > edgeFeatureCount)
+            {
+                _lastNewCoverageExecution = _executions;
+                _lastNewCoverageTime = _stopwatch.Elapsed;
+            }
+
             if (parent is not null)
             {
                 parent.NewInputsFound++;
@@ -1399,7 +1408,7 @@ public sealed class Fuzzer : IDisposable
             instrumentation.Exclude.Add(exclude);
         }
 
-        _concolicTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), instrumentation, _options.Verbose, _log);
+        _concolicTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), instrumentation, _options.Verbose, _log, _options.AgentPath);
         var result = new AgentProcessOptions
         {
             TargetAssemblyPath = _concolicTarget.TargetPath,
@@ -1749,6 +1758,9 @@ public sealed class Fuzzer : IDisposable
         var sb = new StringBuilder();
         sb.Append(CultureInfo.InvariantCulture, $"#{_executions}\t{kind}");
         sb.Append(CultureInfo.InvariantCulture, $" cov: {_feedback.EdgeCount} ft: {_feedback.FeatureCount}");
+        if (_feedback.ExtraFeatureCount > 0)
+            sb.Append(CultureInfo.InvariantCulture, $" xft: {_feedback.ExtraFeatureCount}");
+
         sb.Append(CultureInfo.InvariantCulture, $" corp: {_corpus.Count}/{FormatSize(_corpus.TotalSize)}");
         if (newFeatures > 0)
             sb.Append(CultureInfo.InvariantCulture, $" new: {newFeatures}");
@@ -1791,6 +1803,7 @@ public sealed class Fuzzer : IDisposable
         _stats.CorpusSize = _corpus.TotalSize;
         _stats.Edges = _feedback.EdgeCount;
         _stats.Features = _feedback.FeatureCount;
+        _stats.ExtraFeatures = _feedback.ExtraFeatureCount;
         _stats.UniqueCrashes = _crashes.Crashes.Count;
         _stats.KnownCrashes = _crashes.Crashes.Count(c => c.IsKnown);
         _stats.TotalCrashes = _crashes.TotalCount;

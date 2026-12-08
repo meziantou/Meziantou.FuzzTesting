@@ -9,12 +9,13 @@ namespace Meziantou.FuzzTesting.Instrumentation;
 /// Records the operands of comparisons in the cmp log: integer comparisons (branches and <c>ceq</c>/<c>clt</c>/<c>cgt</c>),
 /// switches, and calls to string/span comparison methods (redirected to wrappers that log then call the original).
 /// </summary>
-internal sealed class ComparisonInstrumenter(InstrumentedMethod method)
+internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<string>? isolatedAssemblies = null)
 {
     private const string RegexType = "System.Text.RegularExpressions.Regex";
 
     private static readonly Dictionary<string, Wrapper> RedirectedMethods = CreateRedirectedMethods();
     private static readonly HashSet<string> RedirectedTypes = [.. RedirectedMethods.Keys.Select(key => key[..key.IndexOf("::", StringComparison.Ordinal)])];
+    private static readonly Dictionary<string, string[]> WrapperAssemblies = new(StringComparer.Ordinal);
 
     private readonly Dictionary<StackType, (int First, int Second)> _temporaries = [];
 
@@ -58,7 +59,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method)
             else if (code is ILOpCode.Call or ILOpCode.Callvirt && CalledMethod.Get(method.Reader, instruction.TokenHandle) is { } called)
             {
                 var wrapper = GetWrapper(method.Reader, called);
-                if (wrapper is not null)
+                if (wrapper is not null && !UsesIsolatedAssembly(wrapper, isolatedAssemblies))
                 {
                     calls.Add((instruction, called, wrapper));
                 }
@@ -127,6 +128,71 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method)
     };
 
     /// <summary>Returns the CmpLog wrapper replacing a call, or <see langword="null"/>.</summary>
+    /// <summary>The assemblies of the types in the signatures of the CmpLog wrappers (e.g. <c>System.Text.Json</c> for the JSON wrappers).</summary>
+    internal static IEnumerable<string> GetWrapperAssemblies() => RedirectedMethods.Values.SelectMany(wrapper => GetWrapperAssemblies(wrapper.Name)).Distinct(StringComparer.OrdinalIgnoreCase);
+
+    private static bool UsesIsolatedAssembly(Wrapper wrapper, ISet<string>? isolatedAssemblies)
+    {
+        if (isolatedAssemblies is null || isolatedAssemblies.Count == 0)
+            return false;
+
+        foreach (var assembly in GetWrapperAssemblies(wrapper.Name))
+        {
+            if (isolatedAssemblies.Contains(assembly))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string[] GetWrapperAssemblies(string wrapperName)
+    {
+        lock (WrapperAssemblies)
+        {
+            if (WrapperAssemblies.TryGetValue(wrapperName, out var result))
+                return result;
+
+            var assemblies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var wrapper in typeof(CmpLog).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static).Where(m => m.Name == wrapperName))
+            {
+                AddType(wrapper.ReturnType);
+                foreach (var parameter in wrapper.GetParameters())
+                {
+                    AddType(parameter.ParameterType);
+                }
+            }
+
+            result = [.. assemblies];
+            WrapperAssemblies[wrapperName] = result;
+            return result;
+
+            void AddType(Type type)
+            {
+                if (type.HasElementType)
+                {
+                    AddType(type.GetElementType()!);
+                    return;
+                }
+
+                if (type.IsGenericParameter)
+                    return;
+
+                if (type.Assembly.GetName().Name is { } name)
+                {
+                    assemblies.Add(name);
+                }
+
+                if (type.IsGenericType)
+                {
+                    foreach (var argument in type.GetGenericArguments())
+                    {
+                        AddType(argument);
+                    }
+                }
+            }
+        }
+    }
+
     internal static Wrapper? GetWrapper(MetadataReader reader, CalledMethod method)
     {
         var declaringType = GetDeclaringTypeKey(reader, method.DeclaringType);

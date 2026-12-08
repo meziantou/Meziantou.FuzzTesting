@@ -38,4 +38,50 @@ public static unsafe class Coverage
 
     /// <summary>Resets the previous block of the current thread, so the first block of an execution doesn't depend on the previous execution.</summary>
     public static void ResetPreviousBlock() => t_previous = 0;
+
+    /// <summary>
+    /// Records the transition of a state variable (a field or local of an enum type) from <paramref name="previous"/> to
+    /// <paramref name="value"/> as an extra feature: an input that makes the target go through a new transition is new
+    /// coverage, even when the code that runs is the same (a state machine driven by a table, a loop over tokens).
+    /// </summary>
+    /// <param name="previous">The value of the variable before the store.</param>
+    /// <param name="value">The value stored.</param>
+    /// <param name="variable">The id of the variable (field or local).</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StateTransition(int previous, int value, int variable)
+    {
+        if (previous != value)
+        {
+            // Each variable has its own slots (a lexer that keeps its token kind in an enum has thousands of transitions):
+            // it can't fill the extra features, and its transitions don't make most inputs interesting
+            var transition = Mix(((uint)previous * 0x9E3779B1u) ^ ((uint)value * 0x85EBCA77u));
+            SetExtraFeature((Mix((uint)variable) & ~(StateSlotsPerVariable - 1)) | (transition & (StateSlotsPerVariable - 1)));
+        }
+    }
+
+    /// <summary>The number of extra features a state variable can set: more transitions share them.</summary>
+    private const uint StateSlotsPerVariable = 16;
+
+    /// <summary><see cref="StateTransition"/> with the value first, the order of the stack for a local or a static field.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void StateTransitionTo(int value, int previous, int variable) => StateTransition(previous, value, variable);
+
+    /// <summary>Sets an extra feature (see <see cref="SharedMemoryHeader.ExtraFeatureSize"/>). The hit count stays 1: only its presence counts.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void SetExtraFeature(uint hash)
+    {
+        FuzzRuntime.ExtraFeatures[hash & (uint)FuzzRuntime.ExtraFeatureMask] = 1;
+        FuzzRuntime.ExtraFeaturesWritten = true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static uint Mix(uint hash)
+    {
+        hash ^= hash >> 16;
+        hash *= 0x7FEB352Du;
+        hash ^= hash >> 15;
+        hash *= 0x846CA68Bu;
+        hash ^= hash >> 16;
+        return hash;
+    }
 }

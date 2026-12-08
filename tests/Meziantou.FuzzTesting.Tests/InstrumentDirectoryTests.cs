@@ -1,3 +1,4 @@
+using System.Reflection.PortableExecutable;
 using Meziantou.FuzzTesting.Instrumentation;
 
 namespace Meziantou.FuzzTesting.Tests;
@@ -113,17 +114,41 @@ public sealed class InstrumentDirectoryTests : IDisposable
     }
 
     [Fact]
-    public void IncludedSharedFrameworkAssembly_Warns()
+    public void IncludedFrameworkAssembly_IsInstrumentedFromTheFramework()
     {
-        File.Copy(Path.Combine(_input, "Samples.Targets.dll"), Path.Combine(_input, "System.Text.Json.dll"));
         var options = new InstrumentationOptions();
         options.Include.Add("System.Text.Json");
+        options.FrameworkDirectories.Add(Path.GetDirectoryName(typeof(object).Assembly.Location)!);
 
         var result = new AssemblyInstrumenter().InstrumentDirectory(_input, _output, options);
 
-        Assert.Contains("System.Text.Json.dll", result.InstrumentedAssemblies);
-        Assert.Contains(result.Warnings, warning => warning.Contains("System.Text.Json.dll", StringComparison.Ordinal) && warning.Contains("shared framework", StringComparison.Ordinal));
+        // The ReadyToRun copy of the framework is instrumented as IL only, and only the assembly the pattern names
+        Assert.Equal(["Samples.Targets.dll", "System.Text.Json.dll"], result.InstrumentedAssemblies.Order(StringComparer.Ordinal));
+        Assert.Empty(result.Warnings);
+        using (var peReader = new PEReader(File.OpenRead(Path.Combine(_output, "System.Text.Json.dll"))))
+        {
+            Assert.Equal(CorFlags.ILOnly, peReader.PEHeaders.CorHeader!.Flags & (CorFlags.ILOnly | CorFlags.ILLibrary));
+        }
+
+        // The JSON wrappers take the types of the shared System.Text.Json: the calls to the instrumented copy are not redirected
+        Assert.DoesNotContain(LoadMap("System.Text.Json").Comparisons, point => point.Kind?.StartsWith("Utf8JsonReader.", StringComparison.Ordinal) == true);
+        Assert.DoesNotContain(LoadMap("Samples.Targets").Comparisons, point => point.Kind?.StartsWith("Utf8JsonReader.", StringComparison.Ordinal) == true);
     }
+
+    [Fact]
+    public void FrameworkAssembly_NotNamedExplicitly_IsNotInstrumented()
+    {
+        var options = new InstrumentationOptions();
+        options.Include.Add("*");
+        options.FrameworkDirectories.Add(Path.GetDirectoryName(typeof(object).Assembly.Location)!);
+
+        var result = new AssemblyInstrumenter().InstrumentDirectory(_input, _output, options);
+
+        Assert.Equal(["Samples.Targets.dll"], result.InstrumentedAssemblies);
+        Assert.Contains(LoadMap("Samples.Targets").Comparisons, point => point.Kind?.StartsWith("Utf8JsonReader.", StringComparison.Ordinal) == true);
+    }
+
+    private InstrumentationMap LoadMap(string name) => InstrumentationMap.Load(Path.Combine(_output, name + InstrumentationMap.FileExtension));
 
     [Fact]
     public void DependencyManifest_Load()

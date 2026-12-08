@@ -10,6 +10,9 @@ internal static class Program
         if (args.Length == 3 && args[0] == "--list" && args[1] == "--assembly")
             return ListTargets(args[2]);
 
+        if (args.Length == 1 && args[0] == "--framework-directories")
+            return PrintFrameworkDirectories();
+
         AgentArguments arguments;
         try
         {
@@ -22,6 +25,17 @@ internal static class Program
         }
 
         return new AgentHost(arguments).Run();
+    }
+
+    /// <summary>Writes the folders of the shared frameworks the agent runs on (the runtime of the target), one per line.</summary>
+    private static int PrintFrameworkDirectories()
+    {
+        foreach (var directory in FrameworkDirectories.GetCurrent())
+        {
+            Console.Out.WriteLine(directory);
+        }
+
+        return 0;
     }
 
     /// <summary>Writes the fuzz targets of the assembly as JSON on the standard output.</summary>

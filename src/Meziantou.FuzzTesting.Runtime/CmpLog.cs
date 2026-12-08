@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.Unicode;
 
@@ -18,6 +19,11 @@ public static unsafe partial class CmpLog
 
     public static void Compare4(int operand1, int operand2, int site, int kind)
     {
+        if (FuzzRuntime.ValueProfileEnabled)
+        {
+            ValueProfile(site, (uint)operand1 ^ (uint)operand2, operand1 == operand2 ? operand1 : 0);
+        }
+
         var entry = Allocate(site);
         if (entry is null)
             return;
@@ -28,6 +34,11 @@ public static unsafe partial class CmpLog
 
     public static void Compare8(long operand1, long operand2, int site, int kind)
     {
+        if (FuzzRuntime.ValueProfileEnabled)
+        {
+            ValueProfile(site, (ulong)operand1 ^ (ulong)operand2, operand1 == operand2 ? (int)operand1 : 0);
+        }
+
         var entry = Allocate(site);
         if (entry is null)
             return;
@@ -51,6 +62,11 @@ public static unsafe partial class CmpLog
     /// <summary>Records a comparison of two byte sequences.</summary>
     public static void Memory(ReadOnlySpan<byte> operand1, ReadOnlySpan<byte> operand2, int site, CmpKind kind, bool result)
     {
+        if (FuzzRuntime.ValueProfileEnabled && HasPrefixProfile(kind))
+        {
+            PrefixProfile(site, operand1.CommonPrefixLength(operand2));
+        }
+
         var entry = Allocate(site);
         if (entry is null)
             return;
@@ -67,6 +83,11 @@ public static unsafe partial class CmpLog
     /// <summary>Records a comparison of two strings (stored as UTF-8).</summary>
     public static void String(string? operand1, string? operand2, int site, CmpKind kind, bool result, StringComparison comparison = StringComparison.Ordinal)
     {
+        if (FuzzRuntime.ValueProfileEnabled && HasPrefixProfile(kind))
+        {
+            PrefixProfile(site, operand1.AsSpan().CommonPrefixLength(operand2));
+        }
+
         var entry = Allocate(site);
         if (entry is null)
             return;
@@ -87,6 +108,11 @@ public static unsafe partial class CmpLog
 
     public static void String(ReadOnlySpan<char> operand1, ReadOnlySpan<char> operand2, int site, CmpKind kind, bool result, StringComparison comparison = StringComparison.Ordinal)
     {
+        if (FuzzRuntime.ValueProfileEnabled && HasPrefixProfile(kind))
+        {
+            PrefixProfile(site, operand1.CommonPrefixLength(operand2));
+        }
+
         if (!IsEnabled)
             return;
 
@@ -308,6 +334,31 @@ public static unsafe partial class CmpLog
         var hits = (int*)(header + 1);
         return (uint)Volatile.Read(ref hits[site & (header->SlotCount - 1)]) < (uint)header->HistoryLength;
     }
+
+    /// <summary>
+    /// Value profile of an integer comparison (like libFuzzer's <c>-use_value_profile</c>): a feature for the number of
+    /// different bits of the operands at this site, so an input that gets closer to satisfying the comparison is kept.
+    /// When the operands are equal, a feature for the low bits of the value too: a site that matches a value it never
+    /// matched before (the next keyword of a sequence, the next state) is new coverage, even if the same code runs.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ValueProfile(int site, ulong difference, int equalValue)
+    {
+        var hash = (uint)site * 0x9E3779B1u;
+        Coverage.SetExtraFeature(Coverage.Mix(hash ^ (uint)BitOperations.PopCount(difference)));
+        if (difference == 0)
+        {
+            Coverage.SetExtraFeature(Coverage.Mix(hash ^ (0x100u | ((uint)equalValue & 7))));
+        }
+    }
+
+    /// <summary>Value profile of a string or memory comparison: a feature for the length of the common prefix of the operands at this site (up to 64).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void PrefixProfile(int site, int prefixLength)
+        => Coverage.SetExtraFeature(Coverage.Mix(((uint)site * 0x85EBCA77u) ^ (uint)Math.Min(prefixLength, 64)));
+
+    /// <summary>The comparisons whose operands are compared from their start: the length of the common prefix measures how close they are.</summary>
+    private static bool HasPrefixProfile(CmpKind kind) => kind is CmpKind.StringEquals or CmpKind.StringStartsWith or CmpKind.StringCompare or CmpKind.MemoryEquals or CmpKind.MemoryStartsWith;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static CmpLogEntry* Allocate(int site)

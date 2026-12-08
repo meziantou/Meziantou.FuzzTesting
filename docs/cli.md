@@ -79,11 +79,13 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--max-time` | Stop after this duration (`30s`, `10m`, `2h`). |
 | `--runs` | Stop after this number of executions. |
 | `--seed` | Seed of the random generator, to make a run reproducible (with `-j 1`). |
-| `--include`, `--exclude` | Assemblies to instrument in addition to the user code, or not to instrument (globs on the assembly name; repeat the option for several values: `--include YamlDotNet --include Markdig`). Default: the projects of the target (see [What is instrumented](writing-fuzz-targets.md#what-is-instrumented)). |
+| `--include`, `--exclude` | Assemblies to instrument in addition to the user code, or not to instrument (globs on the assembly name; repeat the option for several values: `--include YamlDotNet --include Markdig`). Default: the projects of the target (see [What is instrumented](writing-fuzz-targets.md#what-is-instrumented)). An assembly of the shared framework is instrumented when a pattern names it (`--include System.Text.Json`). |
 | `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
 | `--ignore-known-crashes` | Exit with 0 when the only crashes are known crashes: seeds of `Regressions/` that still crash (see [Crashes](#crashes)). A new crash still exits with 1. For a scheduled run that should fail only on new crashes. |
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
 | `--literals` | Also use the string literals and UTF-8 literals of the instrumented assemblies as a dictionary (`LitDict`). It helps when the keywords are looked up where the comparison hooks don't see them (a custom hash table, an assembly that is not instrumented); on the [benchmark](../bench/README.md) it doesn't improve the coverage of the parsers and slows down some targets that the comparison hooks solve, so it is off by default. |
+| `--value-profile` | Also keep the inputs that get closer to satisfying a comparison (more equal bits, a longer common prefix) or that match a new value at a comparison (like libFuzzer's `-use_value_profile`, see [Feedback](how-it-works.md#feedback)). Larger corpus, slower executions. |
+| `--no-states` | Don't use the transitions of the state variables (fields and locals of an enum type) as coverage. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
 | `--no-auto-concolic` | Don't start concolic execution when the coverage stalls (no new coverage in 200,000 executions, or in 2 minutes). See [Concolic execution](how-it-works.md#concolic-execution). |

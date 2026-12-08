@@ -62,6 +62,9 @@ public sealed class FuzzerStats
 
     public int Features { get; set; }
 
+    /// <summary>Number of extra features: state transitions and, with the value profile, comparison distances. Not counted in <see cref="Features"/>.</summary>
+    public int ExtraFeatures { get; set; }
+
     public int UniqueCrashes { get; set; }
 
     /// <summary>The unique crashes that are known crashes of <c>Regressions/</c>, included in <see cref="UniqueCrashes"/>.</summary>

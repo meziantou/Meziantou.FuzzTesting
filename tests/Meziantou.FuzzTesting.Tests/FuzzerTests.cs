@@ -484,6 +484,37 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void StateMachine_IsFound_WithTheStateTransitions()
+    {
+        // Every step of the session runs the same code: only the transitions of the enum state show the progress
+        var result = Fuzzer.Run(CreateOptions("LookupTargets.Session", maxExecutions: 300_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the session", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ExtraFeatures >= 6, $"{result.Stats.ExtraFeatures} extra features");
+    }
+
+    [Fact]
+    public void StateMachine_IsNotFound_WithoutTheStateTransitions()
+    {
+        var options = CreateOptions("LookupTargets.Session", maxExecutions: 300_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentStates = false },
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Equal(0, result.Stats.ExtraFeatures);
+    }
+
+    [Fact]
     public void LookupTarget_IsFound_WithTheLiteralsOnly()
     {
         // The keywords of the hash table are literals of the target assembly: the dictionary finds them without the comparison hooks
@@ -673,12 +704,12 @@ public sealed class FuzzerTests : IDisposable
 
     private const long ConcolicBudget = 20_000;
 
-    private FuzzerOptions CreateConcolicOptions(bool concolic) => new()
+    private FuzzerOptions CreateConcolicOptions(bool concolic, string targetName = "FuzzingTargets.CoupledEquations", long maxExecutions = ConcolicBudget) => new()
     {
         TargetAssemblyPath = _targetPath,
-        TargetName = "FuzzingTargets.CoupledEquations",
+        TargetName = targetName,
         OutputDirectory = Path.Combine(_directory, "output"),
-        MaxExecutions = ConcolicBudget,
+        MaxExecutions = maxExecutions,
         MaxTime = TimeSpan.FromMinutes(3),
         Seed = 1,
         StopOnFirstCrash = true,
@@ -755,6 +786,50 @@ public sealed class FuzzerTests : IDisposable
         Assert.True(result.Stats.ConcolicAutoStarted);
         Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
         Assert.Contains(_log, line => line.Contains("INFO: Concolic execution: started", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FrameworkAssembly_IsInstrumented_WhenIncludedExplicitly()
+    {
+        // System.Text.Json comes from the shared framework: the instrumented copy is loaded instead, and its comparisons guide the fuzzer
+        var options = CreateOptions("LookupTargets.JsonProperty", maxExecutions: 200_000);
+        options.Instrumentation.Include.Add("System.Text.Json");
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the timeout property", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.Edges > 200, $"{result.Stats.Edges} edges");
+        Assert.Contains(_log, line => line.Contains("System.Text.Json.dll", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void StringEquations_IsFound_WithConcolicExecution()
+    {
+        // The characters of the string and of the parts Split returns are symbolic
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true, "FuzzingTargets.StringEquations", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the string equations solution", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+    }
+
+    [Fact]
+    public void StringEquations_IsNotFound_WithoutConcolicExecution()
+    {
+        var options = CreateConcolicOptions(concolic: false, "FuzzingTargets.StringEquations", maxExecutions: 100_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            AutoConcolic = false,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
     }
 
     [Fact]

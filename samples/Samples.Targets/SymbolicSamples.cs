@@ -139,6 +139,27 @@ public static class SymbolicSamples
         return 0;
     }
 
+    /// <summary>Conditions on characters of a string read from the input, and of the parts <c>Split</c> returns.</summary>
+    public static int Strings(FuzzInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var parts = input.ReadRemainingString().Split(':');
+        if (parts.Length != 2 || parts[0].Length < 2 || parts[1].Length < 2)
+            return -1;
+
+        var key = parts[0];
+        var value = parts[1];
+        if (key[0] + value[0] == 'k' + 'v' && key[0] - value[0] == 'k' - 'v')
+        {
+            if (key[1] + value[1] == 'e' + '1' && key[1] - value[1] == 'e' - '1')
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
     private static int Scale(int value) => unchecked((value * 3) + 7);
 
     private sealed class Holder

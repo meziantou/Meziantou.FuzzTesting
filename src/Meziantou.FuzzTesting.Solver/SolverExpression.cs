@@ -64,7 +64,23 @@ public abstract record SolverExpression
     public static SolverExpression operator |(SolverExpression left, SolverExpression right) => new BinaryExpression(BinaryOperator.Or, left, right);
 
     /// <summary>Zero or sign extends (or truncates) the expression to <paramref name="width"/> bits.</summary>
-    public SolverExpression Resize(int width, bool signed) => width == Width ? this : new ExtendExpression(this, width, signed);
+    public SolverExpression Resize(int width, bool signed)
+    {
+        if (width == Width)
+            return this;
+
+        // Collapse the extension of an extension (e.g. a 7-bit character extended to 16, then 32 bits): the solvers see one variable
+        if (this is ExtendExpression { Operand: var operand } inner && inner.TargetWidth > operand.Width && width >= operand.Width)
+        {
+            if (width < inner.TargetWidth)
+                return operand.Resize(width, inner.Signed); // Truncation of the extension
+
+            if (!inner.Signed || signed)
+                return new ExtendExpression(operand, width, inner.Signed); // The upper bits are the same
+        }
+
+        return new ExtendExpression(this, width, signed);
+    }
 }
 
 /// <summary>A variable of the problem.</summary>

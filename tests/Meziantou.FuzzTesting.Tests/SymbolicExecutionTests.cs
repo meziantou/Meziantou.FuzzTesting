@@ -232,6 +232,57 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         Assert.Contains(2, reached);
     }
 
+    [Theory]
+    [InlineData(new byte[] { (byte)'a', (byte)'b', (byte)':', (byte)'c', (byte)'d' })]
+    [InlineData(new byte[] { 0xFF, 0xFF, (byte)':', (byte)'c', (byte)'d', 0xC3, 0xA9 })] // Invalid UTF-8 bytes (one U+FFFD each), and "é" (2 bytes, not symbolic)
+    public void Explore_StringCharacters(byte[] seed)
+    {
+        var original = typeof(SymbolicSamples).GetMethod(nameof(SymbolicSamples.Strings))!;
+        var instrumented = GetInstrumented(typeof(SymbolicSamples), nameof(SymbolicSamples.Strings));
+        var reached = ExploreBytes(seed, data =>
+        {
+            var input = new FuzzInput(data.ToArray(), trackReads: true);
+            Symbolic.BeginExecution(() => input.Reads.Length);
+            try
+            {
+                Symbolic.SetArguments([0], Symbolic.GetMethodKey(nameof(SymbolicSamples.Strings), 1));
+                instrumented.Invoke(null, [input]);
+            }
+            finally
+            {
+                Symbolic.EndExecution();
+            }
+
+            return (ConcolicTrace.Read(Header)!, input.Reads.ToArray(), (int)original.Invoke(null, [new FuzzInput(data.ToArray())])!);
+        });
+
+        Assert.Contains(2, reached);
+    }
+
+    [Fact]
+    public void StringReadLayout_MapsTheCharactersOfOneByte()
+    {
+        // "a", "é" (2 bytes), 0xFF (invalid: U+FFFD), "😀" (4 bytes: 2 chars), "b"
+        byte[] data = [(byte)'a', 0xC3, 0xA9, 0xFF, 0xF0, 0x9F, 0x98, 0x80, (byte)'b'];
+        var layout = StringReadLayout.Decode(data, new FuzzInputRead(0, data.Length, FuzzInputReadKind.RemainingString));
+        Assert.Equal(new FuzzInput(data).ReadRemainingString(), layout.Text);
+        Assert.Equal(new[] { 0, -1, 3, -1, -1, 8 }, layout.ByteIndexes);
+    }
+
+    [Fact]
+    public void StringReadLayout_UnescapesBackslashes()
+    {
+        // ReadString: "\\" is one backslash, "\" followed by another byte ends the string
+        byte[] data = [0, (byte)'a', (byte)'\\', (byte)'\\', (byte)'b', (byte)'\\', (byte)'x', (byte)'c'];
+        var input = new FuzzInput(data, trackReads: true);
+        input.ReadByte();
+        var text = input.ReadString();
+        var layout = StringReadLayout.Decode(data, input.Reads[1]);
+        Assert.Equal("a\\b", text);
+        Assert.Equal(text, layout.Text);
+        Assert.Equal(new[] { 0, -1, 3 }, layout.ByteIndexes);
+    }
+
     [Fact]
     public void ApplyModel_WritesIntegerAndBytes()
     {

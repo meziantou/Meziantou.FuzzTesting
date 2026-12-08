@@ -121,6 +121,30 @@ public static class FuzzingTargets
         }
     }
 
+    /// <summary>
+    /// Each comparison combines characters of the two parts of a <c>key:value</c> string: input-to-state replacement can't find
+    /// their values in the input, concolic execution solves them once the characters are symbolic.
+    /// </summary>
+    [FuzzTarget]
+    public static void StringEquations(FuzzInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var parts = input.ReadRemainingString().Split(':');
+        if (parts.Length != 2 || parts[0].Length != 3 || parts[1].Length != 3)
+            return;
+
+        var key = parts[0];
+        var value = parts[1];
+        if (key[0] + value[0] == 'k' + 'v' && key[0] - value[0] == 'k' - 'v')
+        {
+            if (key[1] + value[1] == 'e' + 'a' && key[1] - value[1] == 'e' - 'a')
+            {
+                if (key[2] + value[2] == 'y' + 'l' && key[2] - value[2] == 'y' - 'l')
+                    throw new InvalidOperationException("Found the string equations solution");
+            }
+        }
+    }
+
     /// <summary>A switch on a value read from the input.</summary>
     [FuzzTarget]
     public static void Switch(FuzzInput input)

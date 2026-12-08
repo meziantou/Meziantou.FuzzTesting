@@ -8,7 +8,9 @@ namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 
 /// <summary>
 /// Tracks the coverage seen so far. Hit counts are bucketized (1, 2, 3, 4-7, 8-15, 16-31, 32-127, 128+) like AFL:
-/// a feature is an (edge, bucket) pair, and an input is interesting when it hits a feature never seen before.
+/// a feature is an (edge, bucket) pair, and an input is interesting when it hits a feature never seen before. The map
+/// can end with extra features (state transitions, value profile, see <see cref="Runtime.SharedMemoryHeader.ExtraFeatureSize"/>):
+/// they make an input interesting the same way, but are not counted as edges.
 /// </summary>
 public sealed class CoverageFeedback
 {
@@ -17,8 +19,17 @@ public sealed class CoverageFeedback
     private readonly List<int> _features = [];
 
     public CoverageFeedback(int mapSize)
+        : this(mapSize, mapSize)
     {
+    }
+
+    /// <param name="mapSize">Size of the map, extra features included.</param>
+    /// <param name="edgeMapSize">Size of the edge map: the indexes from it to <paramref name="mapSize"/> are extra features.</param>
+    public CoverageFeedback(int mapSize, int edgeMapSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(edgeMapSize, mapSize);
         _virgin = new byte[mapSize];
+        EdgeMapSize = edgeMapSize;
     }
 
     /// <summary>Number of edges hit at least once.</summary>
@@ -27,7 +38,13 @@ public sealed class CoverageFeedback
     /// <summary>Number of (edge, bucket) features seen.</summary>
     public int FeatureCount { get; private set; }
 
+    /// <summary>Number of extra features seen (state transitions, value profile).</summary>
+    public int ExtraFeatureCount { get; private set; }
+
     public int MapSize => _virgin.Length;
+
+    /// <summary>Size of the edge map: the indexes from it are extra features.</summary>
+    public int EdgeMapSize { get; }
 
     /// <summary>Returns the bucket bit (0-7) of a hit count, or -1 for 0.</summary>
     public static int GetBucket(byte hitCount) => hitCount == 0 ? -1 : BitOperations.Log2(CoverageTriage.BucketBits[hitCount]);
@@ -63,12 +80,18 @@ public sealed class CoverageFeedback
             var previous = _virgin[edge];
             if ((previous & bit) == 0)
             {
+                _virgin[edge] = (byte)(previous | bit);
+                count++;
+                if (edge >= EdgeMapSize)
+                {
+                    ExtraFeatureCount++;
+                    continue;
+                }
+
                 if (previous == 0)
                     EdgeCount++;
 
-                _virgin[edge] = (byte)(previous | bit);
                 FeatureCount++;
-                count++;
             }
         }
 
@@ -78,7 +101,7 @@ public sealed class CoverageFeedback
     /// <summary>Returns the indices of the edges seen so far.</summary>
     public IEnumerable<int> GetCoveredEdges()
     {
-        for (var i = 0; i < _virgin.Length; i++)
+        for (var i = 0; i < EdgeMapSize; i++)
         {
             if (_virgin[i] != 0)
                 yield return i;

@@ -97,7 +97,7 @@ public sealed class MutatorTests
     [MemberData(nameof(MutatorNames))]
     public void Mutate_ChangesTheInputMostOfTheTime(string name)
     {
-        // ShuffleBytes/CopyPart can produce the same bytes on uniform data: use distinct bytes
+        // ShuffleBytes/CopyPart can produce the same bytes on uniform data: use distinct bytes. Several lines, for the text mutators
         var mutator = GetMutator(name);
         var changed = 0;
         var applied = 0;
@@ -105,7 +105,7 @@ public sealed class MutatorTests
         {
             var context = CreateContext(seed);
             var data = new byte[64];
-            "ab12cd34ef56gh78"u8.CopyTo(data);
+            "ab12\ncd34\nef56gh"u8.CopyTo(data);
 
             var original = data.AsSpan(0, 16).ToArray();
             var size = mutator.Mutate(data, 16, 64, context);
@@ -119,6 +119,110 @@ public sealed class MutatorTests
 
         Assert.True(applied > 0, "The mutator was never applied");
         Assert.True(changed >= applied / 2, $"Only {changed}/{applied} mutations changed the input");
+    }
+
+    [Fact]
+    public void SpliceLines_InsertsWholeLinesOfAnotherEntry()
+    {
+        var input = "[tls]\nmode=strict\n"u8.ToArray();
+        var donor = "[server]\nport=8443\n"u8.ToArray();
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        for (var seed = 0; seed < 300; seed++)
+        {
+            var context = new MutationContext(new Random(seed));
+            var corpus = new Corpus(directory: null);
+            corpus.Add(input, [1], TimeSpan.Zero, writeToDisk: false);
+            corpus.Add(donor, [2], TimeSpan.Zero, writeToDisk: false);
+            context.Corpus = corpus;
+            var data = new byte[128];
+            input.CopyTo(data, 0);
+            var size = new SpliceLinesMutator().Mutate(data, input.Length, data.Length, context);
+            if (size < 0)
+                continue;
+
+            var text = System.Text.Encoding.UTF8.GetString(data, 0, size);
+            results.Add(text);
+
+            // Every line is a line of one of the inputs
+            Assert.All(text.Split('\n', StringSplitOptions.RemoveEmptyEntries), line => Assert.Contains(line, new[] { "[tls]", "mode=strict", "[server]", "port=8443" }));
+        }
+
+        Assert.Contains("[server]\nport=8443\n[tls]\nmode=strict\n", results);
+        Assert.Contains("[tls]\nmode=strict\n[server]\nport=8443\n", results);
+    }
+
+    [Fact]
+    public void SpliceLines_BinaryInput_NotApplicable()
+    {
+        var context = CreateContext(0);
+        var data = new byte[32];
+        Assert.Equal(-1, new SpliceLinesMutator().Mutate(data, 16, 32, context));
+    }
+
+    [Fact]
+    public void EditLines_SwapsAndCopiesLines()
+    {
+        var input = "a=1\nb=2\nc=3\n"u8.ToArray();
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        for (var seed = 0; seed < 300; seed++)
+        {
+            var context = new MutationContext(new Random(seed));
+            var data = new byte[64];
+            input.CopyTo(data, 0);
+            var size = new EditLinesMutator().Mutate(data, input.Length, data.Length, context);
+            if (size >= 0)
+            {
+                results.Add(System.Text.Encoding.UTF8.GetString(data, 0, size));
+            }
+        }
+
+        Assert.Contains("b=2\na=1\nc=3\n", results);
+        Assert.Contains("a=1\nb=2\na=1\nc=3\n", results);
+        Assert.Contains("a=1\nc=3\n", results);
+    }
+
+    [Fact]
+    public void Tokens_InsertsAWordAsANewToken()
+    {
+        var input = "begin transaction"u8.ToArray();
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        for (var seed = 0; seed < 300; seed++)
+        {
+            var context = new MutationContext(new Random(seed));
+            context.CmpDictionary.Add("isolation"u8);
+            var data = new byte[64];
+            input.CopyTo(data, 0);
+            var size = new TokensMutator().Mutate(data, input.Length, data.Length, context);
+            if (size >= 0)
+            {
+                results.Add(System.Text.Encoding.UTF8.GetString(data, 0, size));
+            }
+        }
+
+        Assert.Contains("begin transaction isolation", results);
+        Assert.Contains("begin isolation", results);
+        Assert.Contains("isolation transaction", results);
+    }
+
+    [Fact]
+    public void Tokens_FillsAnEmptyValue()
+    {
+        var input = "[tls]\nmode=\n"u8.ToArray();
+        var results = new HashSet<string>(StringComparer.Ordinal);
+        for (var seed = 0; seed < 300; seed++)
+        {
+            var context = new MutationContext(new Random(seed));
+            context.CmpDictionary.Add("strict"u8);
+            var data = new byte[64];
+            input.CopyTo(data, 0);
+            var size = new TokensMutator().Mutate(data, input.Length, data.Length, context);
+            if (size >= 0)
+            {
+                results.Add(System.Text.Encoding.UTF8.GetString(data, 0, size));
+            }
+        }
+
+        Assert.Contains("[tls]\nmode=strict\n", results);
     }
 
     [Fact]

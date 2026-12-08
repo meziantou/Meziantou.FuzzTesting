@@ -16,6 +16,9 @@ public sealed class InstrumentationMap
 
     public List<InstrumentationPoint> Comparisons { get; set; } = [];
 
+    /// <summary>The stores to the state variables (fields and locals of an enum type). The id is the variable's.</summary>
+    public List<InstrumentationPoint> States { get; set; } = [];
+
     public static InstrumentationMap Load(string path)
     {
         using var stream = File.OpenRead(path);

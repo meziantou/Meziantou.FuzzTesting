@@ -21,9 +21,18 @@ namespace Meziantou.FuzzTesting.Engine;
 public sealed class Fuzzer : IDisposable
 {
     private const int LenControl = 100;
-    private const int ReduceInterval = 50_000;
     private const int CmpLogSampleInterval = 64;
     private const int MaxInputToStateCandidates = 1024;
+
+    // Input-to-state gets at most this share of the executions, so the mutations and the solver keep running
+    private const double InputToStateBudget = 0.25;
+
+    // The entries waiting for input-to-state: the oldest are dropped beyond this number
+    private const int MaxInputToStateQueueLength = 1024;
+
+    // A comparison (site and operands) is used by input-to-state for at most this number of entries: the inputs found by
+    // input-to-state have the same comparisons as their parent, and would otherwise give the same candidates forever
+    private const int MaxInputToStateComparisonUses = 4;
     private const long SolverCheckInterval = 1_000;
     private const string InputToStateStage = "I2S";
     private const string SolverStage = "SOLVE";
@@ -68,11 +77,11 @@ public sealed class Fuzzer : IDisposable
     private TimeSpan _lastNewCoverageTime;
     private TimeSpan _lastStatusTime;
     private long _nextPulse = 1;
-    private long _lastReduceExecution;
     private long _peakMemoryMB;
     private FuzzerStopReason? _stopReason;
     private CancellationToken _cancellationToken;
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
+    private readonly Dictionary<ulong, int> _inputToStateComparisonUses = [];
     private string? _stage;
     private readonly IConstraintSolver? _solver;
     private readonly string? _solverWarning;
@@ -329,11 +338,6 @@ public sealed class Fuzzer : IDisposable
         {
             FuzzOne();
             UpdateLengthControl();
-            if (_executions - _lastReduceExecution >= ReduceInterval)
-            {
-                _lastReduceExecution = _executions;
-                ReduceCorpus();
-            }
 
             if (_options.Jobs > 1 && _stopwatch.Elapsed - _lastCorpusSync >= _options.CorpusSyncInterval)
             {
@@ -505,8 +509,9 @@ public sealed class Fuzzer : IDisposable
 
     private void FuzzOne()
     {
-        if (_inputToStateQueue.TryDequeue(out var pending))
+        if (_inputToStateQueue.Count > 0 && _stats.InputToStateExecutions <= _executions * InputToStateBudget)
         {
+            var pending = _inputToStateQueue.Dequeue();
             RunInputToState(pending.Entry, pending.Comparisons);
             return;
         }
@@ -765,7 +770,7 @@ public sealed class Fuzzer : IDisposable
             _stageNewInputs++;
         }
 
-        OnNewEntry(entry);
+        OnNewEntry(entry, isNew);
         if (!isSeed)
         {
             PrintStatus(isNew ? "NEW" : "REDUCE", newFeatureCount, data.Length);
@@ -774,7 +779,11 @@ public sealed class Fuzzer : IDisposable
         return true;
     }
 
-    private void OnNewEntry(CorpusEntry entry)
+    /// <summary>
+    /// Records the read log and the comparisons of a new corpus entry. An entry with new features (not a smaller input
+    /// with the same features: <paramref name="isNew"/>) is queued for input-to-state.
+    /// </summary>
+    private void OnNewEntry(CorpusEntry entry, bool isNew)
     {
         // Record the structure of the input (used by the structure-aware mutators) and its comparisons
         var flags = RunFlags.TrackReads | (_options.UseCmpLog ? RunFlags.CmpLog : RunFlags.None);
@@ -801,8 +810,69 @@ public sealed class Fuzzer : IDisposable
             if (comparisons.Count > 0)
             {
                 CmpDictionaryBuilder.Add(_dispatcher.Context.CmpDictionary, comparisons);
-                _inputToStateQueue.Enqueue((entry, comparisons));
+                if (isNew)
+                {
+                    EnqueueInputToState(entry, comparisons);
+                }
             }
+        }
+    }
+
+    /// <summary>Queues the comparisons of an entry for input-to-state, except the ones already used for other entries.</summary>
+    private void EnqueueInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
+    {
+        var selected = new List<CmpLogEntry>(comparisons.Count);
+        var keys = new HashSet<ulong>();
+        foreach (var comparison in comparisons)
+        {
+            var key = GetComparisonKey(comparison);
+            if (!keys.Add(key))
+                continue;
+
+            ref var uses = ref CollectionsMarshal.GetValueRefOrAddDefault(_inputToStateComparisonUses, key, out _);
+            if (uses >= MaxInputToStateComparisonUses)
+                continue;
+
+            uses++;
+            selected.Add(comparison);
+        }
+
+        if (selected.Count == 0)
+            return;
+
+        if (_inputToStateQueue.Count >= MaxInputToStateQueueLength)
+        {
+            _inputToStateQueue.Dequeue();
+        }
+
+        _inputToStateQueue.Enqueue((entry, selected));
+    }
+
+    /// <summary>Identifies a comparison by its site and its operands (FNV-1a).</summary>
+    private static ulong GetComparisonKey(CmpLogEntry comparison)
+    {
+        var hash = 14695981039346656037UL;
+        Add((uint)comparison.Site);
+        Add((uint)comparison.Kind);
+        Add(comparison.IntegerSize);
+        Add(comparison.Length1);
+        Add(comparison.Length2);
+        foreach (var value in comparison.GetOperand1())
+        {
+            Add(value);
+        }
+
+        foreach (var value in comparison.GetOperand2())
+        {
+            Add(value);
+        }
+
+        return hash;
+
+        void Add(uint value)
+        {
+            hash ^= value;
+            hash *= 1099511628211UL;
         }
     }
 
@@ -1261,19 +1331,6 @@ public sealed class Fuzzer : IDisposable
         {
             _currentMaxLength = Math.Min(_maxLength, _currentMaxLength + Math.Max(1, log));
             _lastLengthIncreaseExecution = _executions;
-        }
-    }
-
-    private void ReduceCorpus()
-    {
-        // Keep at least one entry to mutate
-        if (!_corpus.Entries.Any(e => e.IsFavored))
-            return;
-
-        var removed = _corpus.Reduce();
-        if (removed > 0)
-        {
-            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Removed {removed} redundant corpus entries"));
         }
     }
 

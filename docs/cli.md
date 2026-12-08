@@ -116,7 +116,7 @@ Crashes are deduplicated by kind and by the top frames of the stack trace: the h
 | Field | Description |
 | --- | --- |
 | `#912` | Number of executions. |
-| `INITED`, `NEW`, `REDUCE`, `pulse`, `CRASH`, `DONE` | Event: corpus loaded, new coverage, smaller input with the same coverage, periodic status, crash, end. |
+| `INITED`, `NEW`, `REDUCE`, `pulse`, `CRASH`, `DONE` | Event: corpus loaded, new coverage, smaller input with the same coverage (it replaces the entries that no longer own any feature), periodic status, crash, end. |
 | `cov` | Edges covered. |
 | `ft` | Features: edges and hit-count buckets. |
 | `corp` | Number of inputs in the corpus / total size. |

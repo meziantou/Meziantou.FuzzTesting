@@ -46,7 +46,8 @@ public sealed class CorpusEntry
 
 /// <summary>
 /// The inputs that hit new features. For each feature, the smallest input hitting it "owns" it; inputs that own no
-/// feature anymore are redundant and removed by <see cref="Reduce"/>.
+/// feature anymore are redundant: <see cref="Add"/> removes the entries the new one replaces, and <see cref="Reduce"/>
+/// the remaining ones.
 /// </summary>
 public sealed class Corpus
 {
@@ -97,6 +98,7 @@ public sealed class Corpus
         _entries.Add(entry);
         TotalSize += data.Length;
         MaxEntrySize = Math.Max(MaxEntrySize, data.Length);
+        List<CorpusEntry>? replaced = null;
         foreach (var feature in entry.Features)
         {
             if (!_owners.TryGetValue(feature, out var owner))
@@ -109,6 +111,10 @@ public sealed class Corpus
                 owner.OwnedFeatureCount--;
                 _owners[feature] = entry;
                 entry.OwnedFeatureCount++;
+                if (owner.OwnedFeatureCount == 0)
+                {
+                    (replaced ??= []).Add(owner);
+                }
             }
         }
 
@@ -133,6 +139,17 @@ public sealed class Corpus
             }
         }
 
+        // Like libFuzzer's REDUCE, the new entry replaces the entries that own no feature anymore
+        if (replaced is not null)
+        {
+            foreach (var owner in replaced)
+            {
+                Remove(owner);
+            }
+
+            MaxEntrySize = _entries.Max(e => e.Data.Length);
+        }
+
         _weightsDirty = true;
         return entry;
     }
@@ -145,13 +162,7 @@ public sealed class Corpus
             if (entry.OwnedFeatureCount > 0)
                 return false;
 
-            _ids.Remove(entry.Id);
-            TotalSize -= entry.Data.Length;
-            if (_directory is not null)
-            {
-                TryDelete(Path.Combine(_directory, entry.Id));
-            }
-
+            ForgetEntry(entry);
             return true;
         });
 
@@ -162,6 +173,22 @@ public sealed class Corpus
         }
 
         return removed;
+    }
+
+    private void Remove(CorpusEntry entry)
+    {
+        _entries.Remove(entry);
+        ForgetEntry(entry);
+    }
+
+    private void ForgetEntry(CorpusEntry entry)
+    {
+        _ids.Remove(entry.Id);
+        TotalSize -= entry.Data.Length;
+        if (_directory is not null)
+        {
+            TryDelete(Path.Combine(_directory, entry.Id));
+        }
     }
 
     /// <summary>Chooses an entry to mutate. Favored, small, fast and productive entries are chosen more often.</summary>

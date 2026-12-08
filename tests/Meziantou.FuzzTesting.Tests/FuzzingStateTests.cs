@@ -168,11 +168,29 @@ public sealed class CorpusTests : IDisposable
         Assert.Equal(2, small.OwnedFeatureCount);
         Assert.True(small.IsFavored);
 
-        Assert.Equal(1, corpus.Reduce());
+        // The larger entry owns nothing anymore: it is replaced, like libFuzzer's REDUCE
         Assert.Equal([small], corpus.Entries);
+        Assert.Equal(1, corpus.Count);
+        Assert.Equal(2, corpus.TotalSize);
         Assert.False(File.Exists(Path.Combine(_directory, large.Id)));
         Assert.True(File.Exists(Path.Combine(_directory, small.Id)));
         Assert.Equal(2, corpus.MaxEntrySize);
+        Assert.False(corpus.Contains([1, 2, 3, 4]));
+        Assert.Equal(0, corpus.Reduce());
+    }
+
+    [Fact]
+    public void SmallerInput_KeepsEntriesThatStillOwnFeatures()
+    {
+        var corpus = new Corpus(_directory);
+        var large = corpus.Add([1, 2, 3, 4], [8, 16], TimeSpan.Zero);
+        var small = corpus.Add([1, 2], [8], TimeSpan.Zero);
+
+        Assert.Equal(1, large.OwnedFeatureCount);
+        Assert.Equal(1, small.OwnedFeatureCount);
+        Assert.Equal([large, small], corpus.Entries);
+        Assert.True(File.Exists(Path.Combine(_directory, large.Id)));
+        Assert.Equal(4, corpus.MaxEntrySize);
     }
 
     [Fact]

@@ -24,7 +24,7 @@ public sealed class FuzzerResult
 
     public required FuzzerStats Stats { get; init; }
 
-    /// <summary>The unique crashes found during the session.</summary>
+    /// <summary>The unique crashes found during the session, including the known ones (see <see cref="CrashRecord.IsKnown"/>).</summary>
     public required IReadOnlyList<CrashRecord> Crashes { get; init; }
 
     public required string OutputDirectory { get; init; }
@@ -34,6 +34,9 @@ public sealed class FuzzerResult
     public required string CrashDirectory { get; init; }
 
     public bool HasCrashes => Crashes.Count > 0;
+
+    /// <summary>Whether a crash is not a known crash of <c>Regressions/</c> (see <see cref="CrashRecord.IsKnown"/>).</summary>
+    public bool HasNewCrashes => Crashes.Any(c => !c.IsKnown);
 }
 
 /// <summary>Statistics of a fuzzing session, also written to <c>fuzzer-stats.json</c>.</summary>
@@ -60,6 +63,9 @@ public sealed class FuzzerStats
     public int Features { get; set; }
 
     public int UniqueCrashes { get; set; }
+
+    /// <summary>The unique crashes that are known crashes of <c>Regressions/</c>, included in <see cref="UniqueCrashes"/>.</summary>
+    public int KnownCrashes { get; set; }
 
     public long TotalCrashes { get; set; }
 

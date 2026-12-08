@@ -81,6 +81,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--seed` | Seed of the random generator, to make a run reproducible (with `-j 1`). |
 | `--include`, `--exclude` | Assemblies to instrument in addition to the user code, or not to instrument (globs on the assembly name). Default: the projects of the target (see [What is instrumented](writing-fuzz-targets.md#what-is-instrumented)). |
 | `--keep-going` | Keep fuzzing after a crash. Each unique crash is saved once. |
+| `--ignore-known-crashes` | Exit with 0 when the only crashes are known crashes: seeds of `Regressions/` that still crash (see [Crashes](#crashes)). A new crash still exits with 1. For a scheduled run that should fail only on new crashes. |
 | `--no-cmplog` | Don't instrument comparisons, and don't use their operands. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
@@ -124,11 +125,11 @@ Crash kinds:
 
 Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash. A crash already saved by a previous run is reported again (and stops the run, without `--keep-going`), but its files are kept.
 
-When the crashing input is a seed, the output names it (`INFO: The crashing input is the seed ...`). A seed of `Regressions/<Type.Method>/` that crashes is a known crash: a crash promoted before its fix, or whose fix is on another branch. It doesn't stop the run, even without `--keep-going`, otherwise every run would end at startup until the bug is fixed: fuzzing continues, and the crash is reported at the end (`INFO: Stopped: MaxTime, 1 unique crash(es) (1 known, from Regressions/)`) and in the exit code (1), like any crash. A crash of another seed (`Corpus/`, `--seeds`, the corpus) stops the run, without `--keep-going`.
+When the crashing input is a seed, the output names it (`INFO: The crashing input is the seed ...`). A seed of `Regressions/<Type.Method>/` that crashes is a known crash: a crash promoted before its fix, or whose fix is on another branch. It doesn't stop the run, even without `--keep-going`, otherwise every run would end at startup until the bug is fixed: fuzzing continues, and the crash is reported at the end (`INFO: Stopped: MaxTime, 1 unique crash(es) (1 known, from Regressions/)`, `Crash: Regressions/<Type.Method>/<file> (known, from Regressions/)`) and in the exit code (1), like any crash, unless `--ignore-known-crashes` is set. The input of a known crash is not copied to the crash directory: the file of `Regressions/` is the input. The seeds of `Regressions/` run before the other seeds, so any input with the same crash hash (e.g. in the working corpus) is a duplicate of the known crash. A crash of another seed (`Corpus/`, `--seeds`, the corpus) stops the run, without `--keep-going`.
 
 ### Messages
 
-Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Hard memory limit not available` on macOS: the memory of the agent is then checked periodically). Each warning is printed once, by every command. Before the seeds are loaded, `run` prints where it looks for them, and how many inputs each directory has:
+Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Cannot apply the memory limit to the agent`: the memory of the agent is then checked periodically). A platform without hard memory limits (macOS, Linux without cgroup v2) is not a problem: the `INFO: Max length: ...` line says so (`memory limit: 2048MB (no hard limit: not supported on this operating system, GC heap hard limit, working set polling every 2ms)`). Each warning is printed once, by every command. Before the seeds are loaded, `run` prints where it looks for them, and how many inputs each directory has:
 
 ```
 INFO: Seeds: .fuzz/ParserFuzzTargets.ParseHeader/corpus (working corpus, 120 input(s))
@@ -269,5 +270,5 @@ With `-v`, the output of the fuzzer also shows which memory limits are used (Job
 | Code | Description |
 | --- | --- |
 | 0 | Success: no crash found, or the command succeeded. |
-| 1 | A crash was found (`run`, `repro`), or a self-test failed. |
+| 1 | A crash was found (`run`, `repro`), or a self-test failed. With `run --ignore-known-crashes`, only a crash that is not a known crash of `Regressions/`. |
 | 2 | Error: invalid arguments, build failure, target not found, invalid target... |

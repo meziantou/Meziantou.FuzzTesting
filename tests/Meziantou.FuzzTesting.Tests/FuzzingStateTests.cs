@@ -241,7 +241,7 @@ public sealed class CrashStoreTests : IDisposable
         Assert.NotNull(record);
         Assert.Equal("exception-abc", record.Name);
         Assert.Equal([0x41, 0x42], File.ReadAllBytes(record.InputPath));
-        var report = File.ReadAllText(record.ReportPath);
+        var report = File.ReadAllText(record.ReportPath!);
         Assert.Contains("Kind: exception", report, StringComparison.Ordinal);
         Assert.Contains("System.InvalidOperationException", report, StringComparison.Ordinal);
         Assert.Contains("Input (hex): 4142", report, StringComparison.Ordinal);
@@ -265,7 +265,7 @@ public sealed class CrashStoreTests : IDisposable
     {
         var first = new CrashStore(_directory).Add([1], CreateCrash("abc"))!;
         Assert.False(first.IsFromPreviousRun);
-        var report = File.ReadAllText(first.ReportPath);
+        var report = File.ReadAllText(first.ReportPath!);
 
         var store = new CrashStore(_directory);
         var record = store.Add([2], CreateCrash("abc"));
@@ -277,11 +277,31 @@ public sealed class CrashStoreTests : IDisposable
 
         // The files of the previous run are kept
         Assert.Equal([1], File.ReadAllBytes(first.InputPath));
-        Assert.Equal(report, File.ReadAllText(first.ReportPath));
+        Assert.Equal(report, File.ReadAllText(first.ReportPath!));
 
         // Reported once per session
         Assert.Null(store.Add([3], CreateCrash("abc")));
         Assert.Equal(2, store.TotalCount);
+    }
+
+    [Fact]
+    public void Add_KnownInput_IsNotSavedAndIsTheOwnerOfItsHash()
+    {
+        var store = new CrashStore(_directory);
+        var knownPath = Path.Combine(_directory, "..", "Regressions-input");
+        var record = store.Add([1], CreateCrash("abc"), knownInputPath: knownPath);
+        Assert.NotNull(record);
+        Assert.True(record.IsKnown);
+        Assert.Equal(knownPath, record.InputPath);
+        Assert.Null(record.ReportPath);
+        Assert.Empty(Directory.EnumerateFiles(_directory));
+
+        // The same crash found by fuzzing is the known one
+        Assert.Null(store.Add([2], CreateCrash("abc")));
+        var other = store.Add([3], CreateCrash("def"));
+        Assert.NotNull(other);
+        Assert.False(other.IsKnown);
+        Assert.Equal(2, store.Crashes.Count);
     }
 }
 

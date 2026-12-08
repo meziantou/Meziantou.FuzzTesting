@@ -175,6 +175,35 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_KnownCrashes_IgnoreKnownCrashes_ExitsWithSuccess()
+    {
+        // Without --project, the regressions are in the current directory. The target is not used by other CLI tests.
+        var regressions = Path.GetFullPath(Path.Combine("Regressions", "CrashTargets.TraceAssert"));
+        Directory.CreateDirectory(regressions);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(regressions, "exception-0123456789abcdef"), [0]);
+            var crashes = _directory.GetPath("crashes");
+            string[] arguments = ["run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.TraceAssert", "--output", _directory.GetPath("output"), "--crashes", crashes, "--runs", "200", "--seed", "1"];
+
+            // The known crash fails the run, like any crash
+            var (exitCode, output, _) = await RunAsync(arguments);
+            Assert.Equal(CliApplication.ExitCrash, exitCode);
+            Assert.Contains("Crash: " + Path.Combine(regressions, "exception-0123456789abcdef") + " (known, from Regressions/)", output, StringComparison.Ordinal);
+            Assert.Empty(Directory.EnumerateFiles(crashes));
+
+            // ... unless the run must fail only on new crashes
+            (exitCode, output, _) = await RunAsync([.. arguments, "--ignore-known-crashes"]);
+            Assert.Equal(CliApplication.ExitSuccess, exitCode);
+            Assert.Contains("INFO: Only known crashes of Regressions/ (--ignore-known-crashes): exit code 0", output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(regressions, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Promote_MethodName_FindsTheTypeOfTheTarget()
     {
         // Without --project, the regressions are in the current directory. The target is not used by other tests.

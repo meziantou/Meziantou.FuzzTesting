@@ -139,6 +139,7 @@ internal sealed class CliApplication
         var runs = new Option<long?>("--runs") { Description = "Stop after this number of executions." };
         var seed = new Option<int?>("--seed") { Description = "Seed of the random generator." };
         var keepGoing = new Option<bool>("--keep-going") { Description = "Keep fuzzing after a crash (each unique crash is saved)." };
+        var ignoreKnownCrashes = new Option<bool>("--ignore-known-crashes") { Description = "Exit with 0 when the only crashes are known crashes: seeds of Regressions/ that still crash (e.g. a nightly run that should fail only on new crashes)." };
         var noCmpLog = new Option<bool>("--no-cmplog") { Description = "Don't instrument comparisons nor use their operands." };
         var noSolver = new Option<bool>("--no-solver") { Description = "Don't solve the comparisons that mutations don't flip." };
         var concolic = new Option<bool>("--concolic") { Description = "Also explore the paths of the corpus inputs with concolic execution (slower; requires the solver)." };
@@ -162,6 +163,7 @@ internal sealed class CliApplication
         command.Options.Add(_include);
         command.Options.Add(_exclude);
         command.Options.Add(keepGoing);
+        command.Options.Add(ignoreKnownCrashes);
         command.Options.Add(noCmpLog);
         command.Options.Add(noSolver);
         command.Options.Add(concolic);
@@ -241,16 +243,22 @@ internal sealed class CliApplication
             var result = await Task.Run(() => Fuzzer.Run(options, cancellationToken), CancellationToken.None);
             foreach (var crash in result.Crashes)
             {
-                _output.WriteLine("Crash: " + crash.InputPath);
+                _output.WriteLine("Crash: " + crash.InputPath + (crash.IsKnown ? " (known, from Regressions/)" : ""));
             }
 
-            if (result.HasCrashes)
+            if (!result.HasCrashes)
+                return ExitSuccess;
+
+            // The first new crash is the one to look at
+            var firstCrash = result.Crashes.FirstOrDefault(c => !c.IsKnown) ?? result.Crashes[0];
+            _output.WriteLine("Reproduce with: dotnet fuzz repro " + GetReproArguments(parseResult, assemblyPath) + " \"" + firstCrash.InputPath + "\"");
+            if (!result.HasNewCrashes && parseResult.GetValue(ignoreKnownCrashes))
             {
-                _output.WriteLine("Reproduce with: dotnet fuzz repro " + GetReproArguments(parseResult, assemblyPath) + " \"" + result.Crashes[0].InputPath + "\"");
-                return ExitCrash;
+                _output.WriteLine("INFO: Only known crashes of Regressions/ (--ignore-known-crashes): exit code 0");
+                return ExitSuccess;
             }
 
-            return ExitSuccess;
+            return ExitCrash;
         }));
 
         return command;

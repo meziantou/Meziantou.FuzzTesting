@@ -736,9 +736,17 @@ public sealed class FuzzerTests : IDisposable
 
         // The regression is not fixed: it is a known crash, reported without stopping the run
         Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
-        Assert.Equal("FUZZ"u8.ToArray(), Assert.Single(result.Crashes).Input);
-        Assert.Contains("INFO: The crashing input is the seed " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes", "exception-0123456789abcdef") + ": a known crash of Regressions/, not fixed yet. Fuzzing continues.", _log);
+        var crash = Assert.Single(result.Crashes);
+        Assert.Equal("FUZZ"u8.ToArray(), crash.Input);
+        Assert.True(crash.IsKnown);
+        Assert.False(result.HasNewCrashes);
+        Assert.Equal(1, result.Stats.KnownCrashes);
+        Assert.Contains("INFO: The crashing input is the seed " + Path.Combine("Regressions", "FuzzingTargets.MagicBytes", "exception-0123456789abcdef") + ": a known crash of Regressions/, not fixed yet (not saved to the crash directory). Fuzzing continues.", _log);
         Assert.Contains(_log, line => line.StartsWith("INFO: Stopped: MaxExecutions, 1 unique crash(es) (1 known, from Regressions/)", StringComparison.Ordinal));
+
+        // The input of a known crash is the file of Regressions/: it is not copied to the crash directory
+        Assert.Equal(Path.Combine(regressions, "exception-0123456789abcdef"), crash.InputPath);
+        Assert.Empty(Directory.EnumerateFiles(result.CrashDirectory));
 
         // The length control starts after the seeds
         Assert.Contains(_log, line => line.Contains("\tCRASH ", StringComparison.Ordinal) && !line.Contains(" lim:", StringComparison.Ordinal));

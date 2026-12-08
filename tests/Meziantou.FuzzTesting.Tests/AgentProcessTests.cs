@@ -506,6 +506,20 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     }
 
     [Fact]
+    public void NoHardMemoryLimitOnThePlatform_IsNotAWarning()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "macOS has no hard memory limit");
+        var log = new List<string>();
+        using var agent = Start(nameof(CrashTargets.Ok), log: line => { lock (log) { log.Add(line); } });
+        Assert.StartsWith("no hard limit: not supported on this operating system, GC heap hard limit, working set polling every ", agent.MemoryLimitDescription, StringComparison.Ordinal);
+        Assert.DoesNotContain(agent.Warnings, w => w.Contains("memory limit", StringComparison.OrdinalIgnoreCase));
+        lock (log)
+        {
+            Assert.DoesNotContain(log, line => line.Contains("Hard memory limit", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public void TargetAttributeLimits_AreApplied()
     {
         using var agent = Start(nameof(CrashTargets.WithLimits));
@@ -516,7 +530,7 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
 
         // The hard limit (when available) is the one of the target, not the default of the first launch
         Assert.DoesNotContain("2048 MB", agent.MemoryLimitDescription, StringComparison.Ordinal);
-        if (agent.MemoryLimitDescription.Contains("Job Object", StringComparison.Ordinal) || agent.MemoryLimitDescription.Contains("cgroup", StringComparison.Ordinal))
+        if (agent.MemoryLimitDescription.Contains("Job Object", StringComparison.Ordinal) || agent.MemoryLimitDescription.Contains("memory.max", StringComparison.Ordinal))
         {
             Assert.Contains("300 MB", agent.MemoryLimitDescription, StringComparison.Ordinal);
         }
@@ -559,7 +573,7 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         // With a hard limit (Job Object, cgroup), the process can't go over the limit; the monitor may still see a few MB more.
         // Without one (e.g. cgroup not writable), only the polling stops the process: it is best effort, and a busy
         // machine delays the polling thread.
-        var hasHardLimit = agent.MemoryLimitDescription.Contains("Job Object", StringComparison.Ordinal) || agent.MemoryLimitDescription.Contains("cgroup", StringComparison.Ordinal);
+        var hasHardLimit = agent.MemoryLimitDescription.Contains("Job Object", StringComparison.Ordinal) || agent.MemoryLimitDescription.Contains("memory.max", StringComparison.Ordinal);
         var marginMB = hasHardLimit ? 64 : 512;
         var peakMB = monitor.PeakWorkingSet / (1024 * 1024);
         Assert.True(peakMB < limitMB + marginMB, $"Peak working set {peakMB} MB, limit {limitMB} MB ({agent.MemoryLimitDescription})");

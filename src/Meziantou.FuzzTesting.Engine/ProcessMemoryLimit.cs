@@ -27,18 +27,26 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
     public abstract string UsageName { get; }
 
     /// <summary>Creates the limit, or returns <see langword="null"/> with the reason when it is not available.</summary>
-    public static ProcessMemoryLimit? TryCreate(long limitBytes, out string? error)
+    /// <param name="limitBytes">The limit.</param>
+    /// <param name="error">Why the limit is not available.</param>
+    /// <param name="unsupported">
+    /// <see langword="true"/> when the machine has no way to set a hard limit (macOS, Linux without cgroup v2): this is
+    /// expected, not a failure to report as a warning.
+    /// </param>
+    public static ProcessMemoryLimit? TryCreate(long limitBytes, out string? error, out bool unsupported)
     {
         error = null;
+        unsupported = false;
         try
         {
             if (OperatingSystem.IsWindows())
                 return WindowsJobObject.Create(limitBytes);
 
             if (OperatingSystem.IsLinux())
-                return LinuxCgroup.TryCreateCgroup(limitBytes, out error);
+                return LinuxCgroup.TryCreateCgroup(limitBytes, out error, out unsupported);
 
-            error = "Hard memory limits are not supported on this operating system";
+            error = "not supported on this operating system";
+            unsupported = true;
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -180,9 +188,10 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
 
         public override string UsageName => "working set";
 
-        public static LinuxCgroup? TryCreateCgroup(long limitBytes, out string? error)
+        public static LinuxCgroup? TryCreateCgroup(long limitBytes, out string? error, out bool unsupported)
         {
             error = null;
+            unsupported = false;
             if (limitBytes <= 0)
             {
                 error = "No memory limit";
@@ -194,6 +203,7 @@ internal abstract partial class ProcessMemoryLimit : IDisposable
             if (line is null)
             {
                 error = "cgroup v2 is not available";
+                unsupported = true;
                 return null;
             }
 

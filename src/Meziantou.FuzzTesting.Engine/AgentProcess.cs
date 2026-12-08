@@ -51,6 +51,10 @@ public sealed class AgentProcess : IFuzzExecutor
     private ProtocolStream? _protocol;
     private ProcessMemoryLimit? _memoryLimit;
     private bool _memoryLimitUnavailable;
+
+    // Why the machine has no hard limit (e.g. macOS), shown in MemoryLimitDescription: this is expected, so it is not
+    // a warning
+    private string? _memoryLimitUnsupportedReason;
     private LaunchSettings? _launchSettings;
 
     // The timestamp when the current execution or startup times out, 0 when none is running, or DeadlineExpired once
@@ -677,11 +681,18 @@ public sealed class AgentProcess : IFuzzExecutor
 
         if (_memoryLimit is null && !_memoryLimitUnavailable)
         {
-            _memoryLimit = ProcessMemoryLimit.TryCreate(limitBytes, out var error);
+            _memoryLimit = ProcessMemoryLimit.TryCreate(limitBytes, out var error, out var unsupported);
             if (_memoryLimit is null)
             {
                 _memoryLimitUnavailable = true;
-                AddWarning($"Hard memory limit not available ({error}): the memory of the agent is checked periodically instead", oncePerProcess: true);
+                if (unsupported)
+                {
+                    _memoryLimitUnsupportedReason = error;
+                }
+                else
+                {
+                    AddWarning($"Hard memory limit not available ({error}): the memory of the agent is checked periodically instead", oncePerProcess: true);
+                }
             }
         }
 
@@ -699,7 +710,10 @@ public sealed class AgentProcess : IFuzzExecutor
 
         // Without a hard limit, native allocations are only stopped by the polling: check often
         _memoryPollInterval = _memoryLimit is null ? FastMemoryPollInterval : SlowMemoryPollInterval;
-        MemoryLimitDescription = (_memoryLimit is null ? "" : _memoryLimit.Description + ", ") + "GC heap hard limit, " + (_memoryLimit?.UsageName ?? "working set") + " polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
+        var hardLimit = _memoryLimit is not null ? _memoryLimit.Description + ", "
+            : _memoryLimitUnsupportedReason is not null ? "no hard limit: " + _memoryLimitUnsupportedReason + ", "
+            : "";
+        MemoryLimitDescription = hardLimit + "GC heap hard limit, " + (_memoryLimit?.UsageName ?? "working set") + " polling every " + _memoryPollInterval.TotalMilliseconds.ToString(CultureInfo.InvariantCulture) + "ms";
     }
 
     private CrashInfo HandleProcessDeath(ExecutionReport? crashReport)

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
 
 namespace Meziantou.FuzzTesting.Engine;
 
@@ -62,7 +63,7 @@ internal static class ParallelFuzzer
             Task.WaitAll(tasks, CancellationToken.None);
             var result = Merge(results, seed, cancellationToken.IsCancellationRequested);
             WriteStats(result);
-            log?.Invoke(string.Create(CultureInfo.InvariantCulture, $"INFO: {jobs} workers: {result.Stats.Executions} executions, {result.Stats.CorpusCount} corpus inputs, {result.Crashes.Count} unique crash(es)"));
+            log?.Invoke(string.Create(CultureInfo.InvariantCulture, $"INFO: {jobs} workers: {result.Stats.Executions} executions, {result.Stats.CorpusCount} corpus inputs, {result.Crashes.Count} unique crash(es){(result.Stats.KnownCrashes > 0 ? $" ({result.Stats.KnownCrashes} known, from Regressions/)" : "")}"));
             return result;
         }
         finally
@@ -81,7 +82,11 @@ internal static class ParallelFuzzer
             : canceled ? FuzzerStopReason.Canceled
             : results.Select(r => r.StopReason).FirstOrDefault(r => r != FuzzerStopReason.Canceled, first.StopReason);
 
-        var crashes = results.SelectMany(r => r.Crashes).DistinctBy(c => c.InputPath, StringComparer.Ordinal).ToList();
+        // A crash found by several workers is reported once, as known when a worker ran the seed of Regressions/
+        var crashes = results.SelectMany(r => r.Crashes)
+            .GroupBy(c => CrashStore.GetName(c.Crash), StringComparer.Ordinal)
+            .Select(g => g.FirstOrDefault(c => c.IsKnown) ?? g.First())
+            .ToList();
         var corpusFiles = Directory.Exists(first.CorpusDirectory) ? Directory.GetFiles(first.CorpusDirectory).Where(f => !Path.GetFileName(f).StartsWith('.')).Select(f => new FileInfo(f)).ToList() : [];
         var stats = results.Select(r => r.Stats).ToList();
         var merged = new FuzzerStats
@@ -97,6 +102,7 @@ internal static class ParallelFuzzer
             Edges = stats.Max(s => s.Edges),
             Features = stats.Max(s => s.Features),
             UniqueCrashes = crashes.Count,
+            KnownCrashes = crashes.Count(c => c.IsKnown),
             TotalCrashes = stats.Sum(s => s.TotalCrashes),
             MaxLength = first.Stats.MaxLength,
             CurrentMaxLength = stats.Max(s => s.CurrentMaxLength),

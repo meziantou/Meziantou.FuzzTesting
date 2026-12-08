@@ -91,6 +91,7 @@ jobs:
           --max-time 60m
           --jobs 0
           --keep-going
+          --ignore-known-crashes
 
       # Keep only the inputs needed for the coverage, so the corpus (and the startup of the next run) stays small.
       # If cmin fails, save the corpus as is.
@@ -124,7 +125,7 @@ This assumes the repository has a tool manifest with `Meziantou.FuzzTesting.Tool
 
 ### Notes
 
-- **Exit code**: `dotnet fuzz run` exits with 1 when it finds a crash, so the job fails and GitHub notifies you. With `--keep-going`, the run continues for the whole hour and saves every unique crash, instead of stopping at the first one. Without it, a known crash that is not fixed yet would end every nightly run after a few seconds (except a crash promoted to `Regressions/`: it never stops the run).
+- **Exit code**: `dotnet fuzz run` exits with 1 when it finds a crash, so the job fails and GitHub notifies you. With `--keep-going`, the run continues for the whole hour and saves every unique crash, instead of stopping at the first one. Without it, a known crash that is not fixed yet would end every nightly run after a few seconds (except a crash promoted to `Regressions/`: it never stops the run). With `--ignore-known-crashes`, a crash promoted to `Regressions/` but not fixed yet (or fixed on another branch) doesn't fail the job every night: the run exits with 0 when its only crashes are these known ones, and with 1 on a new crash. Their inputs are not copied to the crash directory, so the `fuzz-crashes-<Type.Method>` artifact only has the new crashes. The `Regressions/` inputs are still checked by your tests (`dotnet fuzz repro --dir`, or the [xUnit integration](writing-fuzz-targets.md#running-the-inputs-as-unit-tests)).
 - **Crashes**: download the `fuzz-crashes-<Type.Method>` artifact, then reproduce and fix the crash locally with `dotnet fuzz repro`, `dotnet fuzz minimize` and `dotnet fuzz promote` (see [Command-line reference](cli.md)). Promoted crashes are committed in `Regressions/<Type.Method>/` and become seeds of the next runs.
 - **Branches**: the corpus is only taken from runs of the default branch. Scheduled workflows always run on the default branch; a manual run on another branch uploads a corpus but doesn't overwrite the one used by the nightly runs.
 - **Retention**: each run uploads a new artifact, so `retention-days` only needs to cover the time between two runs (plus some margin for the nights the workflow doesn't run). If every artifact expired, the next run starts again from the seeds of the project.

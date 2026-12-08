@@ -189,11 +189,7 @@ public sealed class Fuzzer : IDisposable
 
         try
         {
-            foreach (var warning in _agent.Warnings)
-            {
-                _log("WARNING: " + warning);
-            }
-
+            // The warnings of the agent (_agent.Warnings) are already logged by the agent
             var targetMaxLength = _agent.TargetInfo.MaxLength > 0 ? _agent.TargetInfo.MaxLength : FuzzerOptions.DefaultMaxLength;
             _maxLength = Math.Clamp(options.MaxLength ?? targetMaxLength, 1, _agent.Memory.InputCapacity);
             _buffer = new byte[_maxLength];

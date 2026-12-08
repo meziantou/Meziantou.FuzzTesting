@@ -42,6 +42,10 @@ public sealed class AgentProcess : IFuzzExecutor
     private readonly Thread _watchdog;
     private readonly List<string> _warnings = [];
 
+    // The warnings about the machine (e.g. no hard memory limit on this OS) are the same for every agent: they are
+    // logged once per process, not once per worker or per concolic agent
+    private static readonly HashSet<string> s_loggedMachineWarnings = new(StringComparer.Ordinal);
+
     private Process? _process;
     private NamedPipeServerStream? _pipe;
     private ProtocolStream? _protocol;
@@ -677,7 +681,7 @@ public sealed class AgentProcess : IFuzzExecutor
             if (_memoryLimit is null)
             {
                 _memoryLimitUnavailable = true;
-                AddWarning($"Hard memory limit not available ({error}): the memory of the agent is checked periodically instead");
+                AddWarning($"Hard memory limit not available ({error}): the memory of the agent is checked periodically instead", oncePerProcess: true);
             }
         }
 
@@ -952,10 +956,26 @@ public sealed class AgentProcess : IFuzzExecutor
         }
     }
 
-    private void AddWarning(string message)
+    /// <summary>
+    /// Adds a warning to <see cref="Warnings"/> and logs it, with the <c>WARNING:</c> prefix: the warnings are logged
+    /// here only, when they occur (the callers don't print <see cref="Warnings"/> again).
+    /// </summary>
+    private void AddWarning(string message, bool oncePerProcess = false)
     {
         _warnings.Add(message);
-        _options.Log?.Invoke(message);
+        if (_options.Log is null)
+            return;
+
+        if (oncePerProcess)
+        {
+            lock (s_loggedMachineWarnings)
+            {
+                if (!s_loggedMachineWarnings.Add(message))
+                    return;
+            }
+        }
+
+        _options.Log("WARNING: " + message);
     }
 
     private static void TryDeleteFile(string path)

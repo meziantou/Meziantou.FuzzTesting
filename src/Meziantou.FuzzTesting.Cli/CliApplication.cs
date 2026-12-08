@@ -299,6 +299,7 @@ internal sealed class CliApplication
                 MallocLimitMB = parseResult.GetValue(_mallocLimit),
                 StackSizeKB = parseResult.GetValue(_stackSize),
                 MaxInputLength = Math.Max(1024 * 1024, files.Count == 0 ? 0 : (int)Math.Min(files.Max(f => new FileInfo(f).Length), Array.MaxLength)),
+                Log = _output.WriteLine,
             });
 
             _output.WriteLine("INFO: Target: " + agent.TargetInfo.FullName);

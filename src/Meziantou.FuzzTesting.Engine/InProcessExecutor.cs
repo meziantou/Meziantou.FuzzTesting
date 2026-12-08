@@ -106,6 +106,11 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
             Warnings = ["The memory limit is not enforced in process: only the malloc limit (per execution) is checked"];
         }
 
+        foreach (var warning in Warnings)
+        {
+            options.Log?.Invoke("WARNING: " + warning);
+        }
+
         // Like the agent: an assertion failure is a crash of the input, not the end of the process
         _previousTraceListeners = [.. Trace.Listeners.Cast<TraceListener>()];
         Trace.Listeners.Clear();

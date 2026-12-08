@@ -107,6 +107,10 @@ Crash kinds:
 
 Crashes are deduplicated by kind and by the top frames of the stack trace: the hash in the file name identifies the crash. A crash already saved by a previous run is reported again (and stops the run, without `--keep-going`), but its files are kept.
 
+### Messages
+
+Lines starting with `INFO:` describe the run, and lines starting with `WARNING:` are problems to look at (e.g. `Hard memory limit not available` on macOS: the memory of the agent is then checked periodically). Each warning is printed once, by every command.
+
 ### Status lines
 
 ```

@@ -268,6 +268,32 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_Repro_Cmin_PrintWarningsOnce()
+    {
+        // e.g. "Hard memory limit not available" on macOS: printed once, with the WARNING: prefix
+        var outputDirectory = _directory.GetPath("output");
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", outputDirectory, "--runs", "200", "--concolic");
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        AssertWarnings(output);
+
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", Path.Combine(outputDirectory, "corpus"));
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        AssertWarnings(output);
+
+        (exitCode, output, _) = await RunAsync("cmin", "--assembly", _directory.SamplesPath, "--target", "CrashTargets.Ok", "--output", _directory.GetPath("minimized"), Path.Combine(outputDirectory, "corpus"));
+        Assert.Equal(CliApplication.ExitSuccess, exitCode);
+        AssertWarnings(output);
+
+        static void AssertWarnings(string output)
+        {
+            var lines = output.Split('\n').Select(line => line.TrimEnd('\r')).ToList();
+            Assert.DoesNotContain(lines, line => line.StartsWith("Hard memory limit", StringComparison.Ordinal) || line.StartsWith("Cannot apply the memory limit", StringComparison.Ordinal));
+            var warnings = lines.Where(line => line.StartsWith("WARNING: ", StringComparison.Ordinal)).ToList();
+            Assert.Equal(warnings.Distinct(StringComparer.Ordinal).Count(), warnings.Count);
+        }
+    }
+
+    [Fact]
     public async Task Run_KeepGoing_SavesCrashesAndContinues()
     {
         var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "ThrowIfStartsWithX", "--output", _directory.GetPath("output"), "--runs", "20000", "--keep-going");

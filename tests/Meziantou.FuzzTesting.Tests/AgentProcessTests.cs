@@ -16,10 +16,11 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         _instrumented = instrumented;
     }
 
-    private static AgentProcess Start(string target, int? memoryLimitMB = null, int? mallocLimitMB = null, TimeSpan? timeout = null, string? assemblyPath = null, double recycleThreshold = 0.8)
+    private static AgentProcess Start(string target, int? memoryLimitMB = null, int? mallocLimitMB = null, TimeSpan? timeout = null, string? assemblyPath = null, double recycleThreshold = 0.8, Action<string>? log = null)
     {
         return AgentProcess.Start(new AgentProcessOptions
         {
+            Log = log,
             TargetAssemblyPath = assemblyPath ?? SamplesPath,
             TargetName = "CrashTargets." + target,
             MemoryLimitMB = memoryLimitMB,
@@ -480,7 +481,14 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     [Fact]
     public void Run_Leak_RecyclesAgent()
     {
-        using var agent = Start(nameof(CrashTargets.Leak), memoryLimitMB: 1024, recycleThreshold: 0.1);
+        var log = new List<string>();
+        using var agent = Start(nameof(CrashTargets.Leak), memoryLimitMB: 1024, recycleThreshold: 0.1, log: line =>
+        {
+            lock (log)
+            {
+                log.Add(line);
+            }
+        });
         for (var i = 0; i < 1000; i++)
         {
             Assert.Equal(ExecutionStatus.Success, agent.Run([1]).Status);
@@ -488,6 +496,13 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
 
         Assert.True(agent.RecycleCount >= 1);
         Assert.Contains(agent.Warnings, w => w.Contains("memory leak", StringComparison.Ordinal));
+
+        // The warnings are logged when they occur, with the WARNING: prefix
+        lock (log)
+        {
+            Assert.Contains(log, line => line.StartsWith("WARNING: The agent uses ", StringComparison.Ordinal) && line.Contains("memory leak", StringComparison.Ordinal));
+            Assert.All(agent.Warnings, warning => Assert.DoesNotContain(warning, log));
+        }
     }
 
     [Fact]

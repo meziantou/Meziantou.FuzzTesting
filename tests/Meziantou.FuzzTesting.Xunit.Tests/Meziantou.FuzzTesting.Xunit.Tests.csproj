@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     A fuzzing project as users write it: fuzz targets, their committed inputs (Corpus/<target>, Regressions/<target>)
-    and the tests that run these inputs. The package imports the props and targets below automatically.
+    and the tests that run these inputs. The packages import the props and targets below automatically, the ones of
+    Meziantou.FuzzTesting.Abstractions (a dependency of Meziantou.FuzzTesting.Xunit) first.
   -->
+  <Import Project="..\..\src\Meziantou.FuzzTesting.Abstractions\buildTransitive\Meziantou.FuzzTesting.Abstractions.props" />
   <Import Project="..\..\src\Meziantou.FuzzTesting.Xunit\buildTransitive\Meziantou.FuzzTesting.Xunit.props" />
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -17,5 +19,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Xunit\Meziantou.FuzzTesting.Xunit.csproj" />
   </ItemGroup>
+  <Import Project="..\..\src\Meziantou.FuzzTesting.Abstractions\buildTransitive\Meziantou.FuzzTesting.Abstractions.targets" />
   <Import Project="..\..\src\Meziantou.FuzzTesting.Xunit\buildTransitive\Meziantou.FuzzTesting.Xunit.targets" />
 </Project>

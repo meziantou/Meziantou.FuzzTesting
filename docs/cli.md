@@ -167,8 +167,9 @@ MyLib.Fuzzing/
 
 - `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before.
 - The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders.
-- Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs. Inputs named like source files (e.g. `*.cs`) are not compiled by the test project.
+- Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs.
 - `run` writes a `.gitignore` into `.fuzz/`, so the working files are never committed.
+- `Meziantou.FuzzTesting.Abstractions` removes `Corpus/` and `Regressions/` from the items of the project (`Compile`, `EmbeddedResource`, `Content`, `None`): an input named like a source file (e.g. `*.cs`) is not compiled, and the inputs are not embedded or copied to the output. The folders are set by the `FuzzCorpusDirectory` and `FuzzRegressionsDirectory` MSBuild properties (see [Running the inputs as unit tests](writing-fuzz-targets.md#running-the-inputs-as-unit-tests)).
 - With `Meziantou.FuzzTesting.Xunit`, `Corpus/` and `Regressions/` are copied to the output of the test project, and each input is a test case.
 
 ## `minimize`

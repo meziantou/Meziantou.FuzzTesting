@@ -211,11 +211,11 @@ public class JsonFuzzTests
 - Inputs whose crash kills the process (`stackoverflow-…`, `oom-…`, `failfast-…`) or is detected by the agent (`timeout-…`, `large-alloc-…`) run in an agent process, with the limits of the target: a stack overflow fails its test case instead of crashing the test host. The other inputs run in the test process, so you can debug them.
 - The package copies `Regressions/` and `Corpus/` of the test project to its output. The targets can be in the test project or in a project it references, but the folders are those of the test project: run `dotnet fuzz` with `--project` set to the test project, or set the MSBuild properties below to share them.
 
-| MSBuild property | Description |
-| --- | --- |
-| `FuzzRegressionsDirectory` | The directory of the regressions, relative to the project. Default: `Regressions`. It is copied to `Regressions/` of the output. |
-| `FuzzCorpusDirectory` | The directory of the seed inputs, relative to the project. Default: `Corpus`. It is copied to `Corpus/` of the output. |
-| `FuzzCopyInputsToOutput` | Copy the inputs to the output. Default: `true`. |
+| MSBuild property | Package | Description |
+| --- | --- | --- |
+| `FuzzRegressionsDirectory` | `Meziantou.FuzzTesting.Abstractions` | The directory of the regressions, relative to the project. Default: `Regressions`. Its files are removed from the items of the project (not compiled, embedded or copied). With `Meziantou.FuzzTesting.Xunit`, it is copied to `Regressions/` of the output. |
+| `FuzzCorpusDirectory` | `Meziantou.FuzzTesting.Abstractions` | The directory of the seed inputs, relative to the project. Default: `Corpus`. Its files are removed from the items of the project (not compiled, embedded or copied). With `Meziantou.FuzzTesting.Xunit`, it is copied to `Corpus/` of the output. |
+| `FuzzCopyInputsToOutput` | `Meziantou.FuzzTesting.Xunit` | Copy the inputs to the output. Default: `true`. |
 
 The attribute has the matching properties (`RegressionsDirectory`, `CorpusDirectory`, relative to the output), plus `IncludeCorpus`, `IncludeSeeds` and `OutOfProcess` (run every input in an agent process).
 

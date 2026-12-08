@@ -11,7 +11,7 @@
     <ProjectReference Include="..\Meziantou.FuzzTesting.Engine\Meziantou.FuzzTesting.Engine.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Copy the Corpus and Regressions folders to the output of the test project -->
+    <!-- Copy the Corpus and Regressions folders to the output of the test project (their removal from the default items is in Meziantou.FuzzTesting.Abstractions) -->
     <None Include="buildTransitive\*" Pack="true" PackagePath="build/;buildTransitive/" />
   </ItemGroup>
 </Project>

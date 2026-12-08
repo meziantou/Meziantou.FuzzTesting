@@ -1,0 +1,137 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace Meziantou.FuzzTesting.IntegrationTests;
+
+/// <summary>
+/// The props and targets of the Meziantou.FuzzTesting.Abstractions package, imported like NuGet does, in a project that
+/// references only this package: the inputs of Corpus/ and Regressions/ are not compiled, embedded or copied.
+/// </summary>
+public sealed class AbstractionsBuildTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("fuzz-abstractions-").FullName;
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task Build_InputsNamedLikeSources_AreNotCompiled()
+    {
+        var project = CreateProject(properties: "");
+        WriteFile("Corpus/Parser.Parse/seed.cs", "\0\0/* not C#");
+        WriteFile("Corpus/Parser.Parse/seed.resx", "not a resx file");
+        WriteFile("Regressions/Parser.Parse/exception-0123456789abcdef.cs", "\0 not C# either");
+
+        var (exitCode, output) = await RunDotNetAsync("build", project, "-nologo");
+        Assert.True(exitCode == 0, output);
+
+        var items = await GetItemsAsync(project);
+        Assert.DoesNotContain(items, item => item.Contains("Corpus", StringComparison.Ordinal) || item.Contains("Regressions", StringComparison.Ordinal));
+        Assert.Contains("Compile: Program.cs", items);
+        Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(Path.Combine(_directory, "bin"), "*", SearchOption.AllDirectories), path => path.Contains("Corpus", StringComparison.Ordinal) || path.Contains("Regressions", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Build_DirectoriesSetByTheProject()
+    {
+        var project = CreateProject(properties: "<FuzzCorpusDirectory>Seeds</FuzzCorpusDirectory><FuzzRegressionsDirectory>Crashes</FuzzRegressionsDirectory>");
+        WriteFile("Seeds/Parser.Parse/seed.cs", "\0\0/* not C#");
+        WriteFile("Crashes/Parser.Parse/exception-0123456789abcdef.cs", "\0 not C# either");
+        WriteFile("Corpus/Helper.cs", "internal static class Helper { }");
+
+        var items = await GetItemsAsync(project);
+        Assert.DoesNotContain(items, item => item.Contains("Seeds", StringComparison.Ordinal) || item.Contains("Crashes", StringComparison.Ordinal));
+
+        // Corpus is not an input folder of this project
+        Assert.Contains("Compile: Corpus/Helper.cs", items);
+    }
+
+    private string CreateProject(string properties)
+    {
+        var buildTransitive = Path.Combine(TestDirectory.RepositoryRoot, "src", "Meziantou.FuzzTesting.Abstractions", "buildTransitive");
+        var project = Path.Combine(_directory, "Fuzzing.csproj");
+        File.WriteAllText(project, $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <Import Project="{Path.Combine(buildTransitive, "Meziantou.FuzzTesting.Abstractions.props")}" />
+              <PropertyGroup>
+                <TargetFramework>net{Environment.Version.Major}.0</TargetFramework>
+                <OutputType>Exe</OutputType>
+                {properties}
+              </PropertyGroup>
+              <ItemGroup>
+                <Reference Include="{typeof(FuzzTargetAttribute).Assembly.Location}" />
+              </ItemGroup>
+              <Import Project="{Path.Combine(buildTransitive, "Meziantou.FuzzTesting.Abstractions.targets")}" />
+            </Project>
+            """);
+        WriteFile("Program.cs", "System.Console.WriteLine(typeof(Meziantou.FuzzTesting.FuzzTargetAttribute));");
+        return project;
+    }
+
+    private void WriteFile(string relativePath, string content)
+    {
+        var path = Path.Combine(_directory, relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+    }
+
+    /// <summary>Returns the items of the project as "Type: path", with '/' as the separator.</summary>
+    private static async Task<List<string>> GetItemsAsync(string project)
+    {
+        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getItem:Compile", "-getItem:EmbeddedResource", "-getItem:Content", "-getItem:None");
+        Assert.True(exitCode == 0, output);
+
+        var result = new List<string>();
+        using var document = JsonDocument.Parse(output);
+        foreach (var itemType in document.RootElement.GetProperty("Items").EnumerateObject())
+        {
+            foreach (var item in itemType.Value.EnumerateArray())
+            {
+                result.Add(itemType.Name + ": " + item.GetProperty("Identity").GetString()!.Replace('\\', '/'));
+            }
+        }
+
+        return result;
+    }
+
+    private static async Task<(int ExitCode, string Output)> RunDotNetAsync(params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
+        // Don't inherit the settings of the SDK running the tests
+        startInfo.Environment.Remove("MSBuildExtensionsPath");
+        startInfo.Environment.Remove("MSBuildSDKsPath");
+        startInfo.Environment.Remove("MSBUILD_EXE_PATH");
+
+        using var process = Process.Start(startInfo)!;
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        var output = await stdout + await stderr;
+        TestContext.Current.TestOutputHelper?.WriteLine(output);
+        return (process.ExitCode, output);
+    }
+}

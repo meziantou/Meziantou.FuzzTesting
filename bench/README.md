@@ -50,6 +50,7 @@ To compare strategies without rebuilding, the engine reads these environment var
 | `MEZIANTOU_FUZZ_RARITY` | `sqrt` (default), `log`, `off`: the weight of the corpus entries that reach rare edges |
 | `MEZIANTOU_FUZZ_MUTATORS` | `uniform`: choose the mutators uniformly, instead of by their rate of success |
 | `MEZIANTOU_FUZZ_MUTANT_I2S` | `off`: input-to-state only on the new corpus entries (not on the sampled mutants, nor the chained replacements) |
+| `MEZIANTOU_FUZZ_MUTANT_I2S_TIME` | The share of the duration of the run given to input-to-state on the mutants and the chained replacements (default `0.15`; `1` for no limit) |
 | `MEZIANTOU_FUZZ_TEXT` | `off`: don't use the mutators of text inputs (`SpliceLines`, `EditLines`, `Tokens`) |
 | `MEZIANTOU_FUZZ_COUNTERS` | `off`: don't use the values of the counters (`int` locals incremented by one) as coverage (read by the agent) |
 
@@ -72,6 +73,7 @@ macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, Decem
 | Counters, 16 slots per value profile site, `int.Parse` in concolic execution, input-to-state chained 3 times, background corpus writes (together, 3 seeds, two runs for the bugs) | +1.4 % (better on 3 targets, worse on 1: JSON +6 %, Cbor +6 %, Markdown +3 %, Asn1 −2 %); executions per second unchanged | 50/60 bugs found (38 before): `ParsedEquations` 3/3 in ~208,000 executions (never before), `Checksum` 5/6 (1/6), `KeywordSequence` 4/6 (1/6), `Ini` 2/6 (0/6) |
 | Counters (`MEZIANTOU_FUZZ_COUNTERS=off` against the row above) | +0.5 % (JSON +8 %, HTML +3 %, JavaScript −2 %, Protobuf −2.5 %); 10 % fewer executions per second | `KeywordSequence` 2/3 (0/3 without them) |
 | Value profile with 16 slots per site (`--value-profile`, off by default) | −3.8 % (−7.3 % before the slots) | `KeywordSequence` 1/3, like without it |
+| Input-to-state on mutants and chained replacements limited to 15 % of the time (`MEZIANTOU_FUZZ_MUTANT_I2S_TIME`) | +0.6 % (JSON +5 %, MessagePack +4 %, Protobuf −3 %); on the `semver-parse` target of Meziantou.Framework, 37 % more executions in 45 s (input-to-state at 7 % of them instead of 25 %) and +2.5 % features | 25/30 for both. In time (90 s, 3 seeds), all found as fast or faster: `Checksum` in 10 s at most (38 s without the limit), `KeywordSequence` in 3 s at most. A limit of 5 % of the executions instead lost `Checksum` (0/3) and `KeywordSequence` (1/3) |
 
 `KeywordSequence` and `Ini` are not found on every seed in 2,000,000 executions. In `KeywordSequence`, the progress through the keywords is in an `int` counter: the counters make each step new coverage, but the search for the next keyword in a hash table still takes hundreds of thousands of executions. In `Ini`, the last condition combines values of two sections, and an input that has both brings no new coverage until the values are right. They are left as goals.
 

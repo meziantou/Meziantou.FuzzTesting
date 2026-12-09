@@ -44,6 +44,11 @@ public sealed class Fuzzer : IDisposable
     private const int MaxMutantInputToStateCandidates = 32;
     private const int MaxMutantInputToStateQueueLength = 64;
 
+    // Input-to-state on the mutants and the chained replacements get at most this share of the duration of the run. Its
+    // candidates run in batches, but those that run again with the comparison log run one at a time: on a fast target, they
+    // are slower than a batch of mutations by an order of magnitude, and a share of the executions doesn't limit their cost.
+    private static readonly double MutantInputToStateTimeBudget = double.TryParse(Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTANT_I2S_TIME"), System.Globalization.CultureInfo.InvariantCulture, out var budget) ? budget : 0.15;
+
     // After input-to-state on a corpus entry, this number of its candidates that found nothing run again with the
     // comparison log, and are queued as mutants: a second replacement can then satisfy a check that depends on the first
     // one, like a checksum over a field the first replacement changed (the repair of RedQueen)
@@ -116,6 +121,9 @@ public sealed class Fuzzer : IDisposable
     // The candidates of a second replacement (depth 1 and more) wait in their own queue, run before the sampled mutants:
     // these come much more often, and would push them out of the queue before they run
     private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _chainedInputToStateQueue = new();
+
+    // The duration of input-to-state on the mutants, the second replacements and the chained ones (Stopwatch ticks)
+    private long _mutantInputToStateTicks;
 
     // Experiment switch of the benchmark (bench/README.md): input-to-state only on the new corpus entries
     private static readonly bool MutantInputToState = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTANT_I2S") != "off";
@@ -686,10 +694,12 @@ public sealed class Fuzzer : IDisposable
             return;
         }
 
-        if ((_chainedInputToStateQueue.Count > 0 || _mutantInputToStateQueue.Count > 0) && _stats.InputToStateExecutions <= _executions * InputToStateBudget)
+        if ((_chainedInputToStateQueue.Count > 0 || _mutantInputToStateQueue.Count > 0) && _stats.InputToStateExecutions <= _executions * InputToStateBudget && HasMutantInputToStateBudget())
         {
             var pending = _chainedInputToStateQueue.Count > 0 ? _chainedInputToStateQueue.Dequeue() : _mutantInputToStateQueue.Dequeue();
+            var start = Stopwatch.GetTimestamp();
             RunInputToState(pending.Parent, pending.Data, readLog: null, pending.Comparisons, MaxMutantInputToStateCandidates, pending.Depth);
+            _mutantInputToStateTicks += Stopwatch.GetTimestamp() - start;
             return;
         }
 
@@ -1156,8 +1166,28 @@ public sealed class Fuzzer : IDisposable
         }
     }
 
+    private bool HasMutantInputToStateBudget()
+        => _mutantInputToStateTicks <= _stopwatch.Elapsed.TotalSeconds * Stopwatch.Frequency * MutantInputToStateTimeBudget;
+
     /// <summary>Runs some candidates of input-to-state again with the comparison log, and queues them as mutants of <paramref name="depth"/>.</summary>
     private void QueueSecondOrderInputToState(CorpusEntry entry, List<byte[]> candidates, int count, int depth)
+    {
+        // The chained replacements (from a mutant) are already counted by FuzzOne
+        var start = depth == 1 ? Stopwatch.GetTimestamp() : 0;
+        try
+        {
+            QueueSecondOrderInputToStateCore(entry, candidates, count, depth);
+        }
+        finally
+        {
+            if (depth == 1)
+            {
+                _mutantInputToStateTicks += Stopwatch.GetTimestamp() - start;
+            }
+        }
+    }
+
+    private void QueueSecondOrderInputToStateCore(CorpusEntry entry, List<byte[]> candidates, int count, int depth)
     {
         for (var i = 0; i < count && candidates.Count > 0 && !ShouldStop(); i++)
         {
@@ -1870,7 +1900,7 @@ public sealed class Fuzzer : IDisposable
             using var process = Process.GetProcessById(processId);
             return process.WorkingSet64 / (1024 * 1024);
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is ArgumentException || AgentProcess.IsProcessGoneException(ex))
         {
             return 0;
         }

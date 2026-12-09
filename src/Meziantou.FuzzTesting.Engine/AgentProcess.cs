@@ -661,8 +661,9 @@ public sealed class AgentProcess : IFuzzExecutor
                 {
                 }
 
-                done.Wait(1000);
-                return false;
+                // The agent may have connected, written its message (the target is not found) and exited before this
+                // loop saw the connection: the message is still in the pipe. A read of our own connection finds nothing.
+                return done.Wait(1000) && connected;
             }
         }
 
@@ -834,10 +835,17 @@ public sealed class AgentProcess : IFuzzExecutor
                 StopProcess(graceful: true);
             }
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (IsProcessGoneException(ex))
         {
         }
     }
+
+    /// <summary>
+    /// The process exited while its information was read: <see cref="InvalidOperationException"/>, or on macOS a
+    /// <see cref="NullReferenceException"/> from <see cref="Process.WorkingSet64"/> (the information of the process can't
+    /// be read anymore).
+    /// </summary>
+    internal static bool IsProcessGoneException(Exception ex) => ex is InvalidOperationException or NullReferenceException;
 
     private void WatchdogLoop()
     {
@@ -896,7 +904,7 @@ public sealed class AgentProcess : IFuzzExecutor
                         KillProcess(process);
                     }
                 }
-                catch (InvalidOperationException)
+                catch (Exception ex) when (IsProcessGoneException(ex))
                 {
                 }
             }

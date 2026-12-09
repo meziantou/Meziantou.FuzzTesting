@@ -173,6 +173,7 @@ internal static class SignatureBlob
     public const byte ElementString = 0x0E;
     public const byte ElementIntPtr = 0x18;
     public const byte ElementObject = 0x1C;
+    public const byte ElementByReference = 0x10;
 
     /// <summary>MethodRefSig of a static (or instance) method whose return and parameter types are primitive element types.</summary>
     public static BlobBuilder Method(bool isInstance, byte returnType, params byte[] parameterTypes)

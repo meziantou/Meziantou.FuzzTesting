@@ -42,6 +42,39 @@ internal sealed class SymbolicInstrumenter
     // String methods whose result is a part of the string (the characters of a part of the input stay symbolic)
     private static readonly HashSet<string> DerivedStringMethods = new(StringComparer.Ordinal) { "Substring", "Trim", "TrimStart", "TrimEnd", "Split" };
 
+    // Methods that create a string from characters or bytes (the decoders of the targets): the string is found in the
+    // input by its content (see Symbolic.DeriveCreatedString). "Type::Method", the type without its generic arguments.
+    private static readonly HashSet<string> CreatedStringMethods = new(StringComparer.Ordinal)
+    {
+        "System.Object::ToString", // StringBuilder.ToString() is a call to the method it overrides
+        "System.Text.StringBuilder::ToString",
+        "System.Text.Encoding::GetString",
+        "System.String::.ctor",
+        "System.String::Concat",
+        "System.String::Create",
+        "System.ReadOnlySpan`1::ToString",
+        "System.Span`1::ToString",
+        "System.ReadOnlyMemory`1::ToString",
+        "System.Memory`1::ToString",
+    };
+
+    // char predicates modeled on the character (static methods with one char argument)
+    private static readonly Dictionary<string, SymbolicCharPredicate> CharPredicates = new(StringComparer.Ordinal)
+    {
+        ["IsAsciiDigit"] = SymbolicCharPredicate.IsAsciiDigit,
+        ["IsAsciiLetter"] = SymbolicCharPredicate.IsAsciiLetter,
+        ["IsAsciiLetterLower"] = SymbolicCharPredicate.IsAsciiLetterLower,
+        ["IsAsciiLetterUpper"] = SymbolicCharPredicate.IsAsciiLetterUpper,
+        ["IsAsciiLetterOrDigit"] = SymbolicCharPredicate.IsAsciiLetterOrDigit,
+        ["IsAsciiHexDigit"] = SymbolicCharPredicate.IsAsciiHexDigit,
+        ["IsDigit"] = SymbolicCharPredicate.IsDigit,
+        ["IsLetter"] = SymbolicCharPredicate.IsLetter,
+        ["IsLetterOrDigit"] = SymbolicCharPredicate.IsLetterOrDigit,
+        ["IsLower"] = SymbolicCharPredicate.IsLower,
+        ["IsUpper"] = SymbolicCharPredicate.IsUpper,
+        ["IsWhiteSpace"] = SymbolicCharPredicate.IsWhiteSpace,
+    };
+
     private readonly InstrumentedMethod _method;
     private readonly ILMethodBody _body;
     private readonly SymbolicReferences _hooks;
@@ -53,6 +86,7 @@ internal sealed class SymbolicInstrumenter
     private int? _temporary32;
     private int? _temporary64;
     private InstrumentationMap _map = null!;
+    private readonly Dictionary<ILInstruction, int> _blocks = new(ReferenceEqualityComparer.Instance);
     private GenericParameterNames? _genericParameterNames;
 
     public SymbolicInstrumenter(InstrumentedMethod method)
@@ -68,6 +102,20 @@ internal sealed class SymbolicInstrumenter
     public bool Instrument(InstrumentationMap map)
     {
         _map = map;
+
+        // The coverage block of each instruction (found before the rewrite, as the coverage instrumentation does)
+        var currentBlock = 0;
+        var leaders = MethodInstrumenter.FindLeaders(_method).ToHashSet(ReferenceEqualityComparer.Instance);
+        foreach (var instruction in _method.Original)
+        {
+            if (leaders.Contains(instruction))
+            {
+                currentBlock = MethodInstrumenter.GetBlockId(_method, instruction);
+            }
+
+            _blocks[instruction] = currentBlock;
+        }
+
         var states = StackTypeAnalyzer.Analyze(_method);
         if (states is null || states.Count == 0)
             return false;
@@ -216,8 +264,8 @@ internal sealed class SymbolicInstrumenter
             case ILOpCode.Beq or ILOpCode.Bne_un or ILOpCode.Blt or ILOpCode.Blt_un or ILOpCode.Ble or ILOpCode.Ble_un or ILOpCode.Bgt or ILOpCode.Bgt_un or ILOpCode.Bge or ILOpCode.Bge_un:
                 if (TryGetSameIntegerType(stack, out var branchType))
                 {
-                    var site = CreateSite(instruction, "Branch");
                     var target = instruction.BranchTarget;
+                    var site = CreateSite(instruction, "Branch", [GetNextBlock(instruction), _blocks[target!]]); // Outcome 1: taken
                     Replace(instruction,
                     [
                         Ldc(Slot(depth - 2)),
@@ -233,7 +281,10 @@ internal sealed class SymbolicInstrumenter
             case ILOpCode.Brtrue or ILOpCode.Brfalse:
                 if (IsInteger(stack[^1]))
                 {
-                    var site = CreateSite(instruction, "Branch");
+                    // Outcome 1: the value is not zero
+                    var taken = _blocks[instruction.BranchTarget!];
+                    var next = GetNextBlock(instruction);
+                    var site = CreateSite(instruction, "Branch", code == ILOpCode.Brtrue ? [next, taken] : [taken, next]);
                     Before(instruction, [ILCode.Dup(), Ldc(Slot(depth - 1)), Ldc(site), Call(stack[^1] == StackType.Int32 ? _hooks.Branch32 : _hooks.Branch64)]);
                 }
 
@@ -242,7 +293,8 @@ internal sealed class SymbolicInstrumenter
             case ILOpCode.Switch:
                 if (stack[^1] == StackType.Int32)
                 {
-                    var site = CreateSite(instruction, "Switch");
+                    // Outcomes: the default (-1), then the cases
+                    var site = CreateSite(instruction, "Switch", [GetNextBlock(instruction), .. instruction.SwitchTargets!.Select(t => _blocks[t])]);
                     Before(instruction, [ILCode.Dup(), Ldc(Slot(depth - 1)), Ldc(site), Ldc(instruction.SwitchTargets.Length), Call(_hooks.Switch32)]);
                 }
 
@@ -288,6 +340,14 @@ internal sealed class SymbolicInstrumenter
                 ClearPushed(instruction, stack);
             }
 
+            return;
+        }
+
+        if (TryGetIndirectLoad(code, out var indirect, out var size) && stack.Length >= 1 && stack[^1] == StackType.Other && !_method.IsPrefixed(instruction)
+            && TryGetPointedType(instruction, out var pointedType) && GetSize(pointedType) == size && _hooks.LoadIndirect.TryGetValue(pointedType, out var loadIndirect))
+        {
+            // *p on a managed pointer (span[i]): symbolic when it points into the input or a string of the input
+            Replace(instruction, [Ldc(Slot(depth - 1)), Ldc((int)indirect), Call(loadIndirect)]);
             return;
         }
 
@@ -360,6 +420,14 @@ internal sealed class SymbolicInstrumenter
             return;
         }
 
+        var declaringTypeName = TypeNameProvider.GetFullName(reader, called.DeclaringType);
+        if (!isNewobj && declaringTypeName == "System.Char" && popCount == 1 && stack[^1] == StackType.Int32 && CharPredicates.TryGetValue(called.Name, out var predicate) && !_method.IsPrefixed(instruction))
+        {
+            // char.IsDigit(c)...: the condition on the character
+            Replace(instruction, [Ldc(firstSlot), Ldc((int)predicate), Call(_hooks.CharPredicate)]);
+            return;
+        }
+
         var key = Symbolic.GetMethodKey(called.Name, popCount + (isNewobj ? 1 : 0));
         if (stack.AsSpan(stack.Length - popCount).ContainsAny(StackType.Int32, StackType.Int64))
         {
@@ -377,6 +445,10 @@ internal sealed class SymbolicInstrumenter
         {
             after.AddRange([ILCode.Dup(), Call(_hooks.DeriveString)]);
         }
+        else if ((isNewobj || returnType == StackType.Other) && CreatedStringMethods.Contains(GetGenericTypeName(declaringTypeName) + "::" + called.Name) && (isNewobj ? declaringTypeName == "System.String" : ReturnsString(reader, called.Signature)))
+        {
+            after.AddRange([ILCode.Dup(), Call(_hooks.DeriveCreatedString)]);
+        }
         else if (!isNewobj && TypeNameProvider.GetFullName(reader, called.DeclaringType) == "System.Int32")
         {
             // int.Parse(string...): the result derives from the digits of a string of the input
@@ -391,6 +463,32 @@ internal sealed class SymbolicInstrumenter
         }
 
         After(instruction, [.. after]);
+    }
+
+    /// <summary><c>System.Span`1</c> for <c>System.Span`1&lt;System.Char&gt;</c>.</summary>
+    private static string GetGenericTypeName(string name)
+    {
+        var index = name.IndexOf('<', StringComparison.Ordinal);
+        return index < 0 ? name : name[..index];
+    }
+
+    /// <summary>Whether the method signature returns <c>string</c>.</summary>
+    private static bool ReturnsString(MetadataReader reader, BlobHandle signature)
+    {
+        var blob = reader.GetBlobReader(signature);
+        var header = blob.ReadSignatureHeader();
+        if (header.IsGeneric)
+            blob.ReadCompressedInteger();
+
+        blob.ReadCompressedInteger(); // Parameter count
+        var code = blob.ReadByte();
+        while (code is 0x1F or 0x20) // Custom modifiers
+        {
+            blob.ReadTypeHandle();
+            code = blob.ReadByte();
+        }
+
+        return code == 0x0E;
     }
 
     /// <summary>The local of the <c>out</c> argument of a call (the last argument), when it is loaded right before the call with <c>ldloca</c>.</summary>
@@ -530,13 +628,18 @@ internal sealed class SymbolicInstrumenter
         }
     }
 
-    private int CreateSite(ILInstruction instruction, string kind)
+    private int CreateSite(ILInstruction instruction, string kind, int[] outcomeBlocks)
     {
         var offset = instruction.OriginalOffset;
         var site = InstrumentationIds.Create(_method.Mvid, _method.Token, offset, SiteSalt);
-        _map.Comparisons.Add(_method.CreatePoint(site, offset, kind));
+        var point = _method.CreatePoint(site, offset, kind);
+        point.Blocks = [_blocks[instruction], .. outcomeBlocks];
+        _map.Comparisons.Add(point);
         return site;
     }
+
+    /// <summary>The coverage block of the instruction after <paramref name="instruction"/> (the fall-through of a branch).</summary>
+    private int GetNextBlock(ILInstruction instruction) => _method.GetOriginalNext(instruction) is { } next ? _blocks[next] : 0;
 
     private int GetTemporary(StackType type)
     {
@@ -645,6 +748,125 @@ internal sealed class SymbolicInstrumenter
         };
 
         return instruction >= 0;
+    }
+
+    private static bool TryGetIndirectLoad(ILOpCode code, out SymbolicInstruction instruction, out int size)
+    {
+        (instruction, size) = code switch
+        {
+            ILOpCode.Ldind_i1 => (SymbolicInstruction.LdindI1, 1),
+            ILOpCode.Ldind_u1 => (SymbolicInstruction.LdindU1, 1),
+            ILOpCode.Ldind_i2 => (SymbolicInstruction.LdindI2, 2),
+            ILOpCode.Ldind_u2 => (SymbolicInstruction.LdindU2, 2),
+            ILOpCode.Ldind_i4 => (SymbolicInstruction.LdindI4, 4),
+            ILOpCode.Ldind_u4 => (SymbolicInstruction.LdindU4, 4),
+            _ => ((SymbolicInstruction)(-1), 0),
+        };
+
+        return instruction >= 0;
+    }
+
+    private static int GetSize(SignatureTypeCode type) => type switch
+    {
+        SignatureTypeCode.Boolean or SignatureTypeCode.SByte or SignatureTypeCode.Byte => 1,
+        SignatureTypeCode.Char or SignatureTypeCode.Int16 or SignatureTypeCode.UInt16 => 2,
+        SignatureTypeCode.Int32 or SignatureTypeCode.UInt32 => 4,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// The type of the value a <c>ldind</c> loads, from the instruction that pushed the pointer: a method that returns
+    /// <c>ref T</c> (the indexer of a span, <c>MemoryMarshal.GetReference</c>...) or <c>ldelema</c>. The hook must take a
+    /// pointer of that type for the code to be verifiable.
+    /// </summary>
+    private bool TryGetPointedType(ILInstruction instruction, out SignatureTypeCode type)
+    {
+        type = default;
+        var reader = _method.Reader;
+        var previous = _method.GetOriginalPrevious(instruction);
+        if (previous?.OpCode == ILOpCode.Ldelema)
+            return _method.Types.TryGetPrimitive(previous.TokenHandle, out type);
+
+        if (previous?.OpCode is not (ILOpCode.Call or ILOpCode.Callvirt) || CalledMethod.Get(reader, previous.TokenHandle) is not { } called)
+            return false;
+
+        try
+        {
+            var blob = reader.GetBlobReader(called.Signature);
+            var header = blob.ReadSignatureHeader();
+            if (header.IsGeneric)
+            {
+                blob.ReadCompressedInteger();
+            }
+
+            blob.ReadCompressedInteger(); // Parameter count
+            if (ReadTypeCode(ref blob) != (byte)SignatureTypeCode.ByReference)
+                return false;
+
+            var code = ReadTypeCode(ref blob);
+            if (code is (byte)SignatureTypeCode.GenericTypeParameter or (byte)SignatureTypeCode.GenericMethodParameter)
+            {
+                // T of the declaring type (Span<T>) or of the method (GetReference<T>)
+                var index = blob.ReadCompressedInteger();
+                BlobReader instantiation;
+                if (code == (byte)SignatureTypeCode.GenericMethodParameter)
+                {
+                    if (called.Instantiation.IsNil)
+                        return false;
+
+                    instantiation = reader.GetBlobReader(called.Instantiation);
+                    if (instantiation.ReadByte() != 0x0A) // GENERICINST of a method specification
+                        return false;
+                }
+                else
+                {
+                    if (called.DeclaringType.Kind != HandleKind.TypeSpecification)
+                        return false;
+
+                    instantiation = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)called.DeclaringType).Signature);
+                    if (instantiation.ReadByte() != (byte)SignatureTypeCode.GenericTypeInstance)
+                        return false;
+
+                    instantiation.ReadByte(); // CLASS or VALUETYPE
+                    instantiation.ReadTypeHandle();
+                }
+
+                var count = instantiation.ReadCompressedInteger();
+                for (var i = 0; i < count; i++)
+                {
+                    code = ReadTypeCode(ref instantiation);
+                    if (i == index)
+                        break;
+
+                    // The arguments before it must be primitive types (one byte) to be skipped
+                    if (code is (< (byte)SignatureTypeCode.Boolean or > (byte)SignatureTypeCode.String) and not ((byte)SignatureTypeCode.IntPtr or (byte)SignatureTypeCode.UIntPtr or (byte)SignatureTypeCode.Object))
+                        return false;
+                }
+
+                if (index >= count)
+                    return false;
+            }
+
+            type = (SignatureTypeCode)code;
+            return GetSize(type) > 0;
+        }
+        catch (BadImageFormatException)
+        {
+            return false;
+        }
+
+        // A type code, after its custom modifiers (ref readonly is modreq(InAttribute))
+        static byte ReadTypeCode(ref BlobReader blob)
+        {
+            var code = blob.ReadByte();
+            while (code is (byte)SignatureTypeCode.RequiredModifier or (byte)SignatureTypeCode.OptionalModifier)
+            {
+                blob.ReadTypeHandle();
+                code = blob.ReadByte();
+            }
+
+            return code;
+        }
     }
 
     private bool TryGetElementInstruction(ILInstruction instruction, out SymbolicInstruction element)

@@ -62,6 +62,25 @@ public sealed class Fuzzer : IDisposable
     // repaired, then a magic value written in the payload, then the checksum repaired again
     private const int MaxInputToStateDepth = 3;
     private const int HigherOrderInputToStateCandidates = 4;
+
+    // Input-to-state can't replace an operand that is not in the input: a value that keeps its default because the input
+    // doesn't set it (a key of another section of a file), but that another corpus entry sets. For the failed comparisons
+    // of a new text entry whose operands are not in the input (at most this number, see QueueSpliceInputToState), the
+    // entry is joined with this number of other entries (each one before and after it); input-to-state runs on the joined
+    // inputs where the comparison has other operands. A comparison that is not solved is tried again later (the corpus has other entries
+    // then), after this number of executions, doubled at each attempt, up to this number of attempts. It runs when the
+    // queue of input-to-state is empty, within this share of the time and of the executions.
+    private const int MaxSpliceComparisonsPerEntry = 2;
+    private const int SpliceDonors = 32;
+    private const int MaxSpliceAttemptsPerSite = 8;
+    private const long SpliceRetryExecutions = 20_000;
+    private const int MaxInsertionPositions = 32;
+    private const int MaxInsertionsPerSplice = 256;
+    private const int MaxSpliceQueueLength = 64;
+    private const double SpliceBudget = 0.05;
+    private const long MinimumSpliceExecutions = 2_000; // The first splices of a run (the seeds) are not delayed
+    private static readonly TimeSpan MinimumSpliceTime = TimeSpan.FromMilliseconds(100);
+    private static readonly bool SpliceInputToState = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_SPLICE_I2S") != "off";
     private const long SolverCheckInterval = 1_000;
 
     // AutoConcolic: the coverage stalls when no new edge was found for as many executions (or as long) as it took to find
@@ -130,6 +149,11 @@ public sealed class Fuzzer : IDisposable
     private CancellationToken _cancellationToken;
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
     private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _mutantInputToStateQueue = new();
+    private readonly Dictionary<int, int> _spliceAttempts = [];
+    private readonly Dictionary<int, (CorpusEntry Entry, List<CmpLogEntry> Comparisons, long NextExecution)> _spliceRetries = [];
+    private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons, List<int> Sites)> _spliceQueue = new();
+    private long _nextSpliceRetryCheck;
+    private long _spliceTicks;
 
     // The candidates of a second replacement (depth 1 and more) wait in their own queue, run before the sampled mutants:
     // these come much more often, and would push them out of the queue before they run
@@ -162,6 +186,7 @@ public sealed class Fuzzer : IDisposable
     private readonly string? _concolicWarning;
     private InstrumentedTarget? _instrumentedTarget;
     private InstrumentedTarget? _concolicTarget;
+    private readonly Dictionary<int, BranchBlocks> _concolicBranches = []; // By site (see BranchOutcomeMap)
     private readonly HashSet<string> _knownCorpusFiles = new(StringComparer.Ordinal);
     private TimeSpan _lastCorpusSync;
     private long _stageNewInputs;
@@ -244,7 +269,7 @@ public sealed class Fuzzer : IDisposable
             else
             {
                 _concolicAgentOptions = CreateConcolicAgentOptions(originalTargetPath, agentOptions);
-                _concolicExplorer = new ConcolicExplorer();
+                _concolicExplorer = CreateConcolicExplorer();
             }
         }
         else if (options.AutoConcolic && _solver is not null && options.Instrument && options.WorkerIndex == 0)
@@ -446,7 +471,7 @@ public sealed class Fuzzer : IDisposable
 
         if (_concolicExplorer is not null)
         {
-            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic: {_stats.ConcolicTraces} trace(s), {_stats.ConcolicTargets} branch(es) targeted, {_stats.ConcolicSolved} solved, {_stats.ConcolicNewInputs} new input(s)"));
+            _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic: {_stats.ConcolicTraces} trace(s), {_stats.ConcolicTargets} branch(es) targeted, {_stats.ConcolicSolved} solved, {_stats.ConcolicNewInputs} new input(s), {_concolicExplorer.CoveredOutcomeCount} covered outcome(s) skipped"));
         }
 
         var stopReason = _stopReason ?? FuzzerStopReason.Canceled;
@@ -719,6 +744,9 @@ public sealed class Fuzzer : IDisposable
             _mutantInputToStateTicks += Stopwatch.GetTimestamp() - start;
             return;
         }
+
+        if (_inputToStateQueue.Count == 0 && (_spliceQueue.Count > 0 || (_spliceRetries.Count > 0 && _executions >= _nextSpliceRetryCheck)) && HasSpliceBudget() && RunNextSplice())
+            return;
 
         if (_autoConcolic is not null && GetAutoConcolicStartReason() is { } reason)
         {
@@ -1151,18 +1179,11 @@ public sealed class Fuzzer : IDisposable
         _stage = InputToStateStage;
         try
         {
-            var next = 0;
-            while (next < candidates.Count && !ShouldStop())
-            {
-                // Most candidates find nothing: run them in batches, like the random mutations
-                if (_batchAgent is not null && TryRunInputToStateBatch(_batchAgent, entry, candidates, next) is var count and > 0)
-                {
-                    next += count;
-                    continue;
-                }
+            RunInputToStateCandidates(entry, candidates);
 
-                _stats.InputToStateExecutions++;
-                RunAndProcess(candidates[next++], entry, isSeed: false);
+            if (maxCandidates == MaxInputToStateCandidates && SpliceInputToState)
+            {
+                QueueSpliceInputToState(entry, comparisons);
             }
 
             if (MutantInputToState)
@@ -1182,6 +1203,321 @@ public sealed class Fuzzer : IDisposable
             _stage = null;
         }
     }
+
+    private void RunInputToStateCandidates(CorpusEntry entry, List<byte[]> candidates)
+    {
+        var next = 0;
+        while (next < candidates.Count && !ShouldStop())
+        {
+            // Most candidates find nothing: run them in batches, like the random mutations
+            if (_batchAgent is not null && TryRunInputToStateBatch(_batchAgent, entry, candidates, next) is var count and > 0)
+            {
+                next += count;
+                continue;
+            }
+
+            _stats.InputToStateExecutions++;
+            RunAndProcess(candidates[next++], entry, isSeed: false);
+        }
+    }
+
+    /// <summary>
+    /// Joins a new corpus entry with other entries, for its comparisons whose operands are not in the input (see
+    /// <see cref="MaxSpliceComparisonsPerEntry"/>): input-to-state runs on the joined inputs where such a comparison has
+    /// other operands, which may come from the input of the other entry. When the operand is still a default value (an
+    /// empty string, 0) in a joined text, the other operand is inserted where a value may be (see
+    /// <see cref="RunDefaultValueInsertions"/>): the other entry may have the key without a value.
+    /// </summary>
+    private void QueueSpliceInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
+    {
+        // Text only: the settings of a file, the parts of a document. In binary inputs, most bytes are compared to 0 (a
+        // default value) and concatenated inputs are rarely valid.
+        var data = entry.Data;
+        if (!TextStructure.IsText(data))
+            return;
+
+        // The comparisons with different operands that input-to-state can't use. The log has no order (a table of the
+        // sites): a default value (an empty string, 0) first, as it is usually what a missing part of the input leaves, then
+        // the strings (keys, keywords), then the other integers.
+        var candidates = new List<(int Rank, int Site)>();
+        var single = new List<CmpLogEntry>(1);
+        foreach (var comparison in comparisons)
+        {
+            if (!HaveDifferentOperands(comparison) || (comparison.Flags & CmpLogFlags.DictionaryOnly) != 0 || _spliceAttempts.GetValueOrDefault(comparison.Site) >= MaxSpliceAttemptsPerSite)
+                continue;
+
+            // A default value is usually not set by the input, even when input-to-state finds it there (an empty string is
+            // found anywhere)
+            var isDefault = GetDefaultOperand(comparison) > 0;
+            if (!isDefault)
+            {
+                single.Clear();
+                single.Add(comparison);
+                if (InputToState.GetCandidates(data, single, entry.ReadLog, _maxLength, maxCandidates: 1).Count > 0)
+                    continue;
+            }
+
+            var isString = comparison.IntegerSize == 0;
+            candidates.Add(((isDefault ? 0 : 2) + (isString ? 0 : 1), comparison.Site));
+        }
+
+        var sites = candidates.OrderBy(c => c.Rank).Select(c => c.Site).Distinct().Take(MaxSpliceComparisonsPerEntry).ToList();
+        if (sites.Count == 0)
+            return;
+
+        if (_spliceQueue.Count >= MaxSpliceQueueLength)
+        {
+            _spliceQueue.Dequeue();
+        }
+
+        _spliceQueue.Enqueue((entry, comparisons, sites));
+    }
+
+    private bool HasSpliceBudget()
+        => _spliceTicks <= Math.Max(MinimumSpliceTime.TotalSeconds, _stopwatch.Elapsed.TotalSeconds * SpliceBudget) * Stopwatch.Frequency
+            && _stats.SpliceExecutions <= Math.Max(MinimumSpliceExecutions, _executions * SpliceBudget);
+
+    /// <summary>Runs the next queued splice (see <see cref="QueueSpliceInputToState"/>), or a retry that is due.</summary>
+    private bool RunNextSplice()
+    {
+        (CorpusEntry Entry, List<CmpLogEntry> Comparisons, List<int> Sites) next;
+        if (_spliceQueue.Count > 0)
+        {
+            next = _spliceQueue.Dequeue();
+        }
+        else
+        {
+            _nextSpliceRetryCheck = _executions + 1_000;
+            var due = _spliceRetries.FirstOrDefault(r => r.Value.NextExecution <= _executions);
+            if (due.Value.Entry is null)
+                return false;
+
+            _spliceRetries.Remove(due.Key);
+            next = (due.Value.Entry, due.Value.Comparisons, [due.Key]);
+        }
+
+        next.Sites.RemoveAll(site => _spliceAttempts.GetValueOrDefault(site) >= MaxSpliceAttemptsPerSite);
+        if (next.Sites.Count == 0 || _corpus.Entries.Count < 2)
+            return false;
+
+        var start = Stopwatch.GetTimestamp();
+        var executions = _executions;
+        var inputToStateExecutions = _stats.InputToStateExecutions;
+        _stage = InputToStateStage;
+        try
+        {
+            RunSpliceInputToState(next.Entry, next.Comparisons, next.Sites);
+        }
+        finally
+        {
+            // The splices have their own budget: they don't delay input-to-state (the chained replacements)
+            _stage = null;
+            _spliceTicks += Stopwatch.GetTimestamp() - start;
+            _stats.SpliceExecutions += _executions - executions;
+            _stats.InputToStateExecutions = inputToStateExecutions;
+        }
+
+        return true;
+    }
+
+    private void RunSpliceInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons, List<int> sites)
+    {
+        var data = entry.Data;
+        var entries = _corpus.Entries;
+        var insertions = MaxInsertionsPerSplice;
+        var original = new HashSet<ulong>();
+        foreach (var comparison in comparisons)
+        {
+            if (sites.Contains(comparison.Site))
+            {
+                original.Add(GetComparisonKey(comparison));
+            }
+        }
+
+        foreach (var site in sites)
+        {
+            _spliceAttempts[site] = _spliceAttempts.GetValueOrDefault(site) + 1;
+        }
+
+        // The default values in the entry itself
+        var found = new HashSet<int>();
+        if (TextStructure.IsText(data))
+        {
+            foreach (var site in sites)
+            {
+                var comparison = comparisons.Find(c => c.Site == site && GetDefaultOperand(c) > 0);
+                if (comparison.Site == site && site != 0)
+                {
+                    var start = _executions;
+                    RunDefaultValueInsertions(entry, data, comparison, ref insertions);
+                    if (_lastNewCoverageExecution >= start && _executions > start)
+                    {
+                        found.Add(site);
+                    }
+                }
+            }
+        }
+
+        // The joined texts where a default value persists: the value is inserted after the joins, in those with the most
+        // comparisons that are true first (the other entry has the key of the value, in the right section...)
+        var defaults = new List<(byte[] Joined, CmpLogEntry Comparison, int Matches)>();
+        for (var i = 0; i < SpliceDonors && !ShouldStop() && found.Count < sites.Count; i++)
+        {
+            var donor = entries[_random.Next(entries.Count)].Data;
+            if (ReferenceEquals(donor, data) || donor.Length == 0)
+                continue;
+
+            foreach (var joined in (ReadOnlySpan<byte[]>)[Join(data, donor), Join(donor, data)])
+            {
+                if (joined.Length > _maxLength)
+                    continue;
+
+                var joinedComparisons = new List<CmpLogEntry>();
+                _stats.InputToStateExecutions++;
+                if (RunAndProcess(joined, entry, isSeed: false, joinedComparisons) != false)
+                    continue;
+
+                var start = _executions;
+
+                // The comparisons of the sites that have other operands in the joined input
+                var changed = joinedComparisons.FindAll(c => sites.Contains(c.Site) && !found.Contains(c.Site) && HaveDifferentOperands(c) && !original.Contains(GetComparisonKey(c)));
+                if (changed.Count > 0)
+                {
+                    RunInputToState(entry, joined, readLog: null, changed, MaxMutantInputToStateCandidates);
+                    _stage = InputToStateStage; // Reset by RunInputToState
+                }
+                else if (TextStructure.IsText(joined))
+                {
+                    var comparison = joinedComparisons.Find(c => sites.Contains(c.Site) && !found.Contains(c.Site) && GetDefaultOperand(c) > 0);
+                    if (comparison.Site != 0)
+                    {
+                        defaults.Add((joined, comparison, joinedComparisons.Count(c => c.Result != 0)));
+                    }
+                }
+
+                if (_executions > start && _lastNewCoverageExecution >= start)
+                {
+                    foreach (var comparison in changed)
+                    {
+                        found.Add(comparison.Site);
+                    }
+                }
+            }
+        }
+
+        foreach (var (joined, comparison, _) in defaults.OrderByDescending(d => d.Matches))
+        {
+            if (insertions <= 0 || ShouldStop())
+                break;
+
+            if (found.Contains(comparison.Site))
+                continue;
+
+            var start = _executions;
+            RunDefaultValueInsertions(entry, joined, comparison, ref insertions);
+            if (_executions > start && _lastNewCoverageExecution >= start)
+            {
+                found.Add(comparison.Site);
+            }
+        }
+
+        // Try again later the comparisons that are not solved; the others are done
+        foreach (var site in sites)
+        {
+            var attempts = _spliceAttempts[site];
+            if (found.Contains(site))
+            {
+                _spliceAttempts[site] = MaxSpliceAttemptsPerSite;
+                _spliceRetries.Remove(site);
+            }
+            else if (attempts < MaxSpliceAttemptsPerSite)
+            {
+                _spliceRetries[site] = (entry, comparisons, _executions + (SpliceRetryExecutions << (attempts - 1)));
+            }
+        }
+
+        // Text: one line after the other
+        static byte[] Join(byte[] first, byte[] second)
+            => [.. first, .. (TextStructure.IsText(first) && first[^1] != '\n' ? "\n"u8 : []), .. second];
+    }
+
+    /// <summary>
+    /// Inserts the value that a default operand of <paramref name="comparison"/> (an empty string, 0) is compared to where a
+    /// value may be in the text <paramref name="data"/>.
+    /// </summary>
+    private void RunDefaultValueInsertions(CorpusEntry entry, byte[] data, CmpLogEntry comparison, ref int remaining)
+    {
+        var values = new List<byte[]>(3);
+        var defaultOperand = GetDefaultOperand(comparison);
+        if (comparison.IntegerSize == 0)
+        {
+            values.Add(defaultOperand == 1 ? comparison.GetOperand2() : comparison.GetOperand1());
+        }
+        else
+        {
+            // The decimal text of the value, and the values next to it for an ordering
+            var value = defaultOperand == 1 ? comparison.Integer2 : comparison.Integer1;
+            values.Add(Encoding.ASCII.GetBytes(value.ToString(CultureInfo.InvariantCulture)));
+            if (comparison.Kind is >= CmpKind.LessThan and <= CmpKind.GreaterThanOrEqualUnsigned)
+            {
+                values.Add(Encoding.ASCII.GetBytes((value + 1).ToString(CultureInfo.InvariantCulture)));
+                values.Add(Encoding.ASCII.GetBytes((value - 1).ToString(CultureInfo.InvariantCulture)));
+            }
+        }
+
+        // Where a value starts or ends in text: after a punctuation character ("[", "=", ":"...), at the end of a line
+        var positions = new List<int>();
+        for (var i = 0; i < data.Length; i++)
+        {
+            if (data[i] == '\n')
+            {
+                positions.Add(i > 0 && data[i - 1] == '\r' ? i - 1 : i);
+            }
+            else if (data[i] is (>= (byte)'!' and <= (byte)'/') or (>= (byte)':' and <= (byte)'@') or (>= (byte)'[' and <= (byte)'`') or (>= (byte)'{' and <= (byte)'~'))
+            {
+                positions.Add(i + 1);
+            }
+        }
+
+        positions.Add(data.Length);
+        positions = [.. positions.Distinct()];
+        while (positions.Count > MaxInsertionPositions)
+        {
+            positions.RemoveAt(_random.Next(positions.Count));
+        }
+
+        var candidates = new List<byte[]>();
+        foreach (var value in values)
+        {
+            if (data.Length + value.Length > _maxLength)
+                continue;
+
+            foreach (var position in positions)
+            {
+                if (remaining <= 0)
+                    break;
+
+                remaining--;
+                candidates.Add([.. data.AsSpan(0, position), .. value, .. data.AsSpan(position)]);
+            }
+        }
+
+        RunInputToStateCandidates(entry, candidates);
+    }
+
+    /// <summary>
+    /// Returns 1 when operand 1 of the comparison is a default value (an empty string, 0) and operand 2 is not, 2 for the
+    /// opposite, 0 otherwise.
+    /// </summary>
+    private static int GetDefaultOperand(CmpLogEntry comparison)
+    {
+        var (default1, default2) = comparison.IntegerSize > 0 ? (comparison.Integer1 == 0, comparison.Integer2 == 0) : (comparison.Length1 == 0, comparison.Length2 == 0);
+        return default1 == default2 ? 0 : default1 ? 1 : 2;
+    }
+
+    /// <summary>The operands differ: an equality is false, an ordering may be (the comparisons don't keep their branch).</summary>
+    private static bool HaveDifferentOperands(CmpLogEntry comparison)
+        => comparison.Length1 != comparison.Length2 || !comparison.GetOperand1().AsSpan().SequenceEqual(comparison.GetOperand2());
 
     private bool HasMutantInputToStateBudget()
         => _mutantInputToStateTicks <= GetTimeBudgetTicks(_stopwatch.Elapsed, MutantInputToStateTimeBudget);
@@ -1464,6 +1800,22 @@ public sealed class Fuzzer : IDisposable
 
     private sealed record ConcolicResult(List<byte[]> Candidates, int Solved);
 
+    /// <summary>
+    /// The explorer skips the outcomes whose coverage edge the fuzzer already hit as many times (the same bucket): the input
+    /// that reaches them wouldn't be new (the fuzzer saw them on executions it didn't trace).
+    /// </summary>
+    private ConcolicExplorer CreateConcolicExplorer() => new()
+    {
+        IsCovered = (site, outcome, hitCount) =>
+        {
+            if (!_concolicBranches.TryGetValue(site, out var blocks))
+                return false;
+
+            var edge = blocks.GetEdge(outcome, _feedback.EdgeMapSize - 1);
+            return edge >= 0 && _feedback.IsCovered(edge, hitCount);
+        },
+    };
+
     private AgentProcessOptions CreateConcolicAgentOptions(string targetPath, AgentProcessOptions agentOptions)
     {
         var instrumentation = new InstrumentationOptions
@@ -1484,6 +1836,11 @@ public sealed class Fuzzer : IDisposable
         }
 
         _concolicTarget = TargetInstrumentation.Instrument(targetPath, GetInstrumentationCacheDirectory(), instrumentation, _options.Verbose, _log, _options.AgentPath);
+        foreach (var file in Directory.EnumerateFiles(_concolicTarget.Directory, "*" + BranchOutcomeMap.FileExtension, SearchOption.AllDirectories))
+        {
+            BranchOutcomeMap.Load(file, _concolicBranches);
+        }
+
         var result = new AgentProcessOptions
         {
             TargetAssemblyPath = _concolicTarget.TargetPath,
@@ -1557,7 +1914,7 @@ public sealed class Fuzzer : IDisposable
             return;
         }
 
-        _concolicExplorer = new ConcolicExplorer();
+        _concolicExplorer = CreateConcolicExplorer();
         foreach (var entry in _corpus.Entries)
         {
             _concolicQueue.Enqueue(entry);

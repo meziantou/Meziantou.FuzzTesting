@@ -42,6 +42,12 @@ public sealed class InstrumentationPoint
 
     public string? Kind { get; set; }
 
+    /// <summary>
+    /// For a branch of the symbolic instrumentation: the coverage block that contains it, then the block of each outcome
+    /// (see <see cref="BranchOutcomeMap"/>).
+    /// </summary>
+    public int[]? Blocks { get; set; }
+
     public string? Document { get; set; }
 
     public int? Line { get; set; }

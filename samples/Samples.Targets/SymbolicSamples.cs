@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using Meziantou.FuzzTesting;
 
 namespace Samples.Targets;
@@ -153,6 +155,49 @@ public static class SymbolicSamples
         if (key[0] + value[0] == 'k' + 'v' && key[0] - value[0] == 'k' - 'v')
         {
             if (key[1] + value[1] == 'e' + '1' && key[1] - value[1] == 'e' - '1')
+                return 2;
+
+            return 1;
+        }
+
+        return 0;
+    }
+
+    /// <summary>Conditions on the bytes of a span (<c>span[i]</c> is a load through a pointer).</summary>
+    public static int Span(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 2)
+            return -1;
+
+        if (data[0] + data[1] == 0x123 && data[0] - data[1] == 0x21)
+            return 2;
+
+        return 0;
+    }
+
+    /// <summary>
+    /// A string decoded from the bytes by hand (as the targets of real code do), read through a <c>ReadOnlySpan&lt;char&gt;</c>
+    /// with <c>char</c> predicates.
+    /// </summary>
+    public static int DecodedText(ReadOnlySpan<byte> data)
+    {
+        var builder = new StringBuilder(data.Length);
+        while (!data.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf8(data, out var rune, out var consumed) != OperationStatus.Done)
+                return -1;
+
+            builder.Append(rune.ToString());
+            data = data[consumed..];
+        }
+
+        ReadOnlySpan<char> text = builder.ToString();
+        if (text.Length < 4 || !char.IsAsciiLetter(text[0]) || !char.IsAsciiDigit(text[3]))
+            return -1;
+
+        if (text[0] + text[1] == 'k' + '=' && text[0] - text[1] == 'k' - '=')
+        {
+            if ((text[2] * 2) + text[3] == ('z' * 2) + '3' && text[2] - text[3] == 'z' - '3')
                 return 2;
 
             return 1;

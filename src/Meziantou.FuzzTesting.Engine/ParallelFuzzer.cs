@@ -118,6 +118,7 @@ internal static class ParallelFuzzer
             PersistentAutoDictionarySize = stats.Max(s => s.PersistentAutoDictionarySize),
             InputToStateExecutions = stats.Sum(s => s.InputToStateExecutions),
             InputToStateNewInputs = stats.Sum(s => s.InputToStateNewInputs),
+            SpliceExecutions = stats.Sum(s => s.SpliceExecutions),
             SolverAnalyses = stats.Sum(s => s.SolverAnalyses),
             SolverAttempts = stats.Sum(s => s.SolverAttempts),
             SolverSuccesses = stats.Sum(s => s.SolverSuccesses),

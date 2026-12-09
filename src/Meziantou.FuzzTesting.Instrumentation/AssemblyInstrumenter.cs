@@ -285,6 +285,11 @@ public sealed class AssemblyInstrumenter
             map.Save(Path.ChangeExtension(outputPath, null) + InstrumentationMap.FileExtension);
         }
 
+        if (options.Symbolic)
+        {
+            BranchOutcomeMap.Save(Path.ChangeExtension(outputPath, null) + BranchOutcomeMap.FileExtension, map.Comparisons);
+        }
+
         return new AssemblyInstrumentationResult(IsInstrumented: true, map.Blocks.Count, map.Comparisons.Count);
     }
 
@@ -499,10 +504,13 @@ public sealed class AssemblyInstrumenter
             CopyIfChanged(pdb, Path.ChangeExtension(outputPath, ".pdb"));
         }
 
-        var map = Path.ChangeExtension(outputPath, null) + InstrumentationMap.FileExtension;
-        if (File.Exists(map))
+        foreach (var extension in (ReadOnlySpan<string>)[InstrumentationMap.FileExtension, BranchOutcomeMap.FileExtension])
         {
-            File.Delete(map);
+            var map = Path.ChangeExtension(outputPath, null) + extension;
+            if (File.Exists(map))
+            {
+                File.Delete(map);
+            }
         }
     }
 

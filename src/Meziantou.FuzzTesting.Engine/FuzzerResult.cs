@@ -99,6 +99,9 @@ public sealed class FuzzerStats
 
     public long InputToStateNewInputs { get; set; }
 
+    /// <summary>Executions of the joins of corpus entries (with their input-to-state and inserted values), not in <see cref="InputToStateExecutions"/>.</summary>
+    public long SpliceExecutions { get; set; }
+
     /// <summary>Stuck comparisons analyzed by the solver stage (colorization of the input fields).</summary>
     public long SolverAnalyses { get; set; }
 

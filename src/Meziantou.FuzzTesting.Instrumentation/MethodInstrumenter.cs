@@ -26,13 +26,16 @@ internal sealed class MethodInstrumenter(InstrumentedMethod method)
         foreach (var leader in leaders)
         {
             var offset = leader.OriginalOffset;
-            var id = InstrumentationIds.Create(method.Mvid, method.Token, offset, InstrumentationIds.BlockSalt);
+            var id = GetBlockId(method, leader);
             method.Body.InsertBefore(leader, redirectReferences: true, ILCode.Ldc(id), ILCode.Call(hit));
             map.Blocks.Add(method.CreatePoint(id, offset, kind: null));
         }
     }
 
-    private static List<ILInstruction> FindLeaders(InstrumentedMethod method)
+    /// <summary>The id of the block that starts at <paramref name="leader"/> (the argument of <c>Coverage.Hit</c>).</summary>
+    internal static int GetBlockId(InstrumentedMethod method, ILInstruction leader) => InstrumentationIds.Create(method.Mvid, method.Token, leader.OriginalOffset, InstrumentationIds.BlockSalt);
+
+    internal static List<ILInstruction> FindLeaders(InstrumentedMethod method)
     {
         var instructions = method.Original;
         var leaders = new HashSet<ILInstruction>(ReferenceEqualityComparer.Instance) { instructions[0] };

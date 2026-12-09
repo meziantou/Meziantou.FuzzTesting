@@ -53,6 +53,22 @@ internal sealed class SymbolicReferences
         LoadElement64 = Create("LoadElement64", i64, obj, i32, i32, i32);
         StoreElement32 = Create("StoreElement32", v, obj, i32, i32, i32, i32);
         StoreElement64 = Create("StoreElement64", v, obj, i32, i64, i32, i32);
+        DeriveCreatedString = Create("DeriveCreatedString", v, obj);
+        CharPredicate = Create("CharPredicate", i32, i32, i32, i32);
+
+        // int LoadIndirect<Type>(ref <type> address, int slot, int instruction): one per type, so the code stays verifiable
+        foreach (var (typeCode, name) in (ReadOnlySpan<(SignatureTypeCode, string)>)[(SignatureTypeCode.Boolean, "Boolean"), (SignatureTypeCode.Char, "Char"), (SignatureTypeCode.SByte, "SByte"), (SignatureTypeCode.Byte, "Byte"), (SignatureTypeCode.Int16, "Int16"), (SignatureTypeCode.UInt16, "UInt16"), (SignatureTypeCode.Int32, "Int32"), (SignatureTypeCode.UInt32, "UInt32")])
+        {
+            var signature = new BlobBuilder();
+            signature.WriteByte(0x00);
+            signature.WriteCompressedInteger(3);
+            signature.WriteByte(i32);
+            signature.WriteByte(ElementByReference);
+            signature.WriteByte((byte)typeCode);
+            signature.WriteByte(i32);
+            signature.WriteByte(i32);
+            LoadIndirect[typeCode] = references.CreateStatic(type, "LoadIndirect" + name, signature);
+        }
 
         MemberReferenceHandle Create(string name, byte returnType, params byte[] parameterTypes) => references.CreateStatic(type, name, returnType, parameterTypes);
     }
@@ -97,4 +113,8 @@ internal sealed class SymbolicReferences
     public MemberReferenceHandle LoadElement64 { get; }
     public MemberReferenceHandle StoreElement32 { get; }
     public MemberReferenceHandle StoreElement64 { get; }
+    public MemberReferenceHandle DeriveCreatedString { get; }
+    public MemberReferenceHandle CharPredicate { get; }
+    /// <summary>The <c>LoadIndirect</c> hook of each type of value.</summary>
+    public Dictionary<SignatureTypeCode, MemberReferenceHandle> LoadIndirect { get; } = [];
 }

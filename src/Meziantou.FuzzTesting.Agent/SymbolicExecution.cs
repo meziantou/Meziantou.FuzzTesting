@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Runtime;
 
@@ -6,14 +7,19 @@ namespace Meziantou.FuzzTesting.Agent;
 /// <summary>Runs a target instrumented for concolic execution, with the expressions of its parameters.</summary>
 internal static class SymbolicExecution
 {
-    public static void Run(FuzzTargetInvoker invoker, FuzzInput input)
+    /// <param name="invoker">The target.</param>
+    /// <param name="input">The input, which tracks its reads.</param>
+    /// <param name="data">The bytes of <paramref name="input"/>: the spans the target reads from them are symbolic.</param>
+    public static void Run(FuzzTargetInvoker invoker, FuzzInput input, ReadOnlyMemory<byte> data)
     {
         if (!invoker.TryDecodeArguments(input, out var arguments, out var reads))
         {
-            // Spans can't be passed through an array: run with concrete parameters, FuzzInput reads are still tracked
+            // Spans can't be passed through an array: run with concrete parameters, FuzzInput reads are still tracked,
+            // and the spans of the input are symbolic
             Symbolic.BeginExecution(() => input.Reads.Length);
             try
             {
+                RegisterInputMemory(input, data);
                 invoker.InvokeAndWait(input);
             }
             finally
@@ -27,6 +33,7 @@ internal static class SymbolicExecution
         Symbolic.BeginExecution(() => input.Reads.Length);
         try
         {
+            RegisterInputMemory(input, data);
             var parameters = invoker.Target.Method.GetParameters();
             var nodes = new int[parameters.Length];
             for (var i = 0; i < parameters.Length; i++)
@@ -54,6 +61,27 @@ internal static class SymbolicExecution
         {
             Symbolic.EndExecution();
         }
+    }
+
+    // The bytes of the input, whose spans (ReadOnlySpan<byte> parameter, FuzzInput.ReadBytesAsSpan) point into the buffer of
+    // the agent: a byte belongs to the read of bytes that covers it, found when the target loads it
+    private static void RegisterInputMemory(FuzzInput input, ReadOnlyMemory<byte> data)
+    {
+        if (!MemoryMarshal.TryGetArray(data, out var segment) || segment.Array is null)
+            return;
+
+        Symbolic.RegisterInputMemory(segment.Array, segment.Offset, segment.Count, offset =>
+        {
+            var reads = input.Reads;
+            for (var i = reads.Length - 1; i >= 0; i--)
+            {
+                var read = reads[i];
+                if (read.Kind is FuzzInputReadKind.Bytes or FuzzInputReadKind.RemainingBytes && offset >= read.Offset && offset < read.Offset + read.Length)
+                    return ((long)i << 32) | (uint)(offset - read.Offset);
+            }
+
+            return -1;
+        });
     }
 
     /// <summary>The width of a value of this type on the evaluation stack, for integer types.</summary>

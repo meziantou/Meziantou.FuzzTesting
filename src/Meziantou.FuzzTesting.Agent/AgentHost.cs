@@ -202,7 +202,7 @@ internal sealed unsafe class AgentHost
         {
             if ((flags & RunFlags.Symbolic) != 0)
             {
-                SymbolicExecution.Run(invoker, fuzzInput);
+                SymbolicExecution.Run(invoker, fuzzInput, data);
             }
             else
             {

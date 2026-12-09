@@ -227,6 +227,41 @@ public sealed unsafe class InstrumentationTests : IClassFixture<InstrumentedSamp
         Assert.False(result.IsInstrumented);
     }
 
+    [Fact]
+    public void BranchOutcomeMap_GivesTheEdgesThatCoverageRecords()
+    {
+        // The concolic instrumentation records the coverage edge of each outcome of its branches: they must be the edges the
+        // coverage instrumentation records when the outcome is taken
+        using var symbolic = new SymbolicInstrumentedSamples();
+        var branches = new Dictionary<int, BranchBlocks>();
+        BranchOutcomeMap.Load(Path.ChangeExtension(symbolic.InstrumentedPath, null) + BranchOutcomeMap.FileExtension, branches);
+        var sites = InstrumentationMap.Load(symbolic.MapPath).Comparisons
+            .Where(p => p.Method == "Samples.Targets.SymbolicSamples::CoupledEquations")
+            .Select(p => p.Id)
+            .ToArray();
+        Assert.Equal(2, sites.Length);
+
+        var edges = sites.SelectMany(site => new[] { branches[site].GetEdge(0, MapSize - 1), branches[site].GetEdge(1, MapSize - 1) }).ToArray();
+        Assert.Equal(4, edges.Distinct().Count());
+
+        var method = _samples.Assembly.GetType(typeof(SymbolicSamples).FullName!)!.GetMethod(nameof(SymbolicSamples.CoupledEquations))!;
+        int[] HitEdges(int a, int b)
+        {
+            FuzzRuntime.ResetCoverage();
+            method.Invoke(null, [a, b]);
+            var map = FuzzRuntime.CoverageMapSpan.ToArray();
+            return [.. edges.Where(e => map[e] != 0)];
+        }
+
+        var first = HitEdges(5, 7); // The first condition is false
+        var second = HitEdges(0x1234567 + 1, 0xFEDCBA - 1); // The first is true, the second false
+        var third = HitEdges(0x1234567, 0xFEDCBA); // Both are true
+        Assert.Single(first);
+        Assert.Equal(2, second.Length);
+        Assert.Equal(2, third.Length);
+        Assert.Equal(4, first.Concat(second).Concat(third).Distinct().Count());
+    }
+
     private static byte[] Run(MethodInfo method, int input)
     {
         FuzzRuntime.ResetCoverage();

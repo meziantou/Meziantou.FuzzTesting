@@ -819,6 +819,56 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void SectionSettings_IsFound_ByJoiningEntries()
+    {
+        // The port is replaced by input-to-state; the mode is empty where it is compared: the entry is joined with the other
+        // seed and "strict" inserted after "mode="
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the section settings", Assert.Single(result.Crashes).Crash.Message);
+    }
+
+    [Fact]
+    public void SpanEquations_IsFound_WithConcolicExecution()
+    {
+        // span[i] is a load through a pointer into the input
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true, "FuzzingTargets.SpanEquations", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the span equations solution", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+    }
+
+    [Fact]
+    public void DecodedTextEquations_IsFound_WithConcolicExecution()
+    {
+        // The string is decoded from the bytes by code that isn't instrumented, and parsed with char predicates
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true, "FuzzingTargets.DecodedTextEquations", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Found the decoded text equations solution", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+    }
+
+    [Fact]
+    public void DecodedTextEquations_IsNotFound_WithoutConcolicExecution()
+    {
+        var options = CreateConcolicOptions(concolic: false, "FuzzingTargets.DecodedTextEquations", maxExecutions: 100_000);
+        options = new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = 1,
+            StopOnFirstCrash = true,
+            AutoConcolic = false,
+            Log = options.Log,
+        };
+
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+    }
+
+    [Fact]
     public void StringEquations_IsNotFound_WithoutConcolicExecution()
     {
         var options = CreateConcolicOptions(concolic: false, "FuzzingTargets.StringEquations", maxExecutions: 100_000);

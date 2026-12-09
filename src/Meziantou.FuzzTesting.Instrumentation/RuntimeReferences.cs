@@ -122,4 +122,7 @@ internal sealed class RuntimeReferences
 
     internal MemberReferenceHandle CreateStatic(EntityHandle declaringType, string name, byte returnType, params byte[] parameterTypes)
         => _context.AddMemberReference(declaringType, name, Method(isInstance: false, returnType, parameterTypes));
+
+    internal MemberReferenceHandle CreateStatic(EntityHandle declaringType, string name, BlobBuilder signature)
+        => _context.AddMemberReference(declaringType, name, signature);
 }

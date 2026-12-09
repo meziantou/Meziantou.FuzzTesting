@@ -80,4 +80,28 @@ public enum SymbolicInstruction
     StelemI2,
     StelemI4,
     StelemI8,
+
+    LdindI1,
+    LdindU1,
+    LdindI2,
+    LdindU2,
+    LdindI4,
+    LdindU4,
+}
+
+/// <summary>A <c>char</c> predicate modeled by <see cref="Symbolic.CharPredicate"/>.</summary>
+public enum SymbolicCharPredicate
+{
+    IsAsciiDigit,
+    IsAsciiLetter,
+    IsAsciiLetterLower,
+    IsAsciiLetterUpper,
+    IsAsciiLetterOrDigit,
+    IsAsciiHexDigit,
+    IsDigit,
+    IsLetter,
+    IsLetterOrDigit,
+    IsLower,
+    IsUpper,
+    IsWhiteSpace,
 }

@@ -98,6 +98,9 @@ public sealed class CoverageFeedback
         return count;
     }
 
+    /// <summary>Whether an input added so far hit the edge this number of times (the same bucket).</summary>
+    public bool IsCovered(int edge, int hitCount) => (_virgin[edge] & (1 << GetBucket((byte)Math.Min(hitCount, 255)))) != 0;
+
     /// <summary>Returns the indices of the edges seen so far.</summary>
     public IEnumerable<int> GetCoveredEdges()
     {

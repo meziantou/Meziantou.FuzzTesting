@@ -105,6 +105,16 @@ public sealed class ConcolicExplorer
     private readonly HashSet<(int Site, int Outcome, int Occurrence)> _seen = [];
     private readonly Dictionary<(int Site, int Outcome, int Occurrence), int> _attempts = [];
 
+    /// <summary>
+    /// Returns whether an outcome (site, outcome, number of times the execution takes it) is already covered by the fuzzer:
+    /// it is not a target. <see langword="null"/> to target every outcome not seen in the traces. The number of times
+    /// matters for a branch in a loop: an input that takes the outcome one more time has new coverage (hit counts).
+    /// </summary>
+    public Func<int, int, int, bool>? IsCovered { get; init; }
+
+    /// <summary>Number of outcomes not targeted because <see cref="IsCovered"/> returned <see langword="true"/>.</summary>
+    public int CoveredOutcomeCount { get; private set; }
+
     /// <summary>Number of distinct branch outcomes seen in the traces (the first occurrences of a branch are distinct outcomes).</summary>
     public int SeenOutcomeCount => _seen.Count;
 
@@ -127,6 +137,7 @@ public sealed class ConcolicExplorer
         }
 
         var builder = new ExpressionBuilder(trace, input, reads);
+        var outcomeCounts = new Dictionary<(int Site, int Outcome), int>(); // The times each outcome was taken so far
         var result = new List<ConcolicTarget>();
         var path = new List<SolverConstraint>(); // Constraint of each branch that could be converted, in order
         var targeted = new HashSet<(int, int, int)>();
@@ -134,6 +145,8 @@ public sealed class ConcolicExplorer
         {
             var branch = trace.Branches[i];
             var expression = builder.Get(branch.Node);
+            var outcomeCount = outcomeCounts.GetValueOrDefault((branch.Site, branch.Outcome));
+            outcomeCounts[(branch.Site, branch.Outcome)] = outcomeCount + 1;
             if (expression is null)
                 continue;
 
@@ -144,6 +157,12 @@ public sealed class ConcolicExplorer
                     var key = (branch.Site, outcome, occurrences[i]);
                     if (_seen.Contains(key) || !targeted.Add(key) || _attempts.GetValueOrDefault(key) >= MaxAttempts)
                         continue;
+
+                    if (IsCovered?.Invoke(branch.Site, outcome, outcomeCounts.GetValueOrDefault((branch.Site, outcome)) + 1) == true)
+                    {
+                        CoveredOutcomeCount++;
+                        continue;
+                    }
 
                     var constraint = ToConstraint(expression, branch, outcome);
                     if (constraint is null)
@@ -533,9 +552,14 @@ public sealed class ConcolicExplorer
                 if (read.Kind is not (FuzzInputReadKind.Bytes or FuzzInputReadKind.RemainingBytes) || node.Left >= read.Length || read.Offset + node.Left >= _input.Length)
                     return null;
 
+                // A character of ASCII text in the bytes (16 bits, see Symbolic.DeriveCreatedString): a 7-bit variable, so the
+                // text stays ASCII (one byte per character) and the string decoded from the bytes keeps its layout
                 var source = new ConcolicVariable(readIndex, node.Left);
-                var id = GetOrAddVariable(source, () => new SolverVariable(0, 8) { CurrentValue = _input[read.Offset + node.Left], Name = $"read{readIndex}[{node.Left}]" });
-                return SolverExpression.Variable(id, 8).Resize(node.Width, signed: false);
+                var byteValue = _input[read.Offset + node.Left];
+                var isCharacter = node.Width == 16 && byteValue < 0x80;
+                var id = GetOrAddVariable(source, () => new SolverVariable(0, isCharacter ? 7 : 8) { CurrentValue = byteValue, Name = $"read{readIndex}[{node.Left}]" });
+                var width = _variables[id].Variable.Width;
+                return SolverExpression.Variable(id, width).Resize(node.Width, signed: false);
             }
 
             var currentValue = InputFields.ReadValue(_input, read);

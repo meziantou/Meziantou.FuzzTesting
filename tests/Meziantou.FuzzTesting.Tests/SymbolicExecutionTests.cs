@@ -260,6 +260,44 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         Assert.Contains(2, reached);
     }
 
+    [Theory]
+    [InlineData(nameof(SymbolicSamples.Span), new byte[] { 1, 2, 3 })]
+    [InlineData(nameof(SymbolicSamples.DecodedText), new byte[] { (byte)'a', (byte)'b', (byte)'c', (byte)'1' })]
+    public void Explore_Spans(string methodName, byte[] seed)
+    {
+        // As the agent runs a ReadOnlySpan<byte> target: the input buffer is registered, the target reads a span of it
+        var original = typeof(SymbolicSamples).GetMethod(methodName)!;
+        var instrumented = GetInstrumented(typeof(SymbolicSamples), methodName);
+        var invoke = instrumented.CreateDelegate<SpanTarget>();
+        var invokeOriginal = original.CreateDelegate<SpanTarget>();
+        var reached = ExploreBytes(seed, data =>
+        {
+            var buffer = new byte[data.Length + 8];
+            data.CopyTo(buffer, 4);
+            var input = new FuzzInput(buffer.AsMemory(4, data.Length), trackReads: true);
+            Symbolic.BeginExecution(() => input.Reads.Length);
+            try
+            {
+                Symbolic.RegisterInputMemory(buffer, 4, data.Length, offset =>
+                {
+                    var read = input.Reads[0];
+                    return offset >= read.Offset && offset < read.Offset + read.Length ? offset - read.Offset : -1;
+                });
+                invoke(input.ReadRemainingBytesAsSpan());
+            }
+            finally
+            {
+                Symbolic.EndExecution();
+            }
+
+            return (ConcolicTrace.Read(Header)!, input.Reads.ToArray(), invokeOriginal(data));
+        });
+
+        Assert.Contains(2, reached);
+    }
+
+    private delegate int SpanTarget(ReadOnlySpan<byte> data);
+
     [Fact]
     public void Explore_ParsedNumbers()
     {

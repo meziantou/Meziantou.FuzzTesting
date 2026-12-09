@@ -93,6 +93,25 @@ public static unsafe class Symbolic
         var shadow = new int[array.Length];
         Array.Fill(shadow, -(readIndex + 1)); // Variables created on first load
         state.Arrays[array] = shadow;
+        state.InputArrays.Add((array, readIndex));
+    }
+
+    /// <summary>
+    /// Marks <c>array[offset..offset + length]</c> as the bytes of the input (byte <c>k</c> of the input at
+    /// <c>offset + k</c>): the spans the target reads from it (<c>ReadOnlySpan&lt;byte&gt;</c> parameter,
+    /// <c>FuzzInput.ReadBytesAsSpan</c>) are symbolic. <paramref name="resolve"/> returns the read of an input offset, found
+    /// when the byte is loaded (the reads are done during the execution): <c>(readIndex &lt;&lt; 32) | indexInRead</c>, or
+    /// -1 when it is not a read of bytes.
+    /// </summary>
+    public static void RegisterInputMemory(byte[] array, int offset, int length, Func<int, long> resolve)
+    {
+        ArgumentNullException.ThrowIfNull(array);
+        ArgumentNullException.ThrowIfNull(resolve);
+        var state = t_state;
+        if (state is null || length <= 0)
+            return;
+
+        state.InputMemory.Add(new InputMemory(array, offset, length, resolve));
     }
 
     /// <summary>Sets the expressions of the arguments of the next method entered with <paramref name="methodKey"/> (e.g. the fuzz target).</summary>
@@ -315,7 +334,8 @@ public static unsafe class Symbolic
         {
             var text = state.RecentStrings[i];
             var shadow = state.Strings[text];
-            if (text.Length is 0 or > MaxParsedDigits || shadow.Tracked < text.Length || !IsNumber(text, value))
+            // The number is written back as text in a string read only
+            if (shadow.IsBytes || text.Length is 0 or > MaxParsedDigits || shadow.Tracked < text.Length || !IsNumber(text, value))
                 continue;
 
             return NewNode(SymbolicOp.ParsedNumber, 32, left: shadow.Offset, right: text.Length, value: shadow.ReadIndex);
@@ -344,12 +364,15 @@ public static unsafe class Symbolic
     public static void DeriveString(object? result)
     {
         var state = t_state;
-        if (state is null || state.Strings.Count == 0)
+        if (state is null || (state.Strings.Count == 0 && state.InputMemory.Count == 0 && state.InputArrays.Count == 0))
             return;
 
         if (result is string text)
         {
-            Derive(state, text, start: 0);
+            if (Derive(state, text, start: 0) < 0)
+            {
+                DeriveFromBytes(state, text);
+            }
         }
         else if (result is string[] parts)
         {
@@ -384,11 +407,272 @@ public static unsafe class Symbolic
                 if (index < 0 || index >= shadow.Tracked)
                     continue;
 
-                state.AddString(text, new StringShadow(shadow.ReadIndex, shadow.Offset + index, Math.Min(text.Length, shadow.Tracked - index)));
+                state.AddString(text, new StringShadow(shadow.ReadIndex, shadow.Offset + index, Math.Min(text.Length, shadow.Tracked - index)) { IsBytes = shadow.IsBytes });
                 return index + text.Length;
             }
 
             return -1;
+        }
+    }
+
+    /// <summary>
+    /// Called after a call that creates a string (<c>StringBuilder.ToString</c>, <c>Encoding.GetString</c>,
+    /// <c>new string(span)</c>...): a string of at least 2 characters found in a string of the input, or written in ASCII in
+    /// the bytes of the input, keeps symbolic characters. The decoders of the targets (UTF-8 by hand, a
+    /// <c>StringBuilder</c>) are not instrumented: the string is found by its content.
+    /// </summary>
+    public static void DeriveCreatedString(object? result)
+    {
+        if (result is string { Length: >= 2 } text && t_state is { } state && !state.Strings.ContainsKey(text))
+        {
+            DeriveString(text);
+        }
+    }
+
+    // A string written in ASCII in the bytes of the input: its characters are the bytes (the longest ASCII prefix of the
+    // string that matches, of at least 2 characters or the whole string)
+    private static void DeriveFromBytes(State state, string text)
+    {
+        if (text.Length == 0 || text[0] >= 0x80)
+            return;
+
+        foreach (var memory in state.InputMemory)
+        {
+            var bytes = memory.Array.AsSpan(memory.Offset, memory.Length);
+            if (FindAscii(bytes, text, out var index, out var length))
+            {
+                var read = memory.Resolve(index);
+                if (read < 0)
+                    continue;
+
+                var readIndex = (int)(read >> 32);
+                var indexInRead = (int)read;
+                state.AddString(text, new StringShadow(readIndex, indexInRead, length) { IsBytes = true });
+                return;
+            }
+        }
+
+        foreach (var (array, readIndex) in state.InputArrays)
+        {
+            if (FindAscii(array, text, out var index, out var length))
+            {
+                state.AddString(text, new StringShadow(readIndex, index, length) { IsBytes = true });
+                return;
+            }
+        }
+
+        static bool FindAscii(ReadOnlySpan<byte> bytes, string text, out int index, out int length)
+        {
+            var start = 0;
+            while (start < bytes.Length)
+            {
+                var found = bytes[start..].IndexOf((byte)text[0]);
+                if (found < 0)
+                    break;
+
+                index = start + found;
+                length = 0;
+                while (length < text.Length && index + length < bytes.Length && text[length] < 0x80 && bytes[index + length] == text[length])
+                {
+                    length++;
+                }
+
+                if (length == text.Length || length >= 2)
+                    return true;
+
+                start = index + 1;
+            }
+
+            index = -1;
+            length = 0;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Replaces <c>ldind.i1</c> to <c>ldind.u4</c> on a managed pointer: the value is symbolic when the pointer is into the
+    /// bytes of the input (a span of the input), the characters of a string of the input (<c>span[i]</c> after
+    /// <c>AsSpan</c>) or an array with symbolic elements. The address is in <paramref name="slot"/>, the value goes there.
+    /// There is one hook per type of the pointer, so the instrumented code stays verifiable.
+    /// </summary>
+    public static int LoadIndirectBoolean(ref bool address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<bool, byte>(ref address), slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectChar(ref char address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<char, byte>(ref address), slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectSByte(ref sbyte address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<sbyte, byte>(ref address), slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectByte(ref byte address, int slot, int instruction) => LoadIndirect(ref address, slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectInt16(ref short address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<short, byte>(ref address), slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectUInt16(ref ushort address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<ushort, byte>(ref address), slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectInt32(ref int address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<int, byte>(ref address), slot, instruction);
+
+    /// <inheritdoc cref="LoadIndirectBoolean"/>
+    public static int LoadIndirectUInt32(ref uint address, int slot, int instruction) => LoadIndirect(ref Unsafe.As<uint, byte>(ref address), slot, instruction);
+
+    private static int LoadIndirect(ref byte address, int slot, int instruction)
+    {
+        var kind = (SymbolicInstruction)instruction;
+        var size = kind switch
+        {
+            SymbolicInstruction.LdindI1 or SymbolicInstruction.LdindU1 => 1,
+            SymbolicInstruction.LdindI2 or SymbolicInstruction.LdindU2 => 2,
+            SymbolicInstruction.LdindI4 or SymbolicInstruction.LdindU4 => 4,
+            _ => throw new InvalidProgramException("Unexpected instruction " + instruction),
+        };
+
+        var value = kind switch
+        {
+            SymbolicInstruction.LdindI1 => (sbyte)address,
+            SymbolicInstruction.LdindU1 => address,
+            SymbolicInstruction.LdindI2 => Unsafe.ReadUnaligned<short>(ref address),
+            SymbolicInstruction.LdindU2 => Unsafe.ReadUnaligned<ushort>(ref address),
+            _ => Unsafe.ReadUnaligned<int>(ref address),
+        };
+
+        var state = t_state;
+        if (state is null)
+            return value;
+
+        var node = FindIndirectNode(state, ref address, size, value);
+        var signed = kind is SymbolicInstruction.LdindI1 or SymbolicInstruction.LdindI2 or SymbolicInstruction.LdindI4;
+        state.Set(slot, node == 0 ? 0 : Resize(node, 32, signed));
+        return value;
+    }
+
+    private static int FindIndirectNode(State state, ref byte address, int size, int value)
+    {
+        if (size == 1)
+        {
+            foreach (var memory in state.InputMemory)
+            {
+                var offset = Unsafe.ByteOffset(ref MemoryMarshal.GetArrayDataReference(memory.Array), ref address) - memory.Offset;
+                if (offset < 0 || offset >= memory.Length)
+                    continue;
+
+                memory.Nodes ??= new int[memory.Length];
+                var node = memory.Nodes[offset];
+                if (node == 0)
+                {
+                    var read = memory.Resolve((int)offset);
+                    if (read < 0)
+                        return 0;
+
+                    node = NewNode(SymbolicOp.Variable, 8, left: (int)read, right: 0, value: (int)(read >> 32));
+                    memory.Nodes[offset] = node;
+                }
+
+                return node;
+            }
+        }
+
+        if (size == 2)
+        {
+            foreach (var text in state.RecentStrings)
+            {
+                var offset = Unsafe.ByteOffset(ref Unsafe.As<char, byte>(ref Unsafe.AsRef(in text.GetPinnableReference())), ref address);
+                if (offset < 0 || offset >= text.Length * 2L || (offset & 1) != 0)
+                    continue;
+
+                var shadow = state.Strings[text];
+                var index = (int)(offset / 2);
+                return index < shadow.Tracked ? GetCharacterNode(shadow, index, (char)value) : 0;
+            }
+        }
+
+        foreach (var (array, shadow) in state.Arrays)
+        {
+            if (array is not Array instance || instance.Length == 0)
+                continue;
+
+            var elementSize = (int)(Buffer.ByteLength(instance) / instance.Length);
+            var offset = Unsafe.ByteOffset(ref MemoryMarshal.GetArrayDataReference(instance), ref address);
+            if (offset < 0 || offset >= (long)elementSize * instance.Length)
+                continue;
+
+            if (elementSize != size || offset % elementSize != 0)
+                return 0;
+
+            var index = (int)(offset / elementSize);
+            var node = shadow[index];
+            if (node < 0)
+            {
+                node = NewNode(SymbolicOp.Variable, 8, left: index, right: 0, value: -node - 1);
+                shadow[index] = node;
+            }
+
+            return node;
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Replaces a call to a <c>char</c> predicate (<c>char.IsAsciiDigit</c>, <c>char.IsLetter</c>...): returns its result, and
+    /// the condition on the character when it comes from the input. The Unicode predicates are modeled on ASCII (the
+    /// characters of the input are 7-bit variables).
+    /// </summary>
+    public static int CharPredicate(int c, int slot, int predicate)
+    {
+        var value = (char)c;
+        var kind = (SymbolicCharPredicate)predicate;
+        var result = kind switch
+        {
+            SymbolicCharPredicate.IsAsciiDigit => char.IsAsciiDigit(value),
+            SymbolicCharPredicate.IsAsciiLetter => char.IsAsciiLetter(value),
+            SymbolicCharPredicate.IsAsciiLetterLower => char.IsAsciiLetterLower(value),
+            SymbolicCharPredicate.IsAsciiLetterUpper => char.IsAsciiLetterUpper(value),
+            SymbolicCharPredicate.IsAsciiLetterOrDigit => char.IsAsciiLetterOrDigit(value),
+            SymbolicCharPredicate.IsAsciiHexDigit => char.IsAsciiHexDigit(value),
+            SymbolicCharPredicate.IsDigit => char.IsDigit(value),
+            SymbolicCharPredicate.IsLetter => char.IsLetter(value),
+            SymbolicCharPredicate.IsLetterOrDigit => char.IsLetterOrDigit(value),
+            SymbolicCharPredicate.IsLower => char.IsLower(value),
+            SymbolicCharPredicate.IsUpper => char.IsUpper(value),
+            SymbolicCharPredicate.IsWhiteSpace => char.IsWhiteSpace(value),
+            _ => throw new InvalidProgramException("Unexpected predicate " + predicate),
+        };
+
+        var state = t_state;
+        if (state is null)
+            return result ? 1 : 0;
+
+        var argument = state.Get(slot);
+        state.Set(slot, argument == 0 || value >= 0x80 ? 0 : CreateCharPredicate(Resize(argument, 32, signed: false), kind));
+        return result ? 1 : 0;
+
+        static int CreateCharPredicate(int x, SymbolicCharPredicate kind)
+        {
+            return kind switch
+            {
+                SymbolicCharPredicate.IsAsciiDigit or SymbolicCharPredicate.IsDigit => Digit(x),
+                SymbolicCharPredicate.IsAsciiLetter or SymbolicCharPredicate.IsLetter => Letter(x),
+                SymbolicCharPredicate.IsAsciiLetterLower or SymbolicCharPredicate.IsLower => Range(x, 'a', 'z'),
+                SymbolicCharPredicate.IsAsciiLetterUpper or SymbolicCharPredicate.IsUpper => Range(x, 'A', 'Z'),
+                SymbolicCharPredicate.IsAsciiLetterOrDigit or SymbolicCharPredicate.IsLetterOrDigit => Or(Digit(x), Letter(x)),
+                SymbolicCharPredicate.IsAsciiHexDigit => Or(Digit(x), Range(NewNode(SymbolicOp.Or, 32, x, Constant(0x20, 32), 0), 'a', 'f')),
+                SymbolicCharPredicate.IsWhiteSpace => Or(NewNode(SymbolicOp.Compare, 32, x, Constant(' ', 32), 0, SymbolicComparison.Equal), Range(x, '\t', '\r')),
+                _ => 0,
+            };
+
+            static int Digit(int x) => Range(x, '0', '9');
+
+            // (c | 0x20) in 'a'..'z'
+            static int Letter(int x) => Range(NewNode(SymbolicOp.Or, 32, x, Constant(0x20, 32), 0), 'a', 'z');
+
+            // (uint)(x - min) <= max - min
+            static int Range(int x, char min, char max)
+                => NewNode(SymbolicOp.Compare, 32, NewNode(SymbolicOp.Sub, 32, x, Constant(min, 32), 0), Constant(max - min, 32), 0, SymbolicComparison.LessThanOrEqualUnsigned);
+
+            static int Or(int a, int b) => NewNode(SymbolicOp.Or, 32, a, b, 0);
         }
     }
 
@@ -1165,8 +1449,23 @@ public static unsafe class Symbolic
     private sealed class StringShadow(int readIndex, int offset, int tracked)
     {
         public int ReadIndex { get; } = readIndex;
+
+        /// <summary>The index of the first character in the string of the read, or of its first byte in a read of bytes (<see cref="IsBytes"/>).</summary>
         public int Offset { get; } = offset;
         public int Tracked { get; } = tracked;
+
+        /// <summary>The string is ASCII text of a read of bytes: character <c>k</c> is byte <c>Offset + k</c>.</summary>
+        public bool IsBytes { get; init; }
+        public int[]? Nodes { get; set; }
+    }
+
+    /// <summary>The bytes of the input in an array (see <see cref="RegisterInputMemory"/>).</summary>
+    private sealed class InputMemory(byte[] array, int offset, int length, Func<int, long> resolve)
+    {
+        public byte[] Array { get; } = array;
+        public int Offset { get; } = offset;
+        public int Length { get; } = length;
+        public Func<int, long> Resolve { get; } = resolve;
         public int[]? Nodes { get; set; }
     }
 
@@ -1197,6 +1496,10 @@ public static unsafe class Symbolic
         // Strings whose characters come from the input, most recent last (the sources DeriveString searches)
         public readonly Dictionary<string, StringShadow> Strings = new(ReferenceEqualityComparer.Instance);
         public readonly List<string> RecentStrings = [];
+
+        // The bytes of the input: spans (InputMemory) and byte arrays returned by FuzzInput (the sources of DeriveFromBytes)
+        public readonly List<InputMemory> InputMemory = [];
+        public readonly List<(byte[] Array, int ReadIndex)> InputArrays = [];
 
         public void AddString(string text, StringShadow shadow)
         {

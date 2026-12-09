@@ -13,7 +13,7 @@ jobs() {
   for t in Yaml:YamlDotNet Toml:Tomlyn Markdown:Markdig Html:HtmlAgilityPack Json:Newtonsoft.Json JavaScript:Acornima NuGetVersionRange:NuGet.Versioning; do
     for s in $(seq 1 $SEEDS); do for f in sharpfuzz dotnetfuzz; do echo "$f LibraryTargets.${t%%:*} $s 300000 ${t##*:}"; done; done
   done
-  for t in Version KeywordSequence Ini JsonProperty Checksum AffineBytes CoupledEquations; do
+  for t in Version KeywordSequence TransactionStateMachine Ini JsonProperty Checksum AffineBytes CoupledEquations KeyValueEquations ParsedEquations; do
     for s in $(seq 1 $SEEDS); do for f in sharpfuzz dotnetfuzz; do echo "$f PlantedBugs.$t $s 2000000 -"; done; done
   done
 }

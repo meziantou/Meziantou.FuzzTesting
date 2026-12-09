@@ -20,32 +20,37 @@ python3 bench/sharpfuzz/summarize.py
 
 Linux arm64 container (Docker on Apple Silicon, 15 CPUs), 5 seeds, 5 runs at a time, December 2026.
 
-Blocks of the parser covered by the corpus after 300,000 executions (median, min–max), and the duration of the run:
+Blocks of the parser covered by the corpus after 300,000 executions (median, min–max), and the duration of the run (`dotnet fuzz` 9cdd9ae):
 
 | Target | SharpFuzz | dotnet fuzz | Ratio |
 | --- | ---: | ---: | ---: |
-| Html (HtmlAgilityPack) | 700 / 3,639 (658–720), 25 s | 782 / 3,639 (779–788), 12 s | 1.12× |
-| JavaScript (Acornima) | 2,831 / 9,212 (2,783–2,904), 34 s | 3,790 / 9,212 (3,728–3,912), 16 s | 1.34× |
-| Json (Newtonsoft.Json) | 964 / 18,224 (848–992), 25 s | 1,135 / 18,224 (1,052–1,202), 9 s | 1.18× |
-| Markdown (Markdig) | 4,927 / 10,102 (4,802–4,961), 46 s | 5,346 / 10,102 (5,294–5,399), 27 s | 1.09× |
-| NuGetVersionRange (NuGet.Versioning) | 510 / 1,595 (491–529), 19 s | 540 / 1,595 (536–541), 4 s | 1.06× |
-| Toml (Tomlyn) | 1,278 / 8,328 (1,233–1,292), 31 s | 1,416 / 8,328 (1,406–1,465), 13 s | 1.11× |
-| Yaml (YamlDotNet) | 1,440 / 6,570 (1,418–1,450), 30 s | 1,499 / 6,570 (1,464–1,513), 14 s | 1.04× |
+| Html (HtmlAgilityPack) | 700 / 3,639 (696–711), 30 s | 790 / 3,639 (788–790), 9 s | 1.13× |
+| JavaScript (Acornima) | 2,896 / 9,212 (2,795–2,966), 32 s | 3,577 / 9,212 (3,516–3,679), 11 s | 1.24× |
+| Json (Newtonsoft.Json) | 896 / 18,224 (866–987), 27 s | 1,212 / 18,224 (1,140–1,217), 7 s | 1.35× |
+| Markdown (Markdig) | 4,902 / 10,102 (4,677–5,035), 102 s | 5,392 / 10,102 (5,295–5,432), 41 s | 1.10× |
+| NuGetVersionRange (NuGet.Versioning) | 512 / 1,595 (503–529), 19 s | 541 / 1,595 (539–541), 4 s | 1.06× |
+| Toml (Tomlyn) | 1,266 / 8,328 (1,220–1,317), 62 s | 1,411 / 8,328 (1,388–1,464), 20 s | 1.11× |
+| Yaml (YamlDotNet) | 1,448 / 6,570 (1,420–1,453), 84 s | 1,488 / 6,570 (1,480–1,511), 27 s | 1.03× |
 
 Planted bugs: seeds that found the bug in 2,000,000 executions, and executions to find it (median):
 
 | Target | SharpFuzz | dotnet fuzz |
 | --- | ---: | ---: |
-| Version (a version string compared in pieces) | 0/5 | 5/5, 136k |
-| JsonProperty (a property of a nested JSON object, with a seed) | 0/5 | 5/5, 162 |
-| AffineBytes (affine conditions on bytes) | 5/5, 82k | 5/5, 7,706 |
-| Checksum | 0/5 | 1/5 |
-| KeywordSequence, Ini | 0/5 | 0/5 |
-| CoupledEquations (two equations on two integers) | 0/5 | 0/5 (5/5 in ~2,000 executions with `--concolic`) |
+| Version (a version string compared in pieces) | 0/5 | 5/5, 26k |
+| KeywordSequence (keywords found in a hash table, progress in an `int`) | 0/5 | 5/5, 418k |
+| TransactionStateMachine (progress in an enum) | 0/5 | 5/5, 178k |
+| JsonProperty (a property of a nested JSON object, with a seed) | 0/5 | 5/5, 330 |
+| Checksum | 0/5 | 5/5, 5,634 |
+| AffineBytes (affine conditions on bytes) | 5/5, 82k | 5/5, 5,588 |
+| CoupledEquations (two equations on two integers) | 0/5 | 5/5, 207k |
+| KeyValueEquations (equations on characters of a split string) | 0/5 | 5/5, 214k |
+| ParsedEquations (equations on numbers parsed with `int.TryParse`) | 0/5 | 5/5, 208k |
+| Ini (values of two sections) | 0/5 | 0/5 |
 
-- **Coverage**: `dotnet fuzz` covers more blocks on every parser, from 4 % (YAML) to 34 % (JavaScript), with less variance between seeds, in the same number of executions.
-- **Bugs**: the conditions on strings and values compared by the code (`Version`, `JsonProperty`) are found by `dotnet fuzz` thanks to the comparison hooks (the operands of `string.Equals`, `==`, `switch`… become dictionary words and input-to-state replacements). SharpFuzz only instruments the edges: libFuzzer doesn't see the comparisons of .NET code, so it has to guess the values byte by byte.
-- **Speed**: `dotnet fuzz` runs the small targets about 20 times faster (400,000 to 700,000 executions per second for `Version` and `Checksum`, against 20,000 for SharpFuzz), because the inputs run in batches in the agent, which only reports the interesting ones. On the parsers, the runs are 2 to 4 times shorter, including the instrumentation (cached after the first run).
+- **Coverage**: `dotnet fuzz` covers more blocks on every parser, from 3 % (YAML) to 35 % (JSON), with less variance between seeds, in the same number of executions.
+- **Bugs**: the conditions on strings and values compared by the code (`Version`, `JsonProperty`, `Checksum`) are found by `dotnet fuzz` thanks to the comparison hooks (the operands of `string.Equals`, `==`, `switch`… become dictionary words and input-to-state replacements); the progress kept in an enum or a counter (`TransactionStateMachine`, `KeywordSequence`) is coverage too; the equations (`CoupledEquations`, `KeyValueEquations`, `ParsedEquations`) are solved by concolic execution, which starts by itself when the coverage stalls (after ~200,000 executions here). SharpFuzz only instruments the edges: libFuzzer doesn't see the comparisons of .NET code, so it has to guess the values byte by byte.
+- **A real bug**: on one seed of the YAML target, `dotnet fuzz` found a stack overflow in YamlDotNet 18.1.0: a 14-byte document whose mapping contains itself through an alias (`&\` … `*\ :`) makes `YamlMappingNode.GetHashCode` recurse. SharpFuzz didn't find it.
+- **Speed**: over a full run of a small target, `dotnet fuzz` runs 15 to 40 times more executions per second (`Ini`: 400,000 against 11,000; `KeywordSequence`: 270,000 against 19,000), because the inputs run in batches in the agent, which only reports the interesting ones. On the parsers, the runs are 2.5 to 5 times shorter, including the instrumentation (cached after the first run).
 
 ## Usability
 

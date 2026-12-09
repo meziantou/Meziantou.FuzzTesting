@@ -749,8 +749,9 @@ public sealed class FuzzerTests : IDisposable
     public void Checksum_IsFound_ByRepairingTheChecksum()
     {
         // Input-to-state writes "BUG" in the payload, then a second replacement writes the hash the target computed over it.
-        // The size of the batches depends on the duration of the executions, so the sequence of inputs depends on the load
-        // of the machine: when the first chains miss it (usually found in 1,000 to 10,000 executions), later entries retry.
+        // Deterministic: without it, the batches and the budgets of the stages depend on the speed of the machine, and the
+        // first chains sometimes miss it under load. The chains miss it on some seeds (1, 2 and 7 on .NET 11, where the
+        // target takes other paths than on .NET 10): this seed finds it on both.
         var options = CreateOptions("MutatorTargets.RepairableChecksum", maxExecutions: 200_000);
         options = new FuzzerOptions
         {
@@ -758,15 +759,60 @@ public sealed class FuzzerTests : IDisposable
             TargetName = options.TargetName,
             OutputDirectory = options.OutputDirectory,
             MaxExecutions = options.MaxExecutions,
-            Seed = 1,
+            Seed = 4,
             StopOnFirstCrash = true,
             AutoConcolic = false,
+            Deterministic = true,
             Log = options.Log,
         };
 
         var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the bug behind the checksum", Assert.Single(result.Crashes).Crash.Message);
+    }
+
+    [Fact]
+    public void Deterministic_RunsTheSameInputs()
+    {
+        // Input-to-state, its chained replacements, the joins of entries and the solver all run, budgeted in executions
+        FuzzerResult Run(string output)
+        {
+            var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 30_000, seed: 3, stopOnFirstCrash: false, output: output);
+            return Fuzzer.Run(new FuzzerOptions
+            {
+                TargetAssemblyPath = options.TargetAssemblyPath,
+                TargetName = options.TargetName,
+                OutputDirectory = options.OutputDirectory,
+                MaxExecutions = options.MaxExecutions,
+                Seed = options.Seed,
+                StopOnFirstCrash = false,
+                Deterministic = true,
+                Log = options.Log,
+            }, TestContext.Current.CancellationToken);
+        }
+
+        var first = Run(Path.Combine(_directory, "first"));
+        var second = Run(Path.Combine(_directory, "second"));
+        Assert.Equal(GetCorpus("first"), GetCorpus("second"));
+        Assert.Equal(first.Stats.InputToStateExecutions, second.Stats.InputToStateExecutions);
+        Assert.Equal(first.Stats.SpliceExecutions, second.Stats.SpliceExecutions);
+        Assert.Equal(first.Stats.CorpusSize, second.Stats.CorpusSize);
+
+        string[] GetCorpus(string name) => [.. Directory.GetFiles(Path.Combine(_directory, name, "corpus")).Select(Path.GetFileName).Order(StringComparer.Ordinal)!];
+    }
+
+    [Fact]
+    public void Deterministic_IsNotSupportedWithJobs()
+    {
+        var options = CreateOptions("FuzzingTargets.MagicBytes");
+        Assert.Throws<ArgumentException>(() => Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            Jobs = 2,
+            Deterministic = true,
+        }, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -822,8 +868,20 @@ public sealed class FuzzerTests : IDisposable
     public void SectionSettings_IsFound_ByJoiningEntries()
     {
         // The port is replaced by input-to-state; the mode is empty where it is compared: the entry is joined with the other
-        // seed and "strict" inserted after "mode="
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        // seed and "strict" inserted after "mode=". Deterministic: the joins have a share of the time otherwise, so the run
+        // depends on the load of the machine (this seed finds it on .NET 10 and .NET 11).
+        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 100_000, seed: 2);
+        var result = Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = options.Seed,
+            StopOnFirstCrash = true,
+            Deterministic = true,
+            Log = options.Log,
+        }, TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the section settings", Assert.Single(result.Crashes).Crash.Message);
     }

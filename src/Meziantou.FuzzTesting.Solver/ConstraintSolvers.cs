@@ -14,24 +14,28 @@ public enum SolverKind
 
 public static class ConstraintSolvers
 {
-    /// <summary>Creates a solver. <paramref name="warning"/> is set when Z3 can't be used in <see cref="SolverKind.Auto"/> mode.</summary>
-    public static IConstraintSolver Create(SolverKind kind, out string? warning)
+    /// <summary>
+    /// Creates a solver. <paramref name="warning"/> is set when Z3 can't be used in <see cref="SolverKind.Auto"/> mode.
+    /// <paramref name="deterministic"/>: the solvers stop after an amount of work instead of a time, so a problem has the
+    /// same result on every run (see <see cref="BuiltInSolver(bool)"/> and <see cref="Z3Solver.Create(bool)"/>).
+    /// </summary>
+    public static IConstraintSolver Create(SolverKind kind, out string? warning, bool deterministic = false)
     {
         warning = null;
         switch (kind)
         {
             case SolverKind.BuiltIn:
-                return new BuiltInSolver();
+                return new BuiltInSolver(deterministic);
 
             case SolverKind.Z3:
-                return Z3Solver.Create();
+                return Z3Solver.Create(deterministic);
 
             default:
                 if (Z3Solver.IsAvailable(out var error))
-                    return new FallbackSolver(new BuiltInSolver(), Z3Solver.Create());
+                    return new FallbackSolver(new BuiltInSolver(deterministic), Z3Solver.Create(deterministic));
 
                 warning = "Z3 is not available, using the built-in solver: " + error;
-                return new BuiltInSolver();
+                return new BuiltInSolver(deterministic);
         }
     }
 

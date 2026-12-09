@@ -176,6 +176,8 @@ When the memory of the agent gets close to the limit between executions (a slow 
 
 ## Parallel workers
 
+**Deterministic runs** (`--deterministic`): by default, several decisions depend on time. The batches hold as many inputs as run in about 1 ms, input-to-state on mutants, the joins and concolic execution get a share of the time, the corpus prefers the faster of two inputs of the same size, the results of the solvers are applied when they arrive, and the solvers stop at a timeout. The same seed then runs other inputs on a loaded machine. With `--deterministic`, the budgets count executions (a concolic trace counts as 100), the batches have their maximum size, the execution time of the inputs is ignored, the fuzzer waits for the solvers, the built-in solver stops after a number of nodes, and Z3 after an amount of work (its `rlimit`, about the duration of the timeout on a recent machine). On the benchmark, two runs of JSON, YAML and `Checksum` with the same seed run the same inputs. A target whose comparisons involve values that differ between processes still diverges: two runs of TOML differ after about 100,000 executions, but not without the comparison log.
+
 With `-j N`, N engines run in the same process, each with its own agent, random seed, and work directory. They write to the same corpus directory, and each one regularly loads the new files written by the others (`SYNC`). The first crash stops all the workers (unless `--keep-going`), and the statistics are merged.
 
 ## Tools

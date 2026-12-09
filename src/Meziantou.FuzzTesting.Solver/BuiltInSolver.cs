@@ -22,6 +22,15 @@ public sealed class BuiltInSolver : IConstraintSolver
     private const int MaxSeeds = 8;
     private const int MaxNodes = 100_000;
 
+    private readonly bool _deterministic;
+
+    public BuiltInSolver()
+    {
+    }
+
+    /// <summary><paramref name="deterministic"/>: the search stops after a number of nodes only, not at the timeout.</summary>
+    public BuiltInSolver(bool deterministic) => _deterministic = deterministic;
+
     public string Name => "built-in";
 
     public SolverResult Solve(SolverProblem problem, TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -48,7 +57,7 @@ public sealed class BuiltInSolver : IConstraintSolver
                 return SolverResult.Unsatisfiable;
         }
 
-        var search = new Search(problem, constraints, Stopwatch.StartNew(), timeout, cancellationToken);
+        var search = new Search(problem, constraints, Stopwatch.StartNew(), _deterministic ? TimeSpan.MaxValue : timeout, cancellationToken);
         var assignment = new Dictionary<int, ulong>();
         if (!search.Run(assignment))
             return SolverResult.Unknown;

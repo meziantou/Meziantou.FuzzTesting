@@ -18,9 +18,14 @@ public sealed class Z3Solver : IConstraintSolver
     private static readonly Lazy<string?> AvailabilityError = new(GetAvailabilityError);
     private static int s_resolverRegistered;
 
-    private Z3Solver()
-    {
-    }
+    // Deterministic: Z3 stops after this amount of work (its resource limit) per millisecond of the timeout, about the
+    // same duration on a recent machine; the timeout, 10 times longer, only stops a problem that the limit doesn't
+    private const uint ResourceLimitPerMillisecond = 5_000;
+    private const int DeterministicTimeoutFactor = 10;
+
+    private readonly bool _deterministic;
+
+    private Z3Solver(bool deterministic) => _deterministic = deterministic;
 
     public string Name => "z3";
 
@@ -31,12 +36,18 @@ public sealed class Z3Solver : IConstraintSolver
         return error is null;
     }
 
-    public static Z3Solver Create()
+    public static Z3Solver Create() => Create(deterministic: false);
+
+    /// <summary>
+    /// <paramref name="deterministic"/>: Z3 stops after an amount of work (its <c>rlimit</c>) instead of at the timeout, so
+    /// a problem has the same result on every run.
+    /// </summary>
+    public static Z3Solver Create(bool deterministic)
     {
         if (!IsAvailable(out var error))
             throw new SolverNotAvailableException("Z3 is not available: " + error);
 
-        return new Z3Solver();
+        return new Z3Solver(deterministic);
     }
 
     public SolverResult Solve(SolverProblem problem, TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -46,7 +57,14 @@ public sealed class Z3Solver : IConstraintSolver
         using var context = new Context(new Dictionary<string, string>(StringComparer.Ordinal) { ["model"] = "true" });
         using var solver = context.MkSolver();
         var parameters = context.MkParams();
-        parameters.Add("timeout", (uint)Math.Clamp(timeout.TotalMilliseconds, 1, uint.MaxValue));
+        var milliseconds = Math.Clamp(timeout.TotalMilliseconds, 1, uint.MaxValue / DeterministicTimeoutFactor);
+        if (_deterministic)
+        {
+            parameters.Add("rlimit", (uint)Math.Min(milliseconds * ResourceLimitPerMillisecond, uint.MaxValue));
+            milliseconds *= DeterministicTimeoutFactor;
+        }
+
+        parameters.Add("timeout", (uint)milliseconds);
         solver.Parameters = parameters;
 
         var variables = new Dictionary<int, BitVecExpr>();

@@ -150,6 +150,7 @@ internal sealed class CliApplication
         var solver = new Option<SolverKind>("--solver") { Description = "Solver: Auto (built-in, then Z3 when available), BuiltIn or Z3. Set Z3_LIBRARY_PATH to use a libz3 not shipped for this platform.", DefaultValueFactory = _ => SolverKind.Auto };
         var jobs = new Option<int>("--jobs", "-j") { Description = "Number of workers fuzzing in parallel, sharing the corpus (0: one per core).", DefaultValueFactory = _ => 1 };
         var inProcess = new Option<bool>("--in-process") { Description = "Run the target in the fuzzer process: faster, but a crash that ends the process (stack overflow, FailFast) ends the fuzzer, and the memory limit is not enforced." };
+        var deterministic = new Option<bool>("--deterministic") { Description = "Run the same inputs on every run with the same --seed and --runs, whatever the speed of the machine: the stages are budgeted in executions instead of time, and the solvers are waited for (slower)." };
         var batchSize = new Option<int?>("--batch-size") { Description = "Maximum number of inputs the agent runs per round trip (default: " + Fuzzer.DefaultMaxBatchSize.ToString(CultureInfo.InvariantCulture) + "; 1 disables batches)." };
 
         var command = new Command("run", "Fuzz a target.");
@@ -179,6 +180,7 @@ internal sealed class CliApplication
         command.Options.Add(jobs);
         command.Options.Add(inProcess);
         command.Options.Add(batchSize);
+        command.Options.Add(deterministic);
         command.Options.Add(_verbose);
         AddLimitOptions(command);
 
@@ -190,6 +192,9 @@ internal sealed class CliApplication
 
             if (parseResult.GetValue(inProcess) && jobCount != 1)
                 throw new CliException("--in-process can't be used with --jobs: the coverage hooks are global to the process.");
+
+            if (parseResult.GetValue(deterministic) && jobCount != 1)
+                throw new CliException("--deterministic can't be used with --jobs: the workers share the corpus as they go.");
 
             if (parseResult.GetValue(batchSize) is < 1 or > Fuzzer.MaxBatchSize)
                 throw new CliException("--batch-size must be between 1 and " + Fuzzer.MaxBatchSize.ToString(CultureInfo.InvariantCulture) + ".");
@@ -237,6 +242,7 @@ internal sealed class CliApplication
                 Jobs = jobCount == 0 ? Environment.ProcessorCount : jobCount,
                 InProcess = parseResult.GetValue(inProcess),
                 BatchSize = parseResult.GetValue(batchSize),
+                Deterministic = parseResult.GetValue(deterministic),
                 Verbose = parseResult.GetValue(_verbose),
                 Log = _output.WriteLine,
             };

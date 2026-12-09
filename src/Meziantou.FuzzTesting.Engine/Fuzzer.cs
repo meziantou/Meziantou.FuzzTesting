@@ -53,6 +53,12 @@ public sealed class Fuzzer : IDisposable
     // on the load of the machine
     private static readonly TimeSpan MinimumTimeBudget = TimeSpan.FromSeconds(2);
 
+    // FuzzerOptions.Deterministic: the budgets of the stages count executions, as if the target ran this number of times
+    // per second (for the minimum budgets), and a concolic trace (an execution of the target instrumented for symbolic
+    // execution, then its solving) counts as this number of executions
+    private const double DeterministicExecutionsPerSecond = 10_000;
+    private const long DeterministicConcolicTraceCost = 100;
+
     // After input-to-state on a corpus entry, this number of its candidates that found nothing run again with the
     // comparison log, and are queued as mutants: a second replacement can then satisfy a check that depends on the first
     // one, like a checksum over a field the first replacement changed (the repair of RedQueen)
@@ -153,14 +159,15 @@ public sealed class Fuzzer : IDisposable
     private readonly Dictionary<int, (CorpusEntry Entry, List<CmpLogEntry> Comparisons, long NextExecution)> _spliceRetries = [];
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons, List<int> Sites)> _spliceQueue = new();
     private long _nextSpliceRetryCheck;
-    private long _spliceTicks;
+    private long _spliceCost;
+    private long _runStartClock;
 
     // The candidates of a second replacement (depth 1 and more) wait in their own queue, run before the sampled mutants:
     // these come much more often, and would push them out of the queue before they run
     private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _chainedInputToStateQueue = new();
 
     // The duration of input-to-state on the mutants, the second replacements and the chained ones (Stopwatch ticks)
-    private long _mutantInputToStateTicks;
+    private long _mutantInputToStateCost;
 
     // Experiment switch of the benchmark (bench/README.md): input-to-state only on the new corpus entries
     private static readonly bool MutantInputToState = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTANT_I2S") != "off";
@@ -181,8 +188,8 @@ public sealed class Fuzzer : IDisposable
     private PendingConcolic? _pendingConcolic;
 
     // AutoConcolic: when concolic execution started, and the time the fuzzing loop spent on it (Stopwatch ticks)
-    private TimeSpan? _concolicStartTime;
-    private long _concolicTicks;
+    private long? _concolicStartClock;
+    private long _concolicCost;
     private readonly string? _concolicWarning;
     private InstrumentedTarget? _instrumentedTarget;
     private InstrumentedTarget? _concolicTarget;
@@ -205,7 +212,7 @@ public sealed class Fuzzer : IDisposable
 
         if (options.UseSolver && (options.UseCmpLog || options.Concolic))
         {
-            _solver = ConstraintSolvers.Create(options.Solver, out _solverWarning);
+            _solver = ConstraintSolvers.Create(options.Solver, out _solverWarning, options.Deterministic);
             if (options.UseCmpLog)
             {
                 _branchSolver = new BranchSolver();
@@ -348,6 +355,9 @@ public sealed class Fuzzer : IDisposable
         if (options.InProcess && options.Jobs > 1)
             throw new ArgumentException("In-process fuzzing doesn't support parallel workers: the coverage hooks are global to the process.", nameof(options));
 
+        if (options.Deterministic && options.Jobs != 1)
+            throw new ArgumentException("A deterministic run doesn't support parallel workers: they share the corpus as they go.", nameof(options));
+
         if (options.Jobs > 1)
             return ParallelFuzzer.Run(options, cancellationToken);
 
@@ -395,6 +405,7 @@ public sealed class Fuzzer : IDisposable
     {
         _cancellationToken = cancellationToken;
         _stopwatch.Start();
+        _runStartClock = GetClock();
         _stats.StartTime = DateTimeOffset.UtcNow;
         _stats.Seed = _seed;
         _stats.Target = _agent.TargetInfo.FullName;
@@ -739,9 +750,9 @@ public sealed class Fuzzer : IDisposable
         if ((_chainedInputToStateQueue.Count > 0 || _mutantInputToStateQueue.Count > 0) && _stats.InputToStateExecutions <= _executions * InputToStateBudget && HasMutantInputToStateBudget())
         {
             var pending = _chainedInputToStateQueue.Count > 0 ? _chainedInputToStateQueue.Dequeue() : _mutantInputToStateQueue.Dequeue();
-            var start = Stopwatch.GetTimestamp();
+            var start = GetClock();
             RunInputToState(pending.Parent, pending.Data, readLog: null, pending.Comparisons, MaxMutantInputToStateCandidates, pending.Depth);
-            _mutantInputToStateTicks += Stopwatch.GetTimestamp() - start;
+            _mutantInputToStateCost += GetClock() - start;
             return;
         }
 
@@ -892,11 +903,12 @@ public sealed class Fuzzer : IDisposable
 
     /// <summary>
     /// The number of inputs of a batch: as many as run in <see cref="BatchTargetTicks"/>, at most the executions left.
-    /// 1 when a batch is not worth it (slow target, or the execution time is not known yet).
+    /// 1 when a batch is not worth it (slow target, or the execution time is not known yet). Always the maximum with
+    /// <see cref="FuzzerOptions.Deterministic"/>: the inputs of a batch are generated before it runs.
     /// </summary>
     private int GetBatchSize()
     {
-        var batchSize = (int)Math.Clamp(_averageExecutionTicks > 0 ? BatchTargetTicks / _averageExecutionTicks : 1, 1, _maxBatchSize);
+        var batchSize = _options.Deterministic ? _maxBatchSize : (int)Math.Clamp(_averageExecutionTicks > 0 ? BatchTargetTicks / _averageExecutionTicks : 1, 1, _maxBatchSize);
         if (_options.MaxExecutions is { } maxExecutions)
         {
             batchSize = (int)Math.Clamp(maxExecutions - _executions, 1, batchSize);
@@ -995,7 +1007,7 @@ public sealed class Fuzzer : IDisposable
         var edgeFeatureCount = _feedback.FeatureCount;
         var newFeatureCount = _feedback.Add(features);
         _agent.PublishFeatures(CollectionsMarshal.AsSpan(features), data.Length);
-        var entry = _corpus.Add(data.ToArray(), features, result.Duration);
+        var entry = _corpus.Add(data.ToArray(), features, _options.Deterministic ? TimeSpan.Zero : result.Duration);
         Corpus.UpdateRarity(entry, EdgeHits);
         _knownCorpusFiles.Add(entry.Id);
         if (isNew)
@@ -1274,7 +1286,7 @@ public sealed class Fuzzer : IDisposable
     }
 
     private bool HasSpliceBudget()
-        => _spliceTicks <= Math.Max(MinimumSpliceTime.TotalSeconds, _stopwatch.Elapsed.TotalSeconds * SpliceBudget) * Stopwatch.Frequency
+        => _spliceCost <= GetBudget(_runStartClock, SpliceBudget, MinimumSpliceTime)
             && _stats.SpliceExecutions <= Math.Max(MinimumSpliceExecutions, _executions * SpliceBudget);
 
     /// <summary>Runs the next queued splice (see <see cref="QueueSpliceInputToState"/>), or a retry that is due.</summary>
@@ -1300,7 +1312,7 @@ public sealed class Fuzzer : IDisposable
         if (next.Sites.Count == 0 || _corpus.Entries.Count < 2)
             return false;
 
-        var start = Stopwatch.GetTimestamp();
+        var start = GetClock();
         var executions = _executions;
         var inputToStateExecutions = _stats.InputToStateExecutions;
         _stage = InputToStateStage;
@@ -1312,7 +1324,7 @@ public sealed class Fuzzer : IDisposable
         {
             // The splices have their own budget: they don't delay input-to-state (the chained replacements)
             _stage = null;
-            _spliceTicks += Stopwatch.GetTimestamp() - start;
+            _spliceCost += GetClock() - start;
             _stats.SpliceExecutions += _executions - executions;
             _stats.InputToStateExecutions = inputToStateExecutions;
         }
@@ -1520,16 +1532,27 @@ public sealed class Fuzzer : IDisposable
         => comparison.Length1 != comparison.Length2 || !comparison.GetOperand1().AsSpan().SequenceEqual(comparison.GetOperand2());
 
     private bool HasMutantInputToStateBudget()
-        => _mutantInputToStateTicks <= GetTimeBudgetTicks(_stopwatch.Elapsed, MutantInputToStateTimeBudget);
+        => _mutantInputToStateCost <= GetBudget(_runStartClock, MutantInputToStateTimeBudget, MinimumTimeBudget);
 
-    private static double GetTimeBudgetTicks(TimeSpan elapsed, double share)
-        => Math.Max(MinimumTimeBudget.TotalSeconds, elapsed.TotalSeconds * share) * Stopwatch.Frequency;
+    /// <summary>
+    /// The clock of the budgets of the stages: <see cref="Stopwatch"/> ticks, or with <see cref="FuzzerOptions.Deterministic"/>
+    /// the executions (and the concolic traces, see <see cref="DeterministicConcolicTraceCost"/>), so the stages run at the
+    /// same points of the run whatever the speed of the machine.
+    /// </summary>
+    private long GetClock() => _options.Deterministic ? _executions + (_stats.ConcolicTraces * DeterministicConcolicTraceCost) : Stopwatch.GetTimestamp();
+
+    /// <summary>The budget of a stage that may use <paramref name="share"/> of the clock since <paramref name="start"/>, and at least <paramref name="minimum"/>.</summary>
+    private double GetBudget(long start, double share, TimeSpan minimum)
+    {
+        var unitsPerSecond = _options.Deterministic ? DeterministicExecutionsPerSecond : Stopwatch.Frequency;
+        return Math.Max(minimum.TotalSeconds * unitsPerSecond, (GetClock() - start) * share);
+    }
 
     /// <summary>Runs some candidates of input-to-state again with the comparison log, and queues them as mutants of <paramref name="depth"/>.</summary>
     private void QueueSecondOrderInputToState(CorpusEntry entry, List<byte[]> candidates, int count, int depth)
     {
         // The chained replacements (from a mutant) are already counted by FuzzOne
-        var start = depth == 1 ? Stopwatch.GetTimestamp() : 0;
+        var start = depth == 1 ? GetClock() : 0;
         try
         {
             QueueSecondOrderInputToStateCore(entry, candidates, count, depth);
@@ -1538,7 +1561,7 @@ public sealed class Fuzzer : IDisposable
         {
             if (depth == 1)
             {
-                _mutantInputToStateTicks += Stopwatch.GetTimestamp() - start;
+                _mutantInputToStateCost += GetClock() - start;
             }
         }
     }
@@ -1651,7 +1674,8 @@ public sealed class Fuzzer : IDisposable
     {
         if (_pendingSolve is { } pending)
         {
-            if (!pending.Task.IsCompleted)
+            // A deterministic run waits for the result: it is applied at the same point of the run
+            if (!pending.Task.IsCompleted && !_options.Deterministic)
                 return false;
 
             _pendingSolve = null;
@@ -1877,7 +1901,7 @@ public sealed class Fuzzer : IDisposable
         if (executions >= Math.Clamp(_lastNewCoverageExecution, AutoConcolicMinimumStallExecutions, AutoConcolicMaximumStallExecutions))
             return string.Create(CultureInfo.InvariantCulture, $"no new coverage in {executions:N0} executions");
 
-        if (executions < AutoConcolicMinimumTimeStallExecutions)
+        if (executions < AutoConcolicMinimumTimeStallExecutions || _options.Deterministic)
             return null;
 
         var stallTime = TimeSpan.FromTicks(Math.Clamp(_lastNewCoverageTime.Ticks, AutoConcolicMinimumStallTime.Ticks, AutoConcolicMaximumStallTime.Ticks));
@@ -1893,10 +1917,10 @@ public sealed class Fuzzer : IDisposable
     /// <summary>Concolic execution started by AutoConcolic keeps to its share of the time (see <see cref="AutoConcolicTimeBudget"/>).</summary>
     private bool HasConcolicBudget()
     {
-        if (_concolicStartTime is not { } start)
+        if (_concolicStartClock is not { } start)
             return true;
 
-        return _concolicTicks <= GetTimeBudgetTicks(_stopwatch.Elapsed - start, AutoConcolicTimeBudget);
+        return _concolicCost <= GetBudget(start, AutoConcolicTimeBudget, MinimumTimeBudget);
     }
 
     /// <summary>Starts concolic execution on the whole corpus, when the coverage stalls (<see cref="FuzzerOptions.AutoConcolic"/>).</summary>
@@ -1920,7 +1944,7 @@ public sealed class Fuzzer : IDisposable
             _concolicQueue.Enqueue(entry);
         }
 
-        _concolicStartTime = _stopwatch.Elapsed;
+        _concolicStartClock = GetClock();
         _stats.ConcolicAutoStarted = true;
         _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic execution: started, {reason} (--no-auto-concolic to disable)"));
     }
@@ -1933,13 +1957,13 @@ public sealed class Fuzzer : IDisposable
     {
         if (_pendingConcolic is { } pending)
         {
-            if (!pending.Task.IsCompleted)
+            if (!pending.Task.IsCompleted && !_options.Deterministic)
                 return false;
 
             _pendingConcolic = null;
-            var start = Stopwatch.GetTimestamp();
+            var start = GetClock();
             ApplyConcolicResult(pending);
-            _concolicTicks += Stopwatch.GetTimestamp() - start;
+            _concolicCost += GetClock() - start;
             return true;
         }
 
@@ -1947,11 +1971,12 @@ public sealed class Fuzzer : IDisposable
             return false;
 
         // The start of the agent (once) is not counted: it would hold back concolic execution for 10 times its duration
-        var traceStart = _concolicAgent is null ? 0 : Stopwatch.GetTimestamp();
+        var agentStarted = _concolicAgent is not null;
+        var traceStart = GetClock();
         StartConcolic(entry);
-        if (traceStart != 0)
+        if (agentStarted)
         {
-            _concolicTicks += Stopwatch.GetTimestamp() - traceStart;
+            _concolicCost += GetClock() - traceStart;
         }
 
         return true;

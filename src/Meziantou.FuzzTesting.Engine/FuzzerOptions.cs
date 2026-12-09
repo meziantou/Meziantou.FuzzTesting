@@ -150,6 +150,17 @@ public sealed class FuzzerOptions
     /// </summary>
     public bool InProcess { get; init; }
 
+    /// <summary>
+    /// Make the run depend only on <see cref="Seed"/> and the target, not on the speed of the machine: the budgets of the
+    /// stages count executions instead of time, the batches have a fixed size, the corpus doesn't prefer the faster
+    /// inputs, the results of the solvers are waited for, and concolic execution starts only when the coverage stalls (in
+    /// executions). Two runs with the same seed and <see cref="MaxExecutions"/> then run the same inputs. Slower: the
+    /// solvers don't run while the fuzzer mutates. A solver query that reaches <see cref="SolverTimeout"/>, an execution
+    /// that reaches <see cref="Timeout"/> and a target that isn't deterministic still make runs differ. Not supported with
+    /// <see cref="Jobs"/> greater than 1.
+    /// </summary>
+    public bool Deterministic { get; init; }
+
     /// <summary>Interval between two loads of the inputs found by the other workers.</summary>
     public TimeSpan CorpusSyncInterval { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -195,6 +206,7 @@ public sealed class FuzzerOptions
             SpinWaitMicroseconds = SpinWaitMicroseconds,
             BatchSize = BatchSize,
             InProcess = InProcess,
+            Deterministic = Deterministic,
             CorpusSyncInterval = CorpusSyncInterval,
             WorkerIndex = index,
         };

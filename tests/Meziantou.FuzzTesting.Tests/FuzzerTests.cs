@@ -506,6 +506,9 @@ public sealed class FuzzerTests : IDisposable
             Seed = 1,
             StopOnFirstCrash = true,
             Instrumentation = new Instrumentation.InstrumentationOptions { InstrumentStates = false },
+
+            // Without concolic execution: it is about the coverage of the mutations
+            AutoConcolic = false,
             Log = options.Log,
         };
 
@@ -745,8 +748,10 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void Checksum_IsFound_ByRepairingTheChecksum()
     {
-        // Input-to-state writes "BUG" in the payload, then a second replacement writes the hash the target computed over it
-        var options = CreateOptions("MutatorTargets.RepairableChecksum", maxExecutions: 50_000);
+        // Input-to-state writes "BUG" in the payload, then a second replacement writes the hash the target computed over it.
+        // The size of the batches depends on the duration of the executions, so the sequence of inputs depends on the load
+        // of the machine: when the first chains miss it (usually found in 1,000 to 10,000 executions), later entries retry.
+        var options = CreateOptions("MutatorTargets.RepairableChecksum", maxExecutions: 200_000);
         options = new FuzzerOptions
         {
             TargetAssemblyPath = options.TargetAssemblyPath,
@@ -767,14 +772,15 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void CoupledEquations_IsFound_WhenTheCoverageStalls()
     {
-        // Concolic execution starts by itself once no new coverage was found in 200,000 executions
+        // Concolic execution starts by itself once no new coverage was found for as many executions as it took to find the
+        // last one (20,000 at least): long before 200,000 executions on this small target
         var options = CreateConcolicOptions(concolic: false);
         options = new FuzzerOptions
         {
             TargetAssemblyPath = options.TargetAssemblyPath,
             TargetName = options.TargetName,
             OutputDirectory = options.OutputDirectory,
-            MaxExecutions = 600_000,
+            MaxExecutions = 150_000,
             MaxTime = options.MaxTime,
             Seed = 1,
             StopOnFirstCrash = true,

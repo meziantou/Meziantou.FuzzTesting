@@ -34,8 +34,9 @@ public sealed class CustomMutatorTests : IDisposable
 
     private static bool IsSigned(ReadOnlySpan<byte> data) => ChecksumMutator.IsSigned(data);
 
-    private FuzzerOptions CreateOptions(string target, long maxExecutions) => new()
+    private FuzzerOptions CreateOptions(string target, long maxExecutions, bool autoConcolic = true) => new()
     {
+        AutoConcolic = autoConcolic,
         TargetAssemblyPath = CopySamples(),
         TargetName = "MutatorTargets." + target,
         OutputDirectory = Path.Combine(_directory, "output"),
@@ -201,7 +202,8 @@ public sealed class CustomMutatorTests : IDisposable
     [Fact]
     public void Fuzzer_WithoutMutator_DoesNotFindTheBug()
     {
-        var result = Fuzzer.Run(CreateOptions(nameof(MutatorTargets.Checksum), maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        // Without concolic execution: it is about the mutations, and the solver could find the checksum
+        var result = Fuzzer.Run(CreateOptions(nameof(MutatorTargets.Checksum), maxExecutions: 100_000, autoConcolic: false), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
         Assert.Empty(result.Crashes);
     }

@@ -88,7 +88,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
 | `--no-states` | Don't use the transitions of the state variables (fields and locals of an enum type), nor the values of the counters (`int` locals incremented by one), as coverage. |
 | `--no-solver` | Don't solve the comparisons that mutations can't flip. |
 | `--solver` | `Auto` (default: built-in, then Z3 when it can be loaded, see [Requirements](../README.md#requirements)), `BuiltIn` or `Z3`. |
-| `--no-auto-concolic` | Don't start concolic execution when the coverage stalls (no new coverage in 200,000 executions, or in 2 minutes). See [Concolic execution](how-it-works.md#concolic-execution). |
+| `--no-auto-concolic` | Don't start concolic execution when the coverage stalls (no new edge for as many executions, or as long, as it took to find the last one: 20,000 to 200,000 executions, 10 seconds to 2 minutes), or at a quarter of `--max-time`. See [Concolic execution](how-it-works.md#concolic-execution). |
 | `--concolic` | Also explore the corpus inputs with concolic execution from the start (it also starts by itself when the coverage stalls): the target is instrumented a second time to track how integer values derive from the input, and the solver negates the branches of each path. Slower; finds conditions that depend on several fields (`a + b == c && a - b == d`). Requires the solver. |
 | `--jobs`, `-j` | Number of workers fuzzing in parallel. They share the corpus directory. Default: 1. `0` starts one worker per core. |
 | `--batch-size` | Maximum number of inputs the agent runs in one round trip (default: 64, at most 4096; `1` disables batches). Batches are smaller for slow targets, so a batch runs for about 1 ms. |

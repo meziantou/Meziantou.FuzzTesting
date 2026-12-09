@@ -49,6 +49,10 @@ public sealed class Fuzzer : IDisposable
     // are slower than a batch of mutations by an order of magnitude, and a share of the executions doesn't limit their cost.
     private static readonly double MutantInputToStateTimeBudget = double.TryParse(Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_MUTANT_I2S_TIME"), System.Globalization.CultureInfo.InvariantCulture, out var budget) ? budget : 0.15;
 
+    // The time budgets (input-to-state on mutants, AutoConcolic) allow at least this duration: a short run doesn't depend
+    // on the load of the machine
+    private static readonly TimeSpan MinimumTimeBudget = TimeSpan.FromSeconds(2);
+
     // After input-to-state on a corpus entry, this number of its candidates that found nothing run again with the
     // comparison log, and are queued as mutants: a second replacement can then satisfy a check that depends on the first
     // one, like a checksum over a field the first replacement changed (the repair of RedQueen)
@@ -60,11 +64,20 @@ public sealed class Fuzzer : IDisposable
     private const int HigherOrderInputToStateCandidates = 4;
     private const long SolverCheckInterval = 1_000;
 
-    // AutoConcolic: the coverage stalls after this number of executions, or this duration (with a minimum of executions),
-    // without new coverage
-    private const long AutoConcolicStallExecutions = 200_000;
-    private const long AutoConcolicMinimumStallExecutions = 1_000;
-    private static readonly TimeSpan AutoConcolicStallTime = TimeSpan.FromMinutes(2);
+    // AutoConcolic: the coverage stalls when no new edge was found for as many executions (or as long) as it took to find
+    // the last one, between these bounds. The mutations of a small target find its edges in a few thousand executions:
+    // waiting 200,000 executions after them only delays the solver. With a maximum duration, concolic execution also
+    // starts at this share of the run, when the coverage still grows slowly (new hit counts), so a short run uses it too.
+    private const long AutoConcolicMinimumStallExecutions = 20_000;
+    private const long AutoConcolicMaximumStallExecutions = 200_000;
+    private const long AutoConcolicMinimumTimeStallExecutions = 1_000;
+    private static readonly TimeSpan AutoConcolicMinimumStallTime = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AutoConcolicMaximumStallTime = TimeSpan.FromMinutes(2);
+    private const double AutoConcolicMaxTimeShare = 0.25;
+
+    // Concolic execution started by AutoConcolic gets at most this share of the time of the fuzzing loop (the symbolic
+    // runs and the solutions; the solver runs on another thread), counted from its start
+    private const double AutoConcolicTimeBudget = 0.1;
     private const string InputToStateStage = "I2S";
     private const string SolverStage = "SOLVE";
     private const string ConcolicStage = "CONCOLIC";
@@ -142,6 +155,10 @@ public sealed class Fuzzer : IDisposable
     private AgentProcess? _concolicAgent;
     private readonly Queue<CorpusEntry> _concolicQueue = new();
     private PendingConcolic? _pendingConcolic;
+
+    // AutoConcolic: when concolic execution started, and the time the fuzzing loop spent on it (Stopwatch ticks)
+    private TimeSpan? _concolicStartTime;
+    private long _concolicTicks;
     private readonly string? _concolicWarning;
     private InstrumentedTarget? _instrumentedTarget;
     private InstrumentedTarget? _concolicTarget;
@@ -703,9 +720,9 @@ public sealed class Fuzzer : IDisposable
             return;
         }
 
-        if (_autoConcolic is not null && IsCoverageStalled())
+        if (_autoConcolic is not null && GetAutoConcolicStartReason() is { } reason)
         {
-            StartAutoConcolic();
+            StartAutoConcolic(reason);
         }
 
         if (_concolicExplorer is not null && RunConcolic())
@@ -1167,7 +1184,10 @@ public sealed class Fuzzer : IDisposable
     }
 
     private bool HasMutantInputToStateBudget()
-        => _mutantInputToStateTicks <= _stopwatch.Elapsed.TotalSeconds * Stopwatch.Frequency * MutantInputToStateTimeBudget;
+        => _mutantInputToStateTicks <= GetTimeBudgetTicks(_stopwatch.Elapsed, MutantInputToStateTimeBudget);
+
+    private static double GetTimeBudgetTicks(TimeSpan elapsed, double share)
+        => Math.Max(MinimumTimeBudget.TotalSeconds, elapsed.TotalSeconds * share) * Stopwatch.Frequency;
 
     /// <summary>Runs some candidates of input-to-state again with the comparison log, and queues them as mutants of <paramref name="depth"/>.</summary>
     private void QueueSecondOrderInputToState(CorpusEntry entry, List<byte[]> candidates, int count, int depth)
@@ -1490,18 +1510,40 @@ public sealed class Fuzzer : IDisposable
     }
 
     /// <summary>
-    /// Runs the inputs found by the pending concolic query, or traces the next corpus entry and starts solving its
-    /// branches in the background. Returns <see langword="false"/> when there is nothing to do.
+    /// Returns why concolic execution starts now (<see cref="FuzzerOptions.AutoConcolic"/>): the coverage stalls, or a
+    /// quarter of the maximum duration has passed. <see langword="null"/> when it doesn't start yet.
     /// </summary>
-    private bool IsCoverageStalled()
+    private string? GetAutoConcolicStartReason()
     {
+        var elapsed = _stopwatch.Elapsed;
         var executions = _executions - _lastNewCoverageExecution;
-        return executions >= AutoConcolicStallExecutions
-            || (executions >= AutoConcolicMinimumStallExecutions && _stopwatch.Elapsed - _lastNewCoverageTime >= AutoConcolicStallTime);
+        if (executions >= Math.Clamp(_lastNewCoverageExecution, AutoConcolicMinimumStallExecutions, AutoConcolicMaximumStallExecutions))
+            return string.Create(CultureInfo.InvariantCulture, $"no new coverage in {executions:N0} executions");
+
+        if (executions < AutoConcolicMinimumTimeStallExecutions)
+            return null;
+
+        var stallTime = TimeSpan.FromTicks(Math.Clamp(_lastNewCoverageTime.Ticks, AutoConcolicMinimumStallTime.Ticks, AutoConcolicMaximumStallTime.Ticks));
+        if (elapsed - _lastNewCoverageTime >= stallTime)
+            return string.Create(CultureInfo.InvariantCulture, $"no new coverage in {(elapsed - _lastNewCoverageTime).TotalSeconds:N0} seconds");
+
+        if (_options.MaxTime is { } maxTime && elapsed >= maxTime * AutoConcolicMaxTimeShare)
+            return "a quarter of --max-time has passed";
+
+        return null;
+    }
+
+    /// <summary>Concolic execution started by AutoConcolic keeps to its share of the time (see <see cref="AutoConcolicTimeBudget"/>).</summary>
+    private bool HasConcolicBudget()
+    {
+        if (_concolicStartTime is not { } start)
+            return true;
+
+        return _concolicTicks <= GetTimeBudgetTicks(_stopwatch.Elapsed - start, AutoConcolicTimeBudget);
     }
 
     /// <summary>Starts concolic execution on the whole corpus, when the coverage stalls (<see cref="FuzzerOptions.AutoConcolic"/>).</summary>
-    private void StartAutoConcolic()
+    private void StartAutoConcolic(string reason)
     {
         var (targetPath, agentOptions) = _autoConcolic!.Value;
         _autoConcolic = null;
@@ -1521,10 +1563,15 @@ public sealed class Fuzzer : IDisposable
             _concolicQueue.Enqueue(entry);
         }
 
+        _concolicStartTime = _stopwatch.Elapsed;
         _stats.ConcolicAutoStarted = true;
-        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic execution: started, no new coverage in {_executions - _lastNewCoverageExecution:N0} executions (--no-auto-concolic to disable)"));
+        _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Concolic execution: started, {reason} (--no-auto-concolic to disable)"));
     }
 
+    /// <summary>
+    /// Runs the inputs found by the pending concolic query, or traces the next corpus entry and starts solving its
+    /// branches in the background. Returns <see langword="false"/> when there is nothing to do.
+    /// </summary>
     private bool RunConcolic()
     {
         if (_pendingConcolic is { } pending)
@@ -1533,14 +1580,23 @@ public sealed class Fuzzer : IDisposable
                 return false;
 
             _pendingConcolic = null;
+            var start = Stopwatch.GetTimestamp();
             ApplyConcolicResult(pending);
+            _concolicTicks += Stopwatch.GetTimestamp() - start;
             return true;
         }
 
-        if (!_concolicQueue.TryDequeue(out var entry))
+        if (!HasConcolicBudget() || !_concolicQueue.TryDequeue(out var entry))
             return false;
 
+        // The start of the agent (once) is not counted: it would hold back concolic execution for 10 times its duration
+        var traceStart = _concolicAgent is null ? 0 : Stopwatch.GetTimestamp();
         StartConcolic(entry);
+        if (traceStart != 0)
+        {
+            _concolicTicks += Stopwatch.GetTimestamp() - traceStart;
+        }
+
         return true;
     }
 

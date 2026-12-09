@@ -196,7 +196,7 @@ public sealed class CorpusTests : IDisposable
     [Fact]
     public void Choose_PrefersFavoredEntries()
     {
-        var corpus = new Corpus(directory: null);
+        var corpus = new Corpus(directory: null) { UniformShare = 0 };
         var favored = corpus.Add([1], [8, 16, 24, 32], TimeSpan.Zero);
         corpus.Add([1, 2, 3, 4, 5, 6, 7, 8], [8], TimeSpan.Zero); // Owns nothing
         var random = new Random(0);
@@ -208,6 +208,25 @@ public sealed class CorpusTests : IDisposable
         }
 
         Assert.True(count > 700, $"Favored entry chosen {count} times");
+    }
+
+    [Fact]
+    public void Choose_IgnoresTheWeights_ForTheUniformShare()
+    {
+        // Half of the choices are uniform by default: an entry the weights neglect is still chosen about a quarter of the
+        // time out of two entries
+        var corpus = new Corpus(directory: null);
+        Assert.Equal(Corpus.DefaultUniformShare, corpus.UniformShare);
+        var favored = corpus.Add([1], [8, 16, 24, 32], TimeSpan.Zero);
+        var neglected = corpus.Add([1, 2, 3, 4, 5, 6, 7, 8], [8], TimeSpan.Zero); // Owns nothing
+        var random = new Random(0);
+        for (var i = 0; i < 10_000; i++)
+        {
+            corpus.Choose(random);
+        }
+
+        Assert.InRange(neglected.TimesChosen, 2_000, 3_500);
+        Assert.Equal(10_000, favored.TimesChosen + neglected.TimesChosen);
     }
 
     [Fact]
@@ -235,7 +254,7 @@ public sealed class CorpusTests : IDisposable
     [Fact]
     public void EntriesReachingRareEdges_AreChosenMoreOften()
     {
-        var corpus = new Corpus(directory: null);
+        var corpus = new Corpus(directory: null) { UniformShare = 0 };
         var common = corpus.Add([1], [10 << 3, 20 << 3], TimeSpan.FromMilliseconds(1));
         var rare = corpus.Add([2], [10 << 3, 30 << 3], TimeSpan.FromMilliseconds(1));
         var hits = new uint[64];

@@ -73,6 +73,20 @@ public sealed class Corpus
         _ => RarityMode.Sqrt,
     };
 
+    /// <summary>The default of <see cref="UniformShare"/>.</summary>
+    internal const double DefaultUniformShare = 0.5;
+
+    // The environment variable MEZIANTOU_FUZZ_CORPUS_UNIFORM (between 0 and 1) replaces the default, to compare it with
+    // the benchmark
+    private static readonly double ConfiguredUniformShare = double.TryParse(Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_CORPUS_UNIFORM"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var share) ? Math.Clamp(share, 0, 1) : DefaultUniformShare;
+
+    /// <summary>
+    /// The share of the choices of <see cref="Choose"/> that ignores the weights, so the entries the weights neglect (the
+    /// seeds, whose edges are common) are still mutated: a bug a few mutations away from a seed, behind no branch of its
+    /// own, is found sooner.
+    /// </summary>
+    internal double UniformShare { get; set; } = ConfiguredUniformShare;
+
     public Corpus(string? directory)
         : this(directory, writeInBackground: false)
     {
@@ -245,7 +259,10 @@ public sealed class Corpus
         }
     }
 
-    /// <summary>Chooses an entry to mutate. Favored, small, fast and productive entries are chosen more often.</summary>
+    /// <summary>
+    /// Chooses an entry to mutate: uniformly for a share of the choices (<see cref="UniformShare"/>), otherwise favored,
+    /// small, fast and productive entries are chosen more often.
+    /// </summary>
     public CorpusEntry Choose(Random random)
     {
         if (_entries.Count == 0)
@@ -256,11 +273,19 @@ public sealed class Corpus
             ComputeWeights();
         }
 
-        var total = _weights[^1];
-        var value = random.NextDouble() * total;
-        var index = Array.BinarySearch(_weights, value);
-        if (index < 0)
-            index = ~index;
+        int index;
+        if (UniformShare > 0 && random.NextDouble() < UniformShare)
+        {
+            index = random.Next(_entries.Count);
+        }
+        else
+        {
+            var total = _weights[^1];
+            var value = random.NextDouble() * total;
+            index = Array.BinarySearch(_weights, value);
+            if (index < 0)
+                index = ~index;
+        }
 
         var entry = _entries[Math.Min(index, _entries.Count - 1)];
         entry.TimesChosen++;

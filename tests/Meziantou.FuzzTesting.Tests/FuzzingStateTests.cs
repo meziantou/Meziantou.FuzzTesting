@@ -213,10 +213,10 @@ public sealed class CorpusTests : IDisposable
     [Fact]
     public void Choose_IgnoresTheWeights_ForTheUniformShare()
     {
-        // Half of the choices are uniform by default: an entry the weights neglect is still chosen about a quarter of the
-        // time out of two entries
-        var corpus = new Corpus(directory: null);
-        Assert.Equal(Corpus.DefaultUniformShare, corpus.UniformShare);
+        // With half of the choices uniform, an entry the weights neglect is still chosen about a quarter of the time out of
+        // two entries
+        Assert.Equal(0, Corpus.DefaultUniformShare);
+        var corpus = new Corpus(directory: null) { UniformShare = 0.5 };
         var favored = corpus.Add([1], [8, 16, 24, 32], TimeSpan.Zero);
         var neglected = corpus.Add([1, 2, 3, 4, 5, 6, 7, 8], [8], TimeSpan.Zero); // Owns nothing
         var random = new Random(0);

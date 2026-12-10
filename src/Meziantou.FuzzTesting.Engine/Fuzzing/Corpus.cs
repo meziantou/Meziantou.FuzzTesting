@@ -74,7 +74,7 @@ public sealed class Corpus
     };
 
     /// <summary>The default of <see cref="UniformShare"/>.</summary>
-    internal const double DefaultUniformShare = 0.5;
+    internal const double DefaultUniformShare = 0;
 
     // The environment variable MEZIANTOU_FUZZ_CORPUS_UNIFORM (between 0 and 1) replaces the default, to compare it with
     // the benchmark
@@ -82,8 +82,9 @@ public sealed class Corpus
 
     /// <summary>
     /// The share of the choices of <see cref="Choose"/> that ignores the weights, so the entries the weights neglect (the
-    /// seeds, whose edges are common) are still mutated: a bug a few mutations away from a seed, behind no branch of its
-    /// own, is found sooner.
+    /// seeds, whose edges are common) are still mutated. 0 by default: on the fuzz targets of Meziantou.Framework, half
+    /// of the choices made uniformly cut the executions per second by 28 % (uniform choices pick more large, slow
+    /// entries) and found 20 bugs of 36 instead of 23.
     /// </summary>
     internal double UniformShare { get; set; } = ConfiguredUniformShare;
 

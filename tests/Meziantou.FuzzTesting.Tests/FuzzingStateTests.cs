@@ -416,6 +416,30 @@ public sealed class WordDictionaryTests
     }
 
     [Fact]
+    public void Escape_PrintableAsciiAsIs_OtherBytesEscaped()
+    {
+        Assert.Equal("a b\\\"\\\\c\\x0A\\xFF\\x00~", WordDictionary.Escape("a b\"\\c\n"u8.ToArray().Concat(new byte[] { 0xFF, 0, (byte)'~' }).ToArray()));
+    }
+
+    [Fact]
+    public void ParseWord_ReadsWhatEscapeWrites()
+    {
+        var all = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        Assert.Equal(all, WordDictionary.ParseWord(WordDictionary.Escape(all)));
+        Assert.Equal("é"u8.ToArray(), WordDictionary.ParseWord(WordDictionary.Escape("é"u8)));
+
+        // The same format as the entries of a dictionary file
+        Assert.Equal(all, Assert.Single(WordDictionary.Parse("\"" + WordDictionary.Escape(all) + "\"")));
+    }
+
+    [Fact]
+    public void ParseWord_Invalid_Throws()
+    {
+        var ex = Assert.Throws<FormatException>(() => WordDictionary.ParseWord("a\\q"));
+        Assert.Contains("in 'a\\q'", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Add_RejectsDuplicatesEmptyAndLongWords()
     {
         var dictionary = new WordDictionary(10);

@@ -131,4 +131,5 @@ public sealed class FuzzerStats
 
 [JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(FuzzerStats))]
+[JsonSerializable(typeof(Fuzzing.FuzzerState))]
 internal sealed partial class FuzzerJsonContext : JsonSerializerContext;

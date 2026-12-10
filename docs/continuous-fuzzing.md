@@ -4,15 +4,15 @@ Fuzzing finds more bugs the longer it runs, but a CI job is short. Run the fuzze
 
 ## How a run resumes
 
-The progress of the fuzzer is its corpus: the inputs that reached new code. `dotnet fuzz run` loads the inputs of the corpus directory at startup, runs them to rebuild the coverage, and adds the new interesting inputs to the same directory. So resuming a session is only a matter of restoring the corpus directory before the run and saving it after:
+The progress of the fuzzer is its corpus: the inputs that reached new code. `dotnet fuzz run` loads the inputs of the corpus directory at startup, runs them to rebuild the coverage, and adds the new interesting inputs to the same directory. It also saves what it learned besides the corpus in `fuzzer-state.json`, in its output directory, and the next run starts from it: the current maximum length of the inputs (`lim`), the operands of the recent comparisons and the dictionary words that found new coverage. So resuming a session is only a matter of restoring the corpus directory and the state before the run and saving them after:
 
-1. Download the corpus saved by the previous run (a workflow artifact).
-2. Fuzz for a fixed time with `--max-time`, using this directory as `--corpus`.
-3. Minimize the corpus with `cmin`, so it doesn't grow forever, and upload it as an artifact for the next run, even when a crash was found.
+1. Download the corpus and the state saved by the previous run (a workflow artifact).
+2. Fuzz for a fixed time with `--max-time`, with this corpus and state in the output directory.
+3. Minimize the corpus with `cmin`, so it doesn't grow forever, and upload it with the state as an artifact for the next run, even when a crash was found.
 
 The seed inputs of the project (`Corpus/<Type.Method>/`, `Regressions/<Type.Method>/` and the `[FuzzSeed]` values) are always loaded too: they come from the repository, not from the artifact.
 
-What is not kept between runs: the dictionaries learned from the comparisons, the current maximum length (`lim` restarts at the size of the largest input of the corpus), the statistics and the random seed. They are rebuilt quickly from the corpus.
+The state matters most for the length: without it, `lim` restarts at the size of the largest corpus input, often much shorter than the limit reached before (`cmin` and the smaller inputs with the same coverage remove the large ones), and it takes minutes to grow back on a slow target. What is not kept between runs: the statistics, the number of times each corpus entry was chosen and the inputs it found (for its weight), the success rates of the mutators and the random seed. They are rebuilt quickly from the corpus.
 
 ## Workflow
 
@@ -64,22 +64,29 @@ jobs:
       - name: Restore the dotnet fuzz tool
         run: dotnet tool restore
 
-      # The most recent corpus of this target uploaded by a run of the default branch.
+      # The most recent corpus and state of this target uploaded by a run of the default branch.
       # The first run finds nothing and starts from the seeds of the project.
       - name: Download the corpus of the previous run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$FUZZ_OUTPUT/corpus"
+          mkdir -p "$FUZZ_OUTPUT"
           id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$ARTIFACT_NAME&per_page=100" \
             --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "${{ github.event.repository.default_branch }}")] | sort_by(.created_at) | last | .id // empty')
           if [ -z "$id" ]; then
             echo "No previous corpus: starting from the seeds"
             exit 0
           fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > corpus.zip
-          unzip -q corpus.zip -d "$FUZZ_OUTPUT/corpus"
-          rm corpus.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > previous.zip
+          unzip -q previous.zip -d previous
+          rm previous.zip
+          if [ -d previous/corpus ]; then
+            # corpus/ and fuzzer-state.json (the maximum length and the dictionaries of the fuzzer)
+            mv previous/* "$FUZZ_OUTPUT/"
+          else
+            # An artifact of an older version of this workflow: the inputs only
+            mv previous "$FUZZ_OUTPUT/corpus"
+          fi
           echo "Restored $(ls "$FUZZ_OUTPUT/corpus" | wc -l) input(s) from artifact $id"
 
       - name: Fuzz
@@ -94,13 +101,15 @@ jobs:
           --ignore-known-crashes
 
       # Keep only the inputs needed for the coverage, so the corpus (and the startup of the next run) stays small.
-      # If cmin fails, save the corpus as is.
+      # If cmin fails, save the corpus as is. The state of the fuzzer goes with it.
       - name: Minimize the corpus
         if: ${{ !cancelled() }}
         run: |
+          mkdir -p "$FUZZ_OUTPUT/next"
           dotnet fuzz cmin --project "$FUZZ_PROJECT" --target "${{ matrix.target }}" --no-build \
-            "$FUZZ_OUTPUT/corpus" -o "$FUZZ_OUTPUT/corpus-min" \
-            || { rm -rf "$FUZZ_OUTPUT/corpus-min"; cp -r "$FUZZ_OUTPUT/corpus" "$FUZZ_OUTPUT/corpus-min"; }
+            "$FUZZ_OUTPUT/corpus" -o "$FUZZ_OUTPUT/next/corpus" \
+            || { rm -rf "$FUZZ_OUTPUT/next/corpus"; cp -r "$FUZZ_OUTPUT/corpus" "$FUZZ_OUTPUT/next/corpus"; }
+          if [ -f "$FUZZ_OUTPUT/fuzzer-state.json" ]; then cp "$FUZZ_OUTPUT/fuzzer-state.json" "$FUZZ_OUTPUT/next/"; fi
 
       # Saved even when the fuzzer found a crash (the job fails), so the next run doesn't lose the progress
       - name: Upload the corpus
@@ -108,7 +117,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ARTIFACT_NAME }}
-          path: ${{ env.FUZZ_OUTPUT }}/corpus-min/
+          path: ${{ env.FUZZ_OUTPUT }}/next/
           retention-days: 30
           include-hidden-files: false
 

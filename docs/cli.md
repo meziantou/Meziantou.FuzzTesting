@@ -61,7 +61,7 @@ dotnet fuzz list -p tests/MyLib.Fuzzing
 
 Fuzzes a target until it crashes, or until `--max-time` or `--runs`.
 
-A run resumes from the inputs of its corpus directory: to fuzz a little at a time (e.g. every night on CI), keep this directory between the runs. See [Continuous fuzzing with GitHub Actions](continuous-fuzzing.md).
+A run resumes from the inputs of its corpus directory, and from `fuzzer-state.json` in its output directory: the current maximum length (`lim`), the operands of the recent comparisons and the dictionary words that found new coverage, saved when the run stops (also on Ctrl+C or a crash; with `-j`, the merged state of the workers). The run prints `INFO: State: <path> (lim: …, … word(s))`, or why the file is ignored: missing, or saved by another target. Without it, a run starts again from the length of the largest corpus input, which can be much shorter than the limit reached before: the large seeds are often replaced by smaller inputs with the same coverage. To fuzz a little at a time (e.g. every night on CI), keep both between the runs. See [Continuous fuzzing with GitHub Actions](continuous-fuzzing.md).
 
 ```shell
 dotnet fuzz run -t ParseHeader --max-time 10m
@@ -108,6 +108,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
     exception-1ad427114a7b521f      The input
     exception-1ad427114a7b521f.txt  The crash: kind, message, stack trace
   fuzzer-stats.json            Executions, coverage, corpus, crashes... (fuzzer-stats-<n>.json for the workers of -j)
+  fuzzer-state.json            What the run learned besides the corpus, for the next run: maximum length and dictionaries
   .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j), in-process.shm with --in-process
   .work-concolic/              Shared memory and logs of the concolic agent (with --concolic)
 ```

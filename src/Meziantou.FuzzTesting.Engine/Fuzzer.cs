@@ -126,6 +126,7 @@ public sealed class Fuzzer : IDisposable
     private readonly string _corpusDirectory;
     private readonly string _crashDirectory;
     private readonly string _statsPath;
+    private readonly string _statePath;
     private readonly IFuzzExecutor _agent;
     private readonly AgentProcess? _batchAgent;
     private readonly int _maxBatchSize;
@@ -226,6 +227,7 @@ public sealed class Fuzzer : IDisposable
         _corpusDirectory = Path.GetFullPath(options.CorpusDirectory ?? Path.Combine(_outputDirectory, "corpus"));
         _crashDirectory = Path.GetFullPath(options.CrashDirectory ?? Path.Combine(_outputDirectory, "crashes"));
         _statsPath = Path.Combine(_outputDirectory, options.WorkerIndex == 0 ? "fuzzer-stats.json" : string.Create(CultureInfo.InvariantCulture, $"fuzzer-stats-{options.WorkerIndex}.json"));
+        _statePath = Path.Combine(_outputDirectory, FuzzerState.FileName);
         Directory.CreateDirectory(_outputDirectory);
         if (options.OutputDirectory is null)
         {
@@ -444,8 +446,14 @@ public sealed class Fuzzer : IDisposable
             HandleCrash(recovered, CrashAnalyzer.FromException(CrashKind.UnexpectedExit, exceptionType: null, "The process ended during this input (in-process session: stack overflow, FailFast, native crash, or the process was killed)", stackTrace: null));
         }
 
+        // What the previous runs learned besides the corpus: the dictionaries before the seeds run, and the length once the
+        // largest corpus input is known
+        var state = FuzzerState.Load(_statePath, _agent.TargetInfo.FullName, out var stateDescription);
+        _log("INFO: State: " + _statePath + " (" + stateDescription + ")");
+        state?.Apply(_dispatcher.Context);
+
         LoadSeeds();
-        _currentMaxLength = Math.Clamp(Math.Max(4, _corpus.MaxEntrySize), 1, _maxLength);
+        _currentMaxLength = Math.Clamp(Math.Max(Math.Max(4, _corpus.MaxEntrySize), state?.CurrentMaxLength ?? 0), 1, _maxLength);
         PrintStatus("INITED");
         if (_feedback.EdgeCount == 0 && _crashes.TotalCount < _executions)
         {
@@ -495,6 +503,13 @@ public sealed class Fuzzer : IDisposable
         _log("INFO: Stopped: " + stopReason + ", " + _crashes.Crashes.Count.ToString(CultureInfo.InvariantCulture) + " unique crash(es)" + (knownCrashCount > 0 ? string.Create(CultureInfo.InvariantCulture, $" ({knownCrashCount} known, from Regressions/)") : ""));
         _corpus.Flush();
         WriteStats();
+
+        // The workers of -j share the file: ParallelFuzzer saves their merged state
+        if (_options.Jobs <= 1)
+        {
+            SaveState(GetState(), _statePath, _log);
+        }
+
         return new FuzzerResult
         {
             StopReason = stopReason,
@@ -2318,6 +2333,21 @@ public sealed class Fuzzer : IDisposable
         _stats.CmpDictionarySize = _dispatcher.Context.CmpDictionary.Count;
         _stats.PersistentAutoDictionarySize = _dispatcher.Context.PersistentAutoDictionary.Count;
         _stats.InputToStateNewInputs = _stageNewInputs;
+    }
+
+    /// <summary>What this run learned besides the corpus, for the next run (see <see cref="FuzzerState"/>).</summary>
+    internal FuzzerState GetState() => FuzzerState.Create(_agent.TargetInfo.FullName, _currentMaxLength, _dispatcher.Context);
+
+    internal static void SaveState(FuzzerState state, string path, Action<string> log)
+    {
+        try
+        {
+            state.Save(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log("WARNING: The state of the run can't be saved for the next one (" + path + "): " + ex.Message);
+        }
     }
 
     private void WriteStats()

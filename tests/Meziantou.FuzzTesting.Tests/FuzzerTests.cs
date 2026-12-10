@@ -1,5 +1,7 @@
+using System.Globalization;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Samples.Targets;
 
 namespace Meziantou.FuzzTesting.Tests;
@@ -823,6 +825,59 @@ public sealed class FuzzerTests : IDisposable
         Assert.Equal(first.Stats.CorpusSize, second.Stats.CorpusSize);
 
         string[] GetCorpus(string name) => [.. Directory.GetFiles(Path.Combine(_directory, name, "corpus")).Select(Path.GetFileName).Order(StringComparer.Ordinal)!];
+    }
+
+    [Fact]
+    public void State_IsSaved_AndLoadedByTheNextRun()
+    {
+        // The comparisons of the target fill the comparison dictionary
+        var first = Fuzzer.Run(CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 20_000, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
+        var statePath = Path.Combine(first.OutputDirectory, FuzzerState.FileName);
+        var saved = FuzzerState.Load(statePath, "Samples.Targets.FuzzingTargets.SectionSettings", out _);
+        Assert.NotNull(saved);
+        Assert.Equal(first.Stats.CurrentMaxLength, saved.CurrentMaxLength);
+        Assert.NotEmpty(saved.CmpDictionary);
+
+        // A length larger than the corpus inputs, as after a long run on a slow target
+        saved.CurrentMaxLength = 777;
+        saved.Save(statePath);
+        lock (_log)
+        {
+            _log.Clear();
+        }
+
+        var second = Fuzzer.Run(CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 1_000, stopOnFirstCrash: false), TestContext.Current.CancellationToken);
+
+        Assert.Contains(string.Create(CultureInfo.InvariantCulture, $"INFO: State: {statePath} (lim: 777, {saved.CmpDictionary.Count} comparison word(s), {saved.AutoDictionary.Count} auto dictionary word(s))"), _log);
+        Assert.Contains(_log, line => line.Contains("\tINITED ", StringComparison.Ordinal) && line.Contains(" lim: 777 ", StringComparison.Ordinal));
+        Assert.True(second.Stats.CmpDictionarySize >= saved.CmpDictionary.Count);
+        Assert.True(second.Stats.CurrentMaxLength >= 777);
+    }
+
+    [Fact]
+    public void State_OfTheWorkers_IsMerged()
+    {
+        var template = CreateOptions("FuzzingTargets.SectionSettings");
+        var result = Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = template.TargetAssemblyPath,
+            TargetName = template.TargetName,
+            OutputDirectory = template.OutputDirectory,
+            MaxExecutions = 20_000,
+            MaxTime = template.MaxTime,
+            Seed = 1,
+            StopOnFirstCrash = false,
+            Jobs = 2,
+            Log = template.Log,
+        }, TestContext.Current.CancellationToken);
+
+        var saved = FuzzerState.Load(Path.Combine(result.OutputDirectory, FuzzerState.FileName), "Samples.Targets.FuzzingTargets.SectionSettings", out _);
+        Assert.NotNull(saved);
+        Assert.Equal(result.Stats.CurrentMaxLength, saved.CurrentMaxLength);
+        Assert.NotEmpty(saved.CmpDictionary);
+
+        // Both workers loaded the state of no previous run
+        Assert.Equal(2, _log.Count(line => line.EndsWith(FuzzerState.FileName + " (not found)", StringComparison.Ordinal)));
     }
 
     [Fact]

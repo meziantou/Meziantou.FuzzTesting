@@ -75,13 +75,38 @@ public sealed class WordDictionary
             if (start < 0 || line[^1] != '"' || start == line.Length - 1)
                 throw new FormatException($"Invalid dictionary entry at line {lineNumber}: {line}");
 
-            result.Add(Unescape(line[(start + 1)..^1], lineNumber));
+            result.Add(Unescape(line[(start + 1)..^1], string.Create(CultureInfo.InvariantCulture, $"at line {lineNumber}")));
         }
 
         return result;
     }
 
-    private static byte[] Unescape(string value, int lineNumber)
+    /// <summary>
+    /// Formats a word as the value of a dictionary entry, without the quotes: the printable ASCII characters as they are,
+    /// <c>\\</c>, <c>\"</c>, and <c>\xHH</c> for the other bytes. <see cref="ParseWord"/> reads it back.
+    /// </summary>
+    public static string Escape(ReadOnlySpan<byte> word)
+    {
+        var sb = new StringBuilder(word.Length);
+        foreach (var b in word)
+        {
+            switch (b)
+            {
+                case (byte)'\\': sb.Append(@"\\"); break;
+                case (byte)'"': sb.Append("\\\""); break;
+                case >= 0x20 and < 0x7F: sb.Append((char)b); break;
+                default: sb.Append(CultureInfo.InvariantCulture, $"\\x{b:X2}"); break;
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Parses the value of a dictionary entry, without the quotes (see <see cref="Escape"/>).</summary>
+    /// <exception cref="FormatException">The value has an invalid escape.</exception>
+    public static byte[] ParseWord(string value) => Unescape(value, "in '" + value + "'");
+
+    private static byte[] Unescape(string value, string location)
     {
         var bytes = new List<byte>(value.Length);
         for (var i = 0; i < value.Length; i++)
@@ -97,7 +122,7 @@ public sealed class WordDictionary
             }
 
             if (i + 1 >= value.Length)
-                throw new FormatException($"Invalid escape at line {lineNumber}");
+                throw new FormatException($"Invalid escape {location}");
 
             var next = value[++i];
             switch (next)
@@ -109,13 +134,13 @@ public sealed class WordDictionary
                 case 't': bytes.Add((byte)'\t'); break;
                 case 'x':
                     if (i + 2 >= value.Length || !byte.TryParse(value.AsSpan(i + 1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b))
-                        throw new FormatException($"Invalid \\x escape at line {lineNumber}");
+                        throw new FormatException($"Invalid \\x escape {location}");
 
                     bytes.Add(b);
                     i += 2;
                     break;
                 default:
-                    throw new FormatException($"Invalid escape '\\{next}' at line {lineNumber}");
+                    throw new FormatException($"Invalid escape '\\{next}' {location}");
             }
         }
 

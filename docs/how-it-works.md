@@ -77,7 +77,7 @@ The map ends with 16 KiB of **extra features**, interesting in the same way as t
 
 Only new edges count as new coverage for the length control and the start of concolic execution: the value profile finds extra features for a long time without reaching new code.
 
-The maximum length starts small and grows when no new input is found for a while, like libFuzzer's `-len_control`: short inputs are faster and easier to explore.
+The maximum length starts small and grows when no new input is found for a while, like libFuzzer's `-len_control`: short inputs are faster and easier to explore. It is saved in `fuzzer-state.json` with the comparison and auto dictionaries, and the next run in the same output directory starts from it: the length of the largest corpus input is often much shorter (on a YAML target of Meziantou.Framework, 51 bytes instead of the 247 reached in 3 minutes), because the large seeds were replaced by smaller inputs with the same coverage.
 
 ## Mutations
 

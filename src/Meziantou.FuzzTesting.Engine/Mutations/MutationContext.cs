@@ -19,7 +19,9 @@ public sealed class MutationContext
     public WordDictionary ManualDictionary { get; } = new(maxCount: 100_000);
 
     /// <summary>Operands of comparisons recorded by the cmp log on recent executions (libFuzzer's "table of recent compares").</summary>
-    public WordDictionary CmpDictionary { get; } = new(maxCount: 1024);
+    public WordDictionary CmpDictionary { get; } = new(maxCount: CmpDictionaryCapacity);
+
+    public const int CmpDictionaryCapacity = 1024;
 
     /// <summary>The string and UTF-8 literals of the instrumented assemblies (see <see cref="LiteralExtractor"/>).</summary>
     public WordDictionary LiteralDictionary { get; } = new(maxCount: LiteralDictionaryCapacity);
@@ -27,7 +29,9 @@ public sealed class MutationContext
     public const int LiteralDictionaryCapacity = 8192;
 
     /// <summary>Words that produced new coverage when inserted.</summary>
-    public WordDictionary PersistentAutoDictionary { get; } = new(maxCount: 1024);
+    public WordDictionary PersistentAutoDictionary { get; } = new(maxCount: PersistentAutoDictionaryCapacity);
+
+    public const int PersistentAutoDictionaryCapacity = 1024;
 
     /// <summary>The structure of the input being mutated, as recorded when the input was added to the corpus.</summary>
     public FuzzInputRead[]? ReadLog { get; set; }

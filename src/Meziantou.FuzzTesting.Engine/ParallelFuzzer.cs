@@ -63,6 +63,7 @@ internal static class ParallelFuzzer
             Task.WaitAll(tasks, CancellationToken.None);
             var result = Merge(results, seed, cancellationToken.IsCancellationRequested);
             WriteStats(result);
+            Fuzzer.SaveState(FuzzerState.Merge([.. fuzzers.Select(f => f.GetState())]), Path.Combine(result.OutputDirectory, FuzzerState.FileName), log ?? (_ => { }));
             log?.Invoke(string.Create(CultureInfo.InvariantCulture, $"INFO: {jobs} workers: {result.Stats.Executions} executions, {result.Stats.CorpusCount} corpus inputs, {result.Crashes.Count} unique crash(es){(result.Stats.KnownCrashes > 0 ? $" ({result.Stats.KnownCrashes} known, from Regressions/)" : "")}"));
             return result;
         }

@@ -27,6 +27,9 @@ public sealed class CliTests : IDisposable
         Assert.Contains("Samples.Targets.FuzzingTargets.NestedInts(int, int, long)", output, StringComparison.Ordinal);
         Assert.Contains("Samples.Targets.CrashTargets.Ok(FuzzInput)", output, StringComparison.Ordinal);
 
+        // The targets of a provider
+        Assert.Contains("Samples.Targets.ProviderTargets.provided-header(ReadOnlySpan<byte>)", output, StringComparison.Ordinal);
+
         // Its value provider writes to the standard output when it is created: the list is still valid
         Assert.Contains("Samples.Targets.CrashTargets.NoisyProvider(int)", output, StringComparison.Ordinal);
     }

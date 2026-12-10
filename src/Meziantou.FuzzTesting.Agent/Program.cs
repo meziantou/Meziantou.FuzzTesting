@@ -52,7 +52,7 @@ internal static class Program
             var targets = new List<FuzzTargetInfo>();
             foreach (var target in FuzzTargetDiscovery.Discover(assembly))
             {
-                var info = FuzzTargetInfo.Create(target);
+                var info = FuzzTargetInfo.Create(target, includeInputs: false);
                 info.ProcessId = 0;
                 try
                 {

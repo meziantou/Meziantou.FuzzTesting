@@ -162,6 +162,28 @@ null="null"
 
 Comparisons are instrumented, so the constants the target compares with (`== "admin"`, `switch`, `StartsWith`) are found without a dictionary in most cases.
 
+## Targets defined at run time
+
+A project that keeps its targets in a list (for instance to also run them with libFuzzer, through one entry point that selects the target by name) doesn't need a `[FuzzTarget]` method per target: a static property or method marked with `[FuzzTargetProvider]` returns them as `FuzzTargetDefinition`s, each with a name, the code to run (it gets the whole input as a `ReadOnlySpan<byte>`), and optionally seeds, dictionary tokens and the settings of `[FuzzTarget]`:
+
+```csharp
+public static class ParserFuzzTargets
+{
+    [FuzzTargetProvider]
+    public static IEnumerable<FuzzTargetDefinition> Targets => MyFuzzTargets.All.Select(target => new FuzzTargetDefinition(target.Name, data => target.Run(data))
+    {
+        Seeds = target.GetSeeds().Select(seed => seed.Data),
+        Dictionary = target.Tokens.Select(Encoding.UTF8.GetBytes),
+        IgnoredExceptions = [typeof(FormatException)],
+    });
+}
+```
+
+- `dotnet fuzz list` shows them with the others, as `Namespace.ParserFuzzTargets.<name>(ReadOnlySpan<byte>)`, and `--target` selects one by its name (`csv-reader`), `ParserFuzzTargets.csv-reader` or the full name. Their folders are `Corpus/ParserFuzzTargets.<name>/`, `Regressions/…` and `.fuzz/…`.
+- The provider runs each time the targets are listed or one of them is loaded: it should be fast and return the same targets every time. The seeds are enumerated only when the target is fuzzed. A provider that isn't a static member returning `IEnumerable<FuzzTargetDefinition>`, or that throws, is an error.
+- The seeds are loaded like the `[FuzzSeed]` values, and the tokens of `Dictionary` are added to those of `--dict`.
+- They don't have custom mutators, and `FuzzRegressionTheory` doesn't run them: use `dotnet fuzz repro --target <name> --dir Regressions/<folder>` for their regressions.
+
 ## Custom mutators
 
 The built-in mutations change bytes, and the comparison feedback and the solver fix the values the target compares, including a checksum stored in the input and compared with the one the target computes (input-to-state replaces it). Some formats defeat them: a signature or a checksum that is not compared as such (e.g. used as a key), a compressed or encrypted payload, a grammar where almost every random change is a syntax error. A custom mutator knows the format and produces valid inputs, like libFuzzer's `LLVMFuzzerCustomMutator`. Implement `IFuzzMutator` and register it with `[FuzzMutator]`:

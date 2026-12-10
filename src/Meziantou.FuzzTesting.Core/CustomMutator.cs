@@ -25,6 +25,9 @@ public sealed class CustomMutator
     public static FuzzMutatorAttribute? GetAttribute(FuzzTargetDescriptor target)
     {
         ArgumentNullException.ThrowIfNull(target);
+        if (target.Definition is not null)
+            return null;
+
         return target.Method.GetCustomAttribute<FuzzMutatorAttribute>() ?? target.Method.DeclaringType?.GetCustomAttribute<FuzzMutatorAttribute>();
     }
 

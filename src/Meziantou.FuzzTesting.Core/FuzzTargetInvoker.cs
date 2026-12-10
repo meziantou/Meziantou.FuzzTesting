@@ -30,6 +30,18 @@ public sealed class FuzzTargetInvoker
     public static FuzzTargetInvoker Create(FuzzTargetDescriptor target)
     {
         ArgumentNullException.ThrowIfNull(target);
+        if (target.Definition is { } definition)
+        {
+            // Like a method with a ReadOnlySpan<byte> parameter: the whole input, read as the remaining bytes
+            var callback = definition.Callback;
+            ReadOnlySpanDecoder decoder = static input => input.ReadRemainingBytesAsSpan();
+            return new FuzzTargetInvoker(target, input =>
+            {
+                callback(input.ReadRemainingBytesAsSpan());
+                return null;
+            }, [decoder]);
+        }
+
         var method = target.Method;
         if (!method.IsStatic)
             throw new FuzzTargetException($"Fuzz target '{target.FullName}' must be static.");

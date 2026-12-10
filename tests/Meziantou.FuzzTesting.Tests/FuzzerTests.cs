@@ -74,6 +74,30 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void ProviderTarget_IsFound_WithItsSeedsAndDictionary()
+    {
+        var result = Fuzzer.Run(CreateOptions("provided-header"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        var crash = Assert.Single(result.Crashes);
+        Assert.Equal("Found the admin header", crash.Crash.Message);
+        Assert.Equal(1, result.Stats.ManualDictionarySize);
+        Assert.Contains(_log, line => line.Contains("INFO: Seeds: seeds of the target", StringComparison.Ordinal) && line.Contains("1 input(s)", StringComparison.Ordinal));
+
+        // The folders are named after the type of the provider and the name of the target
+        Assert.Equal("ProviderTargets.provided-header", FuzzProjectLayout.GetTargetFolderName("Samples.Targets.ProviderTargets.provided-header"));
+    }
+
+    [Fact]
+    public void ProviderTarget_IgnoredExceptions_AreNotCrashes()
+    {
+        var result = Fuzzer.Run(CreateOptions("provided-ignored", maxExecutions: 5_000), TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.MaxExecutions, result.StopReason);
+        Assert.Empty(result.Crashes);
+    }
+
+    [Fact]
     public void MagicBytes_IsFound_WithoutBatches()
     {
         var options = CreateOptions("FuzzingTargets.MagicBytes");

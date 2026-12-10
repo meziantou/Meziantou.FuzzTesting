@@ -6,7 +6,11 @@ public static class FuzzTargetDiscovery
 {
     private const BindingFlags AllMethods = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
 
-    /// <summary>Lists the methods marked with <see cref="FuzzTargetAttribute"/> in <paramref name="assembly"/>.</summary>
+    /// <summary>
+    /// Lists the methods marked with <see cref="FuzzTargetAttribute"/> in <paramref name="assembly"/>, and the targets
+    /// returned by the members marked with <see cref="FuzzTargetProviderAttribute"/>.
+    /// </summary>
+    /// <exception cref="FuzzTargetException">A provider is not a static member returning targets, or it threw.</exception>
     public static IReadOnlyList<FuzzTargetDescriptor> Discover(Assembly assembly)
     {
         ArgumentNullException.ThrowIfNull(assembly);
@@ -33,6 +37,26 @@ public static class FuzzTargetDiscovery
                 {
                     result.Add(new FuzzTargetDescriptor(method, attribute));
                 }
+
+                if (method.IsDefined(typeof(FuzzTargetProviderAttribute)))
+                {
+                    if (!method.IsStatic || method.GetParameters().Length > 0 || method.ContainsGenericParameters)
+                        throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{method.Name}' must be a static method without parameters.");
+
+                    AddProvidedTargets(result, type, method.Name, method.ReturnType, () => method.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null));
+                }
+            }
+
+            foreach (var property in type.GetProperties(AllMethods))
+            {
+                if (!property.IsDefined(typeof(FuzzTargetProviderAttribute)))
+                    continue;
+
+                var getter = property.GetMethod;
+                if (getter is null || !getter.IsStatic || property.GetIndexParameters().Length > 0)
+                    throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{property.Name}' must be a static property with a getter.");
+
+                AddProvidedTargets(result, type, property.Name, property.PropertyType, () => getter.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null));
             }
         }
 
@@ -49,7 +73,7 @@ public static class FuzzTargetDiscovery
     {
         var targets = Discover(assembly);
         if (targets.Count == 0)
-            throw new FuzzTargetException($"No method with [FuzzTarget] found in '{assembly.GetName().Name}'.");
+            throw new FuzzTargetException($"No method with [FuzzTarget] nor [FuzzTargetProvider] found in '{assembly.GetName().Name}'.");
 
         if (string.IsNullOrEmpty(name))
         {
@@ -68,12 +92,33 @@ public static class FuzzTargetDiscovery
         };
     }
 
+    private static void AddProvidedTargets(List<FuzzTargetDescriptor> result, Type type, string memberName, Type returnType, Func<object?> getTargets)
+    {
+        if (!typeof(IEnumerable<FuzzTargetDefinition>).IsAssignableFrom(returnType))
+            throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' must return IEnumerable<FuzzTargetDefinition>.");
+
+        IEnumerable<FuzzTargetDefinition>? definitions;
+        try
+        {
+            definitions = (IEnumerable<FuzzTargetDefinition>?)getTargets();
+            foreach (var definition in definitions ?? [])
+            {
+                if (definition is null)
+                    throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' returned null.");
+
+                result.Add(new FuzzTargetDescriptor(type, definition));
+            }
+        }
+        catch (Exception ex) when (ex is not FuzzTargetException)
+        {
+            throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' threw: {ex}", ex);
+        }
+    }
+
     private static bool Matches(FuzzTargetDescriptor target, string name)
     {
-        if (string.Equals(target.Name, name, StringComparison.Ordinal) || string.Equals(target.FullName, name, StringComparison.Ordinal))
-            return true;
-
-        var typeAndMethod = target.Method.DeclaringType?.Name + "." + target.Method.Name;
-        return string.Equals(typeAndMethod, name, StringComparison.Ordinal);
+        return string.Equals(target.Name, name, StringComparison.Ordinal)
+            || string.Equals(target.FullName, name, StringComparison.Ordinal)
+            || string.Equals(target.ShortName, name, StringComparison.Ordinal);
     }
 }

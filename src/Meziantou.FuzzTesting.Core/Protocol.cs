@@ -163,8 +163,11 @@ public sealed class FuzzTargetInfo
     /// <summary>Why the target can't be fuzzed (unsupported parameter...), when listing targets.</summary>
     public string? Error { get; set; }
 
-    /// <summary>The inputs given with <see cref="FuzzSeedAttribute"/>.</summary>
+    /// <summary>The inputs given with <see cref="FuzzSeedAttribute"/> or <see cref="FuzzTargetDefinition.Seeds"/> (not when the targets are listed).</summary>
     public byte[][] Seeds { get; set; } = [];
+
+    /// <summary>The tokens of <see cref="FuzzTargetDefinition.Dictionary"/> (not when the targets are listed).</summary>
+    public byte[][] Dictionary { get; set; } = [];
 
     /// <summary>The type of the custom mutator (<see cref="FuzzMutatorAttribute"/>), if any.</summary>
     public string? CustomMutator { get; set; }
@@ -181,7 +184,10 @@ public sealed class FuzzTargetInfo
     /// <summary>Why the agent could not set the limit of <see cref="AgentMemoryLimit"/>.</summary>
     public string? AgentMemoryLimitError { get; set; }
 
-    public static FuzzTargetInfo Create(FuzzTargetDescriptor target, Core.CustomMutator? mutator = null)
+    /// <param name="target">The target.</param>
+    /// <param name="mutator">The custom mutator of the target, if it was created.</param>
+    /// <param name="includeInputs">Whether to compute <see cref="Seeds"/> and <see cref="Dictionary"/>: not needed to list the targets.</param>
+    public static FuzzTargetInfo Create(FuzzTargetDescriptor target, Core.CustomMutator? mutator = null, bool includeInputs = true)
     {
         var attribute = target.Attribute;
         var mutatorAttribute = mutator?.Attribute ?? Core.CustomMutator.GetAttribute(target);
@@ -199,7 +205,8 @@ public sealed class FuzzTargetInfo
             MallocLimitMB = attribute.MallocLimitMB,
             StackSizeKB = attribute.StackSizeKB,
             IgnoredExceptions = attribute.IgnoredExceptions?.Select(t => t.FullName ?? t.Name).ToArray() ?? [],
-            Seeds = [.. target.Seeds.Select(s => s.Data)],
+            Seeds = includeInputs ? [.. target.Seeds.Select(s => s.Data)] : [],
+            Dictionary = includeInputs ? [.. target.Dictionary] : [],
             ProcessId = Environment.ProcessId,
             RuntimeVersion = Environment.Version.ToString(),
         };

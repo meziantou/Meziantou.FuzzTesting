@@ -2,7 +2,7 @@
 
 Coverage-guided fuzzing for .NET.
 
-- Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from.
+- Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from, or return a list of targets from a `[FuzzTargetProvider]` (for the projects that keep their targets in a list, e.g. to run them with libFuzzer too).
 - The code under test runs **out of process**: exceptions, stack overflows, out-of-memory, hangs, `Environment.FailFast` and access violations are reported as crashes, and fuzzing continues. Executions are handed over through shared memory, without a system call per execution, in batches: up to a million executions per second for a fast target. `--in-process` runs the target in the fuzzer process instead, when isolation matters less than speed.
 - Coverage comes from **IL rewriting** (System.Reflection.Metadata): edge coverage with hit counts, like AFL and libFuzzer, plus the transitions of the state variables (enum fields and locals, like SGFuzz), the values of the counters (`count++`, like IJON) and, with `--value-profile`, the distance of the comparison operands. Packages and assemblies of the shared framework (`--include System.Text.Json`) can be instrumented too.
 - **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read) or the lines and tokens of text inputs, and **custom mutators** (`IFuzzMutator`, like `LLVMFuzzerCustomMutator`/`CustomCrossOver`) for formats with signatures, compression or a grammar.

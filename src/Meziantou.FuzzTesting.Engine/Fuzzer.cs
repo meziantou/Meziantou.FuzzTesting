@@ -324,6 +324,11 @@ public sealed class Fuzzer : IDisposable
                 }
             }
 
+            foreach (var word in _agent.TargetInfo.Dictionary)
+            {
+                context.ManualDictionary.Add(word);
+            }
+
             if (_instrumentedTarget is not null && _options.UseLiteralDictionary)
             {
                 LoadLiterals(context.LiteralDictionary, _instrumentedTarget);
@@ -599,7 +604,7 @@ public sealed class Fuzzer : IDisposable
         {
             if (TargetInfo.Seeds.Length > 0)
             {
-                _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seeds: [FuzzSeed] attributes ({TargetInfo.Seeds.Length} input(s))"));
+                _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seeds: seeds of the target ([FuzzSeed] or FuzzTargetDefinition.Seeds, {TargetInfo.Seeds.Length} input(s))"));
             }
 
             CheckProjectLayout(projectDirectory, folderName);

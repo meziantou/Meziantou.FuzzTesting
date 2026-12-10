@@ -17,7 +17,7 @@ public static class FuzzTargetLister
         var targets = List(assemblyPath, agentPath);
         var assemblyName = Path.GetFileNameWithoutExtension(assemblyPath);
         if (targets.Count == 0)
-            throw new FuzzTargetException($"No method with [FuzzTarget] found in '{assemblyName}'.");
+            throw new FuzzTargetException($"No method with [FuzzTarget] nor [FuzzTargetProvider] found in '{assemblyName}'.");
 
         if (string.IsNullOrEmpty(targetName))
         {

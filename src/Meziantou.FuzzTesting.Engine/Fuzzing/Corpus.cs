@@ -261,8 +261,8 @@ public sealed class Corpus
     }
 
     /// <summary>
-    /// Chooses an entry to mutate: uniformly for a share of the choices (<see cref="UniformShare"/>), otherwise favored,
-    /// small, fast and productive entries are chosen more often.
+    /// Chooses an entry to mutate: uniformly for a share of the choices (<see cref="UniformShare"/>), otherwise favored and
+    /// productive entries, and those that reach rare edges, are chosen more often.
     /// </summary>
     public CorpusEntry Choose(Random random)
     {
@@ -356,7 +356,6 @@ public sealed class Corpus
     private void ComputeWeights()
     {
         _weights = new double[_entries.Count];
-        var averageTime = _entries.Average(e => Math.Max(e.ExecutionTime.TotalMicroseconds, 1));
         var cumulative = 0d;
         for (var i = 0; i < _entries.Count; i++)
         {
@@ -368,10 +367,8 @@ public sealed class Corpus
 
             weight *= GetRarityFactor(entry.RarestEdgeHits, _medianRarestEdgeHits);
 
-            // Prefer fast and small inputs
-            var time = Math.Max(entry.ExecutionTime.TotalMicroseconds, 1);
-            weight *= Math.Clamp(averageTime / time, 0.25, 4);
-            weight /= 1 + Math.Log2(1 + (entry.Data.Length / 64d));
+            // The size and the duration of the entries don't change their weights: preferring the small and fast ones
+            // (up to 16 times) neglected the long entries, which have the most structure (see docs/how-it-works.md)
 
             cumulative += Math.Max(weight, 1e-6);
             _weights[i] = cumulative;

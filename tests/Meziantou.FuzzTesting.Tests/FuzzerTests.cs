@@ -893,8 +893,9 @@ public sealed class FuzzerTests : IDisposable
     {
         // The port is replaced by input-to-state; the mode is empty where it is compared: the entry is joined with the other
         // seed and "strict" inserted after "mode=". Deterministic: the joins have a share of the time otherwise, so the run
-        // depends on the load of the machine (this seed finds it on .NET 10 and .NET 11).
-        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 100_000, seed: 2);
+        // depends on the load of the machine. The run still depends on the bytes of the sample assembly, which contain the
+        // path of the checkout: on two checkouts, 6 seeds each found it in 1,200 to 160,000 executions.
+        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 400_000, seed: 2);
         var result = Fuzzer.Run(new FuzzerOptions
         {
             TargetAssemblyPath = options.TargetAssemblyPath,

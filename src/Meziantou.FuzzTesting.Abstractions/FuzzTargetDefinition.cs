@@ -7,17 +7,28 @@ namespace Meziantou.FuzzTesting;
 /// </summary>
 public sealed class FuzzTargetDefinition
 {
+    // The folders of a target are named Type.Name, and a target selected by Type.Name is found from the last dot
+    private static readonly char[] InvalidNameChars = ['.', '/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+
+    /// <exception cref="ArgumentException">
+    /// <paramref name="name"/> is empty, starts or ends with a space, or contains a character that can't be in the name of
+    /// a folder, or a dot.
+    /// </exception>
     public FuzzTargetDefinition(string name, FuzzTargetCallback callback)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(callback);
+        if (name.Trim().Length != name.Length || name.AsSpan().IndexOfAny(InvalidNameChars) >= 0 || name.Any(char.IsControl))
+            throw new ArgumentException($"The name of a fuzz target is part of the names of its folders: it can't start or end with a space, nor contain a dot or one of \\/:*?\"<>|, but is '{name}'.", nameof(name));
+
         Name = name;
         Callback = callback;
     }
 
     /// <summary>
     /// The name used to select the target from the command line. The folders of the target are named
-    /// <c>ProviderType.Name</c>, after the type that declares the provider.
+    /// <c>ProviderType.Name</c>, after the type that declares the provider: it contains no dot, nor a character that can't
+    /// be in the name of a folder.
     /// </summary>
     public string Name { get; }
 

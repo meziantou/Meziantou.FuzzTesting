@@ -106,7 +106,11 @@ public static class FuzzTargetDiscovery
                 if (definition is null)
                     throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' returned null.");
 
-                result.Add(new FuzzTargetDescriptor(type, definition));
+                var target = new FuzzTargetDescriptor(type, definition);
+                if (result.Exists(other => string.Equals(other.FullName, target.FullName, StringComparison.Ordinal)))
+                    throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' returned the target '{definition.Name}', but '{type.FullName}' already has a target with this name.");
+
+                result.Add(target);
             }
         }
         catch (Exception ex) when (ex is not FuzzTargetException)

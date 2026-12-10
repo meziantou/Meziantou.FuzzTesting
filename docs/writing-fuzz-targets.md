@@ -179,7 +179,7 @@ public static class ParserFuzzTargets
 }
 ```
 
-- `dotnet fuzz list` shows them with the others, as `Namespace.ParserFuzzTargets.<name>(ReadOnlySpan<byte>)`, and `--target` selects one by its name (`csv-reader`), `ParserFuzzTargets.csv-reader` or the full name. Their folders are `Corpus/ParserFuzzTargets.<name>/`, `Regressions/…` and `.fuzz/…`.
+- `dotnet fuzz list` shows them with the others, as `Namespace.ParserFuzzTargets.<name>(ReadOnlySpan<byte>)`, and `--target` selects one by its name (`csv-reader`), `ParserFuzzTargets.csv-reader` or the full name. Their folders are `Corpus/ParserFuzzTargets.<name>/`, `Regressions/…` and `.fuzz/…`, so the name can't contain a dot nor a character that can't be in the name of a folder (`\ / : * ? " < > |`), and two targets of a type can't have the same name.
 - The provider runs each time the targets are listed or one of them is loaded: it should be fast and return the same targets every time. The seeds are enumerated only when the target is fuzzed. A provider that isn't a static member returning `IEnumerable<FuzzTargetDefinition>`, or that throws, is an error.
 - The seeds are loaded like the `[FuzzSeed]` values, and the tokens of `Dictionary` are added to those of `--dict`.
 - They don't have custom mutators, and `FuzzRegressionTheory` doesn't run them: use `dotnet fuzz repro --target <name> --dir Regressions/<folder>` for their regressions.

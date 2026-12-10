@@ -133,6 +133,42 @@ public sealed class FuzzTargetProviderTests
         Assert.Throws<ArgumentNullException>(() => new FuzzTargetDefinition("name", null!));
     }
 
+    [Theory]
+    [InlineData("json.parse")]
+    [InlineData("json/parse")]
+    [InlineData("json\\parse")]
+    [InlineData("json:parse")]
+    [InlineData(" json")]
+    [InlineData("json\t")]
+    [InlineData("a\nb")]
+    public void Definition_NameThatBreaksTheFolders_Throws(string name)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => new FuzzTargetDefinition(name, _ => { }));
+        Assert.Contains("is part of the names of its folders", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("yaml-deserialize-typed")]
+    [InlineData("csv_reader 2")]
+    public void Definition_ValidName(string name)
+    {
+        Assert.Equal(name, new FuzzTargetDefinition(name, _ => { }).Name);
+    }
+
+    [Fact]
+    public void Discover_ProviderReturningTheSameNameTwice_Throws()
+    {
+        var assembly = CreateAssembly(typeof(IEnumerable<FuzzTargetDefinition>), il =>
+        {
+            // return DuplicateTargets.Get()
+            il.Emit(OpCodes.Call, typeof(DuplicateTargets).GetMethod(nameof(DuplicateTargets.Get))!);
+            il.Emit(OpCodes.Ret);
+        });
+
+        var ex = Assert.Throws<FuzzTargetException>(() => FuzzTargetDiscovery.Discover(assembly));
+        Assert.Contains("returned the target 'twice', but 'Providers' already has a target with this name", ex.Message, StringComparison.Ordinal);
+    }
+
     // An assembly with a type "Providers" whose method "GetTargets" is a provider: the invalid providers can't be in this
     // assembly, the other tests discover its targets
     private static AssemblyBuilder CreateAssembly(Type returnType, Action<ILGenerator> body, Type[]? parameterTypes = null)
@@ -145,6 +181,12 @@ public sealed class FuzzTargetProviderTests
         type.CreateType();
         return assembly;
     }
+}
+
+// Not a provider: called by the provider of an assembly that a test builds (public, so that it can call it)
+public static class DuplicateTargets
+{
+    public static FuzzTargetDefinition[] Get() => [new("twice", _ => { }), new("twice", _ => { })];
 }
 
 internal static class ProvidedTargets

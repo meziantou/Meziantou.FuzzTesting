@@ -11,6 +11,12 @@ namespace Meziantou.FuzzTesting.Core;
 /// </summary>
 public sealed unsafe class SharedMemory : IDisposable
 {
+    /// <summary>The prefix of the names of the shared memory files of the agents (see <see cref="DeleteUnusedFiles"/>).</summary>
+    public const string AgentFilePrefix = "mzfz-";
+
+    /// <summary>The extension of the shared memory files of the agents.</summary>
+    public const string AgentFileExtension = ".shm";
+
     private const int Alignment = 64;
 
     private readonly MemoryMappedFile _file;
@@ -132,8 +138,26 @@ public sealed unsafe class SharedMemory : IDisposable
         var feedbackSize = batchCapacity > 0 ? mapSize + (mapSize * 8 * sizeof(int)) + (mapSize * sizeof(uint)) + (mapSize * sizeof(ushort)) : 0;
         var totalSize = Align(feedbackOffset + feedbackSize);
 
-        var stream = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        stream.SetLength(totalSize);
+        // The space is reserved when the file is created: a file system without room for it (a full /dev/shm: 64 MB in a
+        // Docker container by default) fails here with an IOException, instead of killing the process with a SIGBUS when
+        // a page of the mapping is first written
+        var stream = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.ReadWrite,
+            Share = FileShare.ReadWrite | FileShare.Delete,
+            PreallocationSize = totalSize,
+        });
+        try
+        {
+            stream.SetLength(totalSize);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+
         var file = MemoryMappedFile.CreateFromFile(stream, mapName: null, totalSize, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false);
         var view = file.CreateViewAccessor(0, totalSize, MemoryMappedFileAccess.ReadWrite);
         var memory = new SharedMemory(path, file, view);
@@ -168,6 +192,57 @@ public sealed unsafe class SharedMemory : IDisposable
 
         CmpLogHeader.Initialize(memory._pointer + cmpLogOffset, cmpLogSlotCount);
         return memory;
+    }
+
+    /// <summary>
+    /// Deletes the shared memory files of the agents (<c>mzfz-*.shm</c>) of <paramref name="directory"/> that no process
+    /// has open: those left by the engines that were killed. Each process that maps a file keeps it open with a shared
+    /// lock, so it can't be opened without sharing while an engine or an agent uses it. Does nothing when the locks are
+    /// disabled (<c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c>). Returns the number of files deleted.
+    /// </summary>
+    public static int DeleteUnusedFiles(string directory)
+    {
+        if (IsFileLockingDisabled())
+            return 0;
+
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(directory, AgentFilePrefix + "*" + AgentFileExtension);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+
+        var deleted = 0;
+        foreach (var file in files)
+        {
+            try
+            {
+                // Fails while a process has the file open (the shared lock of FileStream on Unix, the sharing mode on
+                // Windows). A process that has it open is an engine, or an agent of an engine, that is still running: no
+                // other process opens it once the engine is gone, so it can be deleted once closed
+                new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+                File.Delete(file);
+                deleted++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // In use, deleted by another engine, or not ours
+            }
+        }
+
+        return deleted;
+    }
+
+    private static bool IsFileLockingDisabled()
+    {
+        if (AppContext.TryGetSwitch("System.IO.DisableFileLocking", out var disabled) && disabled)
+            return true;
+
+        var value = Environment.GetEnvironmentVariable("DOTNET_SYSTEM_IO_DISABLEFILELOCKING");
+        return value is "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Opens a shared memory file created by <see cref="Create"/>. Used by the agent.</summary>

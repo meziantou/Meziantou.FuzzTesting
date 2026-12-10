@@ -46,6 +46,12 @@ public sealed class AgentProcess : IFuzzExecutor
     // logged once per process, not once per worker or per concolic agent
     private static readonly HashSet<string> s_loggedMachineWarnings = new(StringComparer.Ordinal);
 
+    // The shared memory of the agents is in memory (tmpfs) on Linux, so it doesn't write the coverage map to the disk
+    private const string LinuxSharedMemoryDirectory = "/dev/shm";
+
+    // The files of the engines that were killed are deleted once per process, by the first agent
+    private static int s_unusedSharedMemoryFilesDeleted;
+
     private Process? _process;
     private NamedPipeServerStream? _pipe;
     private ProtocolStream? _protocol;
@@ -88,8 +94,7 @@ public sealed class AgentProcess : IFuzzExecutor
             Directory.CreateDirectory(_workDirectory);
         }
 
-        var sharedMemoryDirectory = OperatingSystem.IsLinux() && Directory.Exists("/dev/shm") ? "/dev/shm" : _workDirectory;
-        _memory = SharedMemory.Create(Path.Combine(sharedMemoryDirectory, "mzfz-" + Guid.NewGuid().ToString("N") + ".shm"), options.MaxInputLength, options.CoverageSize, blockTraceSize: options.BlockTraceSize, symbolicNodeCapacity: options.SymbolicNodeCapacity, symbolicBranchCapacity: options.SymbolicBranchCapacity, batchCapacity: options.BatchCapacity);
+        _memory = CreateSharedMemory(options);
         _memory.ValueProfile = options.ValueProfile;
         _runtimeConfigPath = TargetRuntimeConfig.GetOrCreate(options.TargetAssemblyPath, _workDirectory);
         _spin = new AdaptiveSpin(options.SpinWaitMicroseconds ?? AgentProcessOptions.GetDefaultSpinWaitMicroseconds(agentCount: 1));
@@ -100,6 +105,38 @@ public sealed class AgentProcess : IFuzzExecutor
 
         _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "Fuzz agent watchdog" };
         _watchdog.Start();
+    }
+
+    private SharedMemory CreateSharedMemory(AgentProcessOptions options)
+    {
+        var name = SharedMemory.AgentFilePrefix + Guid.NewGuid().ToString("N") + SharedMemory.AgentFileExtension;
+        if (OperatingSystem.IsLinux() && Directory.Exists(LinuxSharedMemoryDirectory))
+        {
+            if (Interlocked.Exchange(ref s_unusedSharedMemoryFilesDeleted, 1) == 0)
+            {
+                var deleted = SharedMemory.DeleteUnusedFiles(LinuxSharedMemoryDirectory);
+                if (deleted > 0)
+                {
+                    options.Log?.Invoke(string.Create(CultureInfo.InvariantCulture, $"INFO: Deleted {deleted} shared memory file(s) of fuzzers that were killed from {LinuxSharedMemoryDirectory}"));
+                }
+            }
+
+            try
+            {
+                return Create(Path.Combine(LinuxSharedMemoryDirectory, name));
+            }
+            catch (IOException)
+            {
+                // The space is reserved when the file is created (see SharedMemory.Create). Each agent takes about 15 MB
+                // with the default maximum length (1 MB), and a worker has two agents once concolic execution starts. The
+                // message is the same for every agent, so it is logged once
+                AddWarning($"{LinuxSharedMemoryDirectory} has no room for the shared memory of the agents: it is in the work directory instead, written back to the disk by the system. Give {LinuxSharedMemoryDirectory} about 32 MB per worker (Docker: --shm-size).", oncePerProcess: true);
+            }
+        }
+
+        return Create(Path.Combine(_workDirectory, name));
+
+        SharedMemory Create(string path) => SharedMemory.Create(path, options.MaxInputLength, options.CoverageSize, blockTraceSize: options.BlockTraceSize, symbolicNodeCapacity: options.SymbolicNodeCapacity, symbolicBranchCapacity: options.SymbolicBranchCapacity, batchCapacity: options.BatchCapacity);
     }
 
     private enum KillReason

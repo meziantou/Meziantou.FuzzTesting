@@ -140,6 +140,42 @@ public sealed unsafe class ProtocolTests
     }
 
     [Fact]
+    public void SharedMemory_DeleteUnusedFiles_DeletesTheFilesNoProcessHasOpen()
+    {
+        var directory = Directory.CreateTempSubdirectory("mzfz-tests-").FullName;
+        try
+        {
+            static string GetPath(string directory, string name) => Path.Combine(directory, SharedMemory.AgentFilePrefix + name + SharedMemory.AgentFileExtension);
+
+            // The file of an engine that was killed: nobody has it open
+            SharedMemory.Create(GetPath(directory, "killed"), inputCapacity: 100).Dispose();
+
+            // The files of a running engine, and of an agent whose engine closed the file
+            using var engine = SharedMemory.Create(GetPath(directory, "engine"), inputCapacity: 100);
+            SharedMemory.Create(GetPath(directory, "agent"), inputCapacity: 100).Dispose();
+            using var agent = SharedMemory.Open(GetPath(directory, "agent"));
+
+            // Not a file of an agent
+            var other = Path.Combine(directory, "other.shm");
+            File.WriteAllBytes(other, [1]);
+
+            Assert.Equal(1, SharedMemory.DeleteUnusedFiles(directory));
+            Assert.False(File.Exists(GetPath(directory, "killed")));
+            Assert.True(File.Exists(GetPath(directory, "engine")));
+            Assert.True(File.Exists(GetPath(directory, "agent")));
+            Assert.True(File.Exists(other));
+
+            // The files in use are still usable
+            engine.SetInput([1, 2]);
+            Assert.Equal([1, 2], engine.Input.ToArray());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void SharedMemory_CoverageSizeMustBePowerOfTwo()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => SharedMemory.Create(Path.Combine(Path.GetTempPath(), "x.shm"), 10, coverageSize: 1000));

@@ -512,8 +512,21 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void StateMachine_IsFound_WithTheStateTransitions()
     {
-        // Every step of the session runs the same code: only the transitions of the enum state show the progress
-        var result = Fuzzer.Run(CreateOptions("LookupTargets.Session", maxExecutions: 300_000), TestContext.Current.CancellationToken);
+        // Every step of the session runs the same code: only the transitions of the enum state show the progress.
+        // Deterministic: the run depends on the speed and the load of the machine otherwise. It still depends on the bytes of
+        // the sample assembly (see SectionSettings_IsFound_ByJoiningEntries): 6 seeds found it in 60,000 to 240,000 executions.
+        var options = CreateOptions("LookupTargets.Session", maxExecutions: 1_000_000);
+        var result = Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = options.Seed,
+            StopOnFirstCrash = true,
+            Deterministic = true,
+            Log = options.Log,
+        }, TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the session", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.ExtraFeatures >= 6, $"{result.Stats.ExtraFeatures} extra features");

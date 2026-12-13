@@ -356,7 +356,14 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
         }
         finally
         {
-            Directory.Delete(root, recursive: true);
+            try
+            {
+                Directory.Delete(root, recursive: true);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // On Windows, the assemblies can't be deleted while they are loaded, until the process exits
+            }
         }
     }
 

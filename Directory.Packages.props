@@ -9,6 +9,7 @@
     <PackageVersion Include="HtmlAgilityPack" Version="1.13.1" />
     <PackageVersion Include="Markdig" Version="1.6.0" />
     <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <PackageVersion Include="Meziantou.Z3" Version="5.5.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <PackageVersion Include="Microsoft.ILVerification" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageVersion Include="Microsoft.ILVerification" Version="11.0.0" Condition="'$(TargetFramework)' != 'net10.0'" />

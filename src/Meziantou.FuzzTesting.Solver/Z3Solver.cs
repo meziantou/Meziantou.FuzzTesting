@@ -8,8 +8,8 @@ namespace Meziantou.FuzzTesting.Solver;
 
 /// <summary>
 /// Solves the problems with Z3 (<c>Microsoft.Z3</c>). The native library (<c>libz3</c>) is loaded from the path in
-/// the <c>Z3_LIBRARY_PATH</c> environment variable, else from <c>runtimes/&lt;rid&gt;/native</c> next to this assembly
-/// (shipped for Windows, macOS and Linux, x64 and arm64), else with the default probing of the runtime (deps.json).
+/// the <c>Z3_LIBRARY_PATH</c> environment variable, else from the <c>Meziantou.Z3</c> package (Windows, macOS and Linux,
+/// x64 and arm64).
 /// </summary>
 public sealed class Z3Solver : IConstraintSolver
 {
@@ -232,35 +232,8 @@ public sealed class Z3Solver : IConstraintSolver
         if (!string.IsNullOrEmpty(path))
             return NativeLibrary.TryLoad(path, out var handle) ? handle : IntPtr.Zero;
 
-        // The files copied by the build of Meziantou.FuzzTesting.Solver: deps.json doesn't list them for a project reference
-        if (GetRuntimeIdentifier() is { } rid)
-        {
-            var fileName = OperatingSystem.IsWindows() ? "libz3.dll" : OperatingSystem.IsMacOS() ? "libz3.dylib" : "libz3.so";
-            foreach (var directory in new[] { Path.GetDirectoryName(typeof(Z3Solver).Assembly.Location), AppContext.BaseDirectory })
-            {
-                if (string.IsNullOrEmpty(directory))
-                    continue;
-
-                var candidate = Path.Combine(directory, "runtimes", rid, "native", fileName);
-                if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var handle))
-                    return handle;
-            }
-        }
-
+        // The default probing finds the library of the Meziantou.Z3 package with the deps.json of the application
         return IntPtr.Zero;
-    }
-
-    private static string? GetRuntimeIdentifier()
-    {
-        var os = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : OperatingSystem.IsLinux() ? "linux" : null;
-        var architecture = RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.X64 => "x64",
-            Architecture.Arm64 => "arm64",
-            _ => null,
-        };
-
-        return os is null || architecture is null ? null : os + "-" + architecture;
     }
 }
 

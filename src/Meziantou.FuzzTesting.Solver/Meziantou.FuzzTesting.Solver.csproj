@@ -3,5 +3,8 @@
     <IsPackable>true</IsPackable>
     <Description>Bit-vector constraint solvers (built-in and Z3) used by Meziantou.FuzzTesting.</Description>
   </PropertyGroup>
-  <Import Project="Z3.targets" />
+  <ItemGroup>
+    <!-- Microsoft.Z3.dll and libz3, created by eng/z3/pack.cs: Microsoft.Z3 is not updated on nuget.org since 4.12.2 -->
+    <PackageReference Include="Meziantou.Z3" />
+  </ItemGroup>
 </Project>

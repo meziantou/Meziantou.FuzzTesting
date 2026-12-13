@@ -117,10 +117,12 @@ dotnet fuzz selftest
 ## Build
 
 ```shell
-dotnet build             # downloads Z3 from its GitHub release on the first build
+dotnet build
 dotnet test
 dotnet pack -c Release   # Meziantou.FuzzTesting.Abstractions, .Xunit, .Tool and the libraries they use
 ```
+
+Z3 comes from the `Meziantou.Z3` package, which is created by hand with [`eng/z3/pack.cs`](eng/z3/pack.cs) for each new version of Z3.
 
 To measure a change of the fuzzing strategies, run the [benchmark](bench/README.md): it compares versions of the fuzzer on open-source parsers and planted bugs.
 

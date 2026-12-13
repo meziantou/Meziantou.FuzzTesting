@@ -28,6 +28,7 @@ public sealed class AgentProcess : IFuzzExecutor
     // anything to stderr.
     private const string StackOverflowLine = "Stack overflow.";
     private const int MemoryCheckInterval = 500;
+    private const int PipeBufferSize = 64 * 1024;
     private const long DeadlineExpired = -1;
 
     private readonly AgentProcessOptions _options;
@@ -39,6 +40,10 @@ public sealed class AgentProcess : IFuzzExecutor
     private readonly StringBuilder _output = new();
     private readonly StringBuilder _outputTail = new();
     private readonly Lock _outputLock = new();
+
+    // Process isn't thread-safe: while the watchdog refreshes it, the process looks like it is still running, and
+    // Process.ExitCode throws
+    private readonly Lock _processInfoLock = new();
     private readonly Thread _watchdog;
     private readonly List<string> _warnings = [];
 
@@ -549,7 +554,10 @@ public sealed class AgentProcess : IFuzzExecutor
         // Synchronous pipe: the reads and writes of each execution are blocking calls. With an asynchronous pipe, a
         // synchronous read waits for a completion dispatched by the thread pool, and stalls for seconds (reported as a
         // timeout) when the thread pool is busy, e.g. with parallel workers or tests.
-        _pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None);
+        // The buffers matter on Windows: without them, a write blocks until the other side reads. A wake can be sent to a
+        // side that doesn't read it (see ExecutionControl): the agent would be blocked on the wake, and the engine on the
+        // exit message, forever.
+        _pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None, PipeBufferSize, PipeBufferSize);
 
         var startInfo = new ProcessStartInfo(DotNetHost.Path)
         {
@@ -792,7 +800,10 @@ public sealed class AgentProcess : IFuzzExecutor
             }
 
             process.WaitForExit(); // Flush the redirected output
-            exitCode = process.ExitCode;
+            lock (_processInfoLock)
+            {
+                exitCode = process.ExitCode;
+            }
         }
 
         var reason = _killReason;
@@ -935,9 +946,15 @@ public sealed class AgentProcess : IFuzzExecutor
                 lastMemoryCheck = now;
                 try
                 {
-                    process.Refresh();
-                    var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
-                    if (!process.HasExited && usage > MemoryLimitMB * 1024L * 1024L)
+                    bool overLimit;
+                    lock (_processInfoLock)
+                    {
+                        process.Refresh();
+                        var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
+                        overLimit = !process.HasExited && usage > MemoryLimitMB * 1024L * 1024L;
+                    }
+
+                    if (overLimit)
                     {
                         _killReason = KillReason.Memory;
                         KillProcess(process);

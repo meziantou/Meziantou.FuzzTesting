@@ -90,20 +90,32 @@ internal static class ProjectBuilder
             arguments.Add("-getProperty:" + name);
         }
 
-        var (exitCode, stdout, stderr) = await RunDotNetAsync(arguments, cancellationToken);
-        if (exitCode != 0)
-            throw new CliException($"Cannot evaluate '{projectFile}': {stdout}{stderr}".Trim());
+        // In a file: the output may also contain messages of MSBuild (e.g. when it can't start its server)
+        var resultFile = Path.Combine(Path.GetTempPath(), "mzfz-properties-" + Guid.NewGuid().ToString("N"));
+        arguments.Add("-getResultOutputFile:" + resultFile);
+        string content;
+        try
+        {
+            var (exitCode, stdout, stderr) = await RunDotNetAsync(arguments, cancellationToken);
+            if (exitCode != 0)
+                throw new CliException($"Cannot evaluate '{projectFile}': {stdout}{stderr}".Trim());
+
+            content = (await File.ReadAllTextAsync(resultFile, cancellationToken)).Trim();
+        }
+        finally
+        {
+            File.Delete(resultFile);
+        }
 
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        stdout = stdout.Trim();
         if (names.Length == 1)
         {
             // A single property is written as is
-            result[names[0]] = stdout;
+            result[names[0]] = content;
             return result;
         }
 
-        using var document = JsonDocument.Parse(stdout);
+        using var document = JsonDocument.Parse(content);
         foreach (var property in document.RootElement.GetProperty("Properties").EnumerateObject())
         {
             result[property.Name] = property.Value.GetString() ?? "";

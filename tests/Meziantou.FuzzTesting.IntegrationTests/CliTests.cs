@@ -359,7 +359,7 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Run_Solver_FindsArithmetic()
     {
-        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.Arithmetic", "--output", _directory.GetPath("output"), "--runs", "30000", "--seed", "1", "--solver", "BuiltIn");
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.Arithmetic", "--output", _directory.GetPath("output"), "--runs", "30000", "--seed", "1", "--solver", "BuiltIn", "--deterministic");
         Assert.Equal(CliApplication.ExitCrash, exitCode);
         Assert.Contains("INFO: Solver: built-in", output, StringComparison.Ordinal);
         Assert.Contains("MS: SOLVE", output, StringComparison.Ordinal);
@@ -376,7 +376,7 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task Run_Concolic_FindsCoupledEquations()
     {
-        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.CoupledEquations", "--output", _directory.GetPath("output"), "--runs", "20000", "--seed", "1", "--concolic");
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "FuzzingTargets.CoupledEquations", "--output", _directory.GetPath("output"), "--runs", "20000", "--seed", "1", "--concolic", "--deterministic");
         Assert.Equal(CliApplication.ExitCrash, exitCode);
         Assert.Contains("INFO: Concolic execution: enabled", output, StringComparison.Ordinal);
         Assert.Contains("Found the coupled equations solution", output, StringComparison.Ordinal);

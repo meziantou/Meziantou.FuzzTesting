@@ -3,6 +3,8 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- The tests copy the assembly and its PDB: most projects to fuzz have an external one -->
     <DebugType>portable</DebugType>
+    <!-- The coverage report shows the source files of the PDB: keep their paths on CI, instead of "/_/" -->
+    <DeterministicSourcePaths>false</DeterministicSourcePaths>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Abstractions\Meziantou.FuzzTesting.Abstractions.csproj" />

@@ -14,8 +14,14 @@ internal static partial class AddressSpaceLimit
     private const int RlimitAs = 5;
 
     /// <summary>
+    /// The memory kept to report the out of memory (stack trace, JIT): without it, the report brings the working set over
+    /// the limit, and the polling of the engine may kill the agent first. The same crash would have two hashes.
+    /// </summary>
+    private const long ReportMargin = 16L * 1024 * 1024;
+
+    /// <summary>
     /// Limits the address space to its current size plus the memory the process may still use: <paramref name="limitBytes"/>
-    /// minus its current working set (so it is reached before the engine's check of the working set), plus
+    /// minus its current working set and <see cref="ReportMargin"/> (so it is reached before the engine's check of the working set), plus
     /// <paramref name="reservedBytes"/> for the mappings the agent makes after (the stack of the target thread).
     /// Returns the error, or <see langword="null"/> when the limit is set.
     /// </summary>
@@ -25,7 +31,7 @@ internal static partial class AddressSpaceLimit
             return "only used on macOS";
 
         using var process = Process.GetCurrentProcess();
-        var allowance = Math.Max(limitBytes - process.WorkingSet64, 64L * 1024 * 1024) + reservedBytes;
+        var allowance = Math.Max(limitBytes - process.WorkingSet64 - ReportMargin, 64L * 1024 * 1024) + reservedBytes;
         var limit = new RLimit();
         if (GetRLimit(RlimitAs, &limit) != 0)
             return "getrlimit failed with error " + Marshal.GetLastPInvokeError();

@@ -37,7 +37,7 @@ public sealed class FuzzerTests : IDisposable
         }
     }
 
-    private FuzzerOptions CreateOptions(string target, long? maxExecutions = 2_000_000, int seed = 1, bool stopOnFirstCrash = true, string? output = null) => new()
+    private FuzzerOptions CreateOptions(string target, long? maxExecutions = 2_000_000, int seed = 1, bool stopOnFirstCrash = true, string? output = null, bool deterministic = false) => new()
     {
         TargetAssemblyPath = _targetPath,
         TargetName = target,
@@ -46,6 +46,7 @@ public sealed class FuzzerTests : IDisposable
         MaxTime = TimeSpan.FromMinutes(3),
         Seed = seed,
         StopOnFirstCrash = stopOnFirstCrash,
+        Deterministic = deterministic,
         Log = line =>
         {
             lock (_log)
@@ -512,8 +513,21 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void StateMachine_IsFound_WithTheStateTransitions()
     {
-        // Every step of the session runs the same code: only the transitions of the enum state show the progress
-        var result = Fuzzer.Run(CreateOptions("LookupTargets.Session", maxExecutions: 300_000), TestContext.Current.CancellationToken);
+        // Every step of the session runs the same code: only the transitions of the enum state show the progress.
+        // Deterministic: the run depends on the speed and the load of the machine otherwise. It still depends on the bytes of
+        // the sample assembly (see SectionSettings_IsFound_ByJoiningEntries): 6 seeds found it in 60,000 to 240,000 executions.
+        var options = CreateOptions("LookupTargets.Session", maxExecutions: 1_000_000);
+        var result = Fuzzer.Run(new FuzzerOptions
+        {
+            TargetAssemblyPath = options.TargetAssemblyPath,
+            TargetName = options.TargetName,
+            OutputDirectory = options.OutputDirectory,
+            MaxExecutions = options.MaxExecutions,
+            Seed = options.Seed,
+            StopOnFirstCrash = true,
+            Deterministic = true,
+            Log = options.Log,
+        }, TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the session", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.ExtraFeatures >= 6, $"{result.Stats.ExtraFeatures} extra features");
@@ -668,7 +682,8 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void Arithmetic_IsFound_WithSolver()
     {
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget), TestContext.Current.CancellationToken);
+        // Deterministic: the fuzzer waits for the solver, which runs in the background otherwise
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget, deterministic: true), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the arithmetic solution", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.SolverSuccesses >= 1);
@@ -681,7 +696,7 @@ public sealed class FuzzerTests : IDisposable
     public void AffineBytes_IsFound_WithSolver_OnSpanTarget()
     {
         // The comparisons of a ReadOnlySpan<byte> target are solved on the bytes of the span
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.AffineBytes", maxExecutions: 200_000), TestContext.Current.CancellationToken);
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.AffineBytes", maxExecutions: 200_000, deterministic: true), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the affine bytes", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.SolverSuccesses >= 1, $"{result.Stats.SolverSuccesses} solver successes");
@@ -723,7 +738,7 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void LinearSystem_IsFound_WithSolverAndPathPrefix()
     {
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.LinearSystem", maxExecutions: ArithmeticBudget), TestContext.Current.CancellationToken);
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.LinearSystem", maxExecutions: ArithmeticBudget, deterministic: true), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the linear system solution", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.SolverSuccesses >= 2, $"Both comparisons are solved ({result.Stats.SolverSuccesses} successes)");
@@ -743,6 +758,9 @@ public sealed class FuzzerTests : IDisposable
         Seed = 1,
         StopOnFirstCrash = true,
         Concolic = concolic,
+
+        // Otherwise, the solvers run in the background: on a slow machine, the budget ends before their results arrive
+        Deterministic = true,
         Log = line =>
         {
             lock (_log)
@@ -956,19 +974,27 @@ public sealed class FuzzerTests : IDisposable
         // The port is replaced by input-to-state; the mode is empty where it is compared: the entry is joined with the other
         // seed and "strict" inserted after "mode=". Deterministic: the joins have a share of the time otherwise, so the run
         // depends on the load of the machine. The run still depends on the bytes of the sample assembly, which contain the
-        // path of the checkout: on two checkouts, 6 seeds each found it in 1,200 to 160,000 executions.
-        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 400_000, seed: 2);
-        var result = Fuzzer.Run(new FuzzerOptions
+        // path of the checkout and the commit: 1 seed in 60 doesn't find it in 400,000 executions, and which one changes
+        // with each build.
+        const int MaxSeeds = 4;
+        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 400_000);
+        FuzzerResult? result = null;
+        for (var seed = 1; seed <= MaxSeeds && result?.StopReason != FuzzerStopReason.Crash; seed++)
         {
-            TargetAssemblyPath = options.TargetAssemblyPath,
-            TargetName = options.TargetName,
-            OutputDirectory = options.OutputDirectory,
-            MaxExecutions = options.MaxExecutions,
-            Seed = options.Seed,
-            StopOnFirstCrash = true,
-            Deterministic = true,
-            Log = options.Log,
-        }, TestContext.Current.CancellationToken);
+            result = Fuzzer.Run(new FuzzerOptions
+            {
+                TargetAssemblyPath = options.TargetAssemblyPath,
+                TargetName = options.TargetName,
+                OutputDirectory = Path.Combine(_directory, "output", seed.ToString(CultureInfo.InvariantCulture)),
+                MaxExecutions = options.MaxExecutions,
+                Seed = seed,
+                StopOnFirstCrash = true,
+                Deterministic = true,
+                Log = options.Log,
+            }, TestContext.Current.CancellationToken);
+        }
+
+        Assert.NotNull(result);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the section settings", Assert.Single(result.Crashes).Crash.Message);
     }

@@ -65,9 +65,11 @@ public sealed class AbstractionsBuildTests : IDisposable
         // The agent loads the dependencies of the target from the output folder: a class library must copy its packages
         var project = CreateProject(properties, outputType: "Library");
 
-        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getProperty:CopyLocalLockFileAssemblies");
+        // In a file: the output may also contain messages of MSBuild (e.g. when it can't start its server)
+        var result = Path.Combine(_directory, "property.txt");
+        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getProperty:CopyLocalLockFileAssemblies", "-getResultOutputFile:" + result);
         Assert.True(exitCode == 0, output);
-        Assert.Equal(expected, output.Trim());
+        Assert.Equal(expected, (await File.ReadAllTextAsync(result, TestContext.Current.CancellationToken)).Trim());
     }
 
     [Fact]
@@ -146,13 +148,15 @@ public sealed class AbstractionsBuildTests : IDisposable
     }
 
     /// <summary>Returns the items of the project as "Type: path", with '/' as the separator.</summary>
-    private static async Task<List<string>> GetItemsAsync(string project)
+    private async Task<List<string>> GetItemsAsync(string project)
     {
-        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getItem:Compile", "-getItem:EmbeddedResource", "-getItem:Content", "-getItem:None");
+        // In a file: the output may also contain messages of MSBuild (e.g. when it can't start its server)
+        var resultFile = Path.Combine(_directory, "items.json");
+        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getItem:Compile", "-getItem:EmbeddedResource", "-getItem:Content", "-getItem:None", "-getResultOutputFile:" + resultFile);
         Assert.True(exitCode == 0, output);
 
         var result = new List<string>();
-        using var document = JsonDocument.Parse(output);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(resultFile, TestContext.Current.CancellationToken));
         foreach (var itemType in document.RootElement.GetProperty("Items").EnumerateObject())
         {
             foreach (var item in itemType.Value.EnumerateArray())

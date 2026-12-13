@@ -261,6 +261,38 @@ public static class SymbolicSamples
         return 0;
     }
 
+    /// <summary>Conditions on the result of <c>Math</c> methods.</summary>
+    public static int MathFunctions(int a, int b)
+    {
+        if (Math.Max(a, 1000) - 5 != 77777)
+            return 0;
+
+        if (Math.Abs(b) != 4321 || Math.Min(b, 0) != -4321)
+            return 1;
+
+        if (Math.Clamp(a + b, -10, 100_000) != 73461)
+            return 2;
+
+        return 3;
+    }
+
+    /// <summary>Conditions on characters whose case is converted.</summary>
+    public static int CharCase(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 2)
+            return -1;
+
+        var a = char.ToLowerInvariant((char)data[0]);
+        var b = char.ToUpperInvariant((char)data[1]);
+        if (a + b != 'q' + 'Z' || a - b != 'q' - 'Z')
+            return 0;
+
+        if (!char.IsAsciiLetterUpper((char)data[0]))
+            return 1;
+
+        return 2;
+    }
+
     private static int Scale(int value) => unchecked((value * 3) + 7);
 
     private sealed class Holder

@@ -170,6 +170,7 @@ internal static class SignatureBlob
     public const byte ElementBoolean = 0x02;
     public const byte ElementInt32 = 0x08;
     public const byte ElementInt64 = 0x0A;
+    public const byte ElementDouble = 0x0D;
     public const byte ElementString = 0x0E;
     public const byte ElementIntPtr = 0x18;
     public const byte ElementObject = 0x1C;

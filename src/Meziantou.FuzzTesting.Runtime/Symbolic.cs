@@ -862,6 +862,9 @@ public static unsafe class Symbolic
             SymbolicCharPredicate.IsLower => char.IsLower(value),
             SymbolicCharPredicate.IsUpper => char.IsUpper(value),
             SymbolicCharPredicate.IsWhiteSpace => char.IsWhiteSpace(value),
+            SymbolicCharPredicate.IsAsciiHexDigitLower => char.IsAsciiHexDigitLower(value),
+            SymbolicCharPredicate.IsAsciiHexDigitUpper => char.IsAsciiHexDigitUpper(value),
+            SymbolicCharPredicate.IsControl => char.IsControl(value),
             _ => throw new InvalidProgramException("Unexpected predicate " + predicate),
         };
 
@@ -883,6 +886,9 @@ public static unsafe class Symbolic
                 SymbolicCharPredicate.IsAsciiLetterUpper or SymbolicCharPredicate.IsUpper => Range(x, 'A', 'Z'),
                 SymbolicCharPredicate.IsAsciiLetterOrDigit or SymbolicCharPredicate.IsLetterOrDigit => Or(Digit(x), Letter(x)),
                 SymbolicCharPredicate.IsAsciiHexDigit => Or(Digit(x), Range(NewNode(SymbolicOp.Or, 32, x, Constant(0x20, 32), 0), 'a', 'f')),
+                SymbolicCharPredicate.IsAsciiHexDigitLower => Or(Digit(x), Range(x, 'a', 'f')),
+                SymbolicCharPredicate.IsAsciiHexDigitUpper => Or(Digit(x), Range(x, 'A', 'F')),
+                SymbolicCharPredicate.IsControl => Or(NewNode(SymbolicOp.Compare, 32, x, Constant(0x7F, 32), 0, SymbolicComparison.Equal), Range(x, '\0', (char)0x1F)),
                 SymbolicCharPredicate.IsWhiteSpace => Or(NewNode(SymbolicOp.Compare, 32, x, Constant(' ', 32), 0, SymbolicComparison.Equal), Range(x, '\t', '\r')),
                 _ => 0,
             };
@@ -898,6 +904,161 @@ public static unsafe class Symbolic
 
             static int Or(int a, int b) => NewNode(SymbolicOp.Or, 32, a, b, 0);
         }
+    }
+
+    /// <summary>
+    /// Replaces <c>char.ToLowerInvariant</c>, <c>char.ToUpperInvariant</c>, <c>char.ToLower</c> and <c>char.ToUpper</c>: for
+    /// an ASCII character, a branch on the case of the letter (as the code of the method), and the converted character.
+    /// </summary>
+    public static int CharCase(int c, int slot, int conversion, int site)
+    {
+        var value = (char)c;
+        var result = conversion switch
+        {
+            0 => char.ToLowerInvariant(value),
+            1 => char.ToUpperInvariant(value),
+            2 => char.ToLower(value),
+            3 => char.ToUpper(value),
+            _ => throw new InvalidProgramException("Unexpected conversion " + conversion),
+        };
+
+        var state = t_state;
+        if (state is null)
+            return result;
+
+        var argument = state.Get(slot);
+        if (argument == 0)
+            return result;
+
+        var toLower = conversion is 0 or 2;
+        var converts = toLower ? char.IsAsciiLetterUpper(value) : char.IsAsciiLetterLower(value);
+        if (value >= 0x80 || result != (converts ? value ^ 0x20 : value))
+        {
+            // Not ASCII, or a culture with other rules
+            state.Set(slot, 0);
+            return result;
+        }
+
+        var x = Resize(argument, 32, signed: false);
+        var first = NewNode(SymbolicOp.Sub, 32, x, Constant(toLower ? 'A' : 'a', 32), 0);
+        AddBranch(site, NewNode(SymbolicOp.Compare, 32, first, Constant(25, 32), 0, SymbolicComparison.LessThanOrEqualUnsigned), converts ? 1 : 0, 0, SymbolicBranchKind.Condition);
+        state.Set(slot, converts ? NewNode(SymbolicOp.Xor, 32, x, Constant(0x20, 32), 0) : x);
+        return result;
+    }
+
+    // ---- Math: a branch, as in the code of the method, and the operand it returns ----
+
+    /// <summary>Replaces <c>Math.Min</c> and <c>Math.Max</c>.</summary>
+    public static int Math32(int a, int b, int slot, int function, int site)
+    {
+        var first = IsFirst((SymbolicMathFunction)function, a, b, 32, out var comparison);
+        RecordSelection(slot, comparison, a, b, 32, site, first);
+        return first ? a : b;
+    }
+
+    public static long Math64(long a, long b, int slot, int function, int site)
+    {
+        var first = IsFirst((SymbolicMathFunction)function, a, b, 64, out var comparison);
+        RecordSelection(slot, comparison, a, b, 64, site, first);
+        return first ? a : b;
+    }
+
+    /// <summary>Replaces <c>Math.Abs</c>.</summary>
+    public static int Abs32(int a, int slot, int site)
+    {
+        var result = Math.Abs(a);
+        RecordAbs(slot, a, 32, site);
+        return result;
+    }
+
+    public static long Abs64(long a, int slot, int site)
+    {
+        var result = Math.Abs(a);
+        RecordAbs(slot, a, 64, site);
+        return result;
+    }
+
+    /// <summary>Replaces <c>Math.Clamp</c>.</summary>
+    public static int Clamp32(int value, int min, int max, int slot, int unsigned, int site)
+    {
+        var result = unsigned != 0 ? (int)Math.Clamp((uint)value, (uint)min, (uint)max) : Math.Clamp(value, min, max);
+        RecordClamp(slot, value, min, max, 32, unsigned != 0, site);
+        return result;
+    }
+
+    public static long Clamp64(long value, long min, long max, int slot, int unsigned, int site)
+    {
+        var result = unsigned != 0 ? (long)Math.Clamp((ulong)value, (ulong)min, (ulong)max) : Math.Clamp(value, min, max);
+        RecordClamp(slot, value, min, max, 64, unsigned != 0, site);
+        return result;
+    }
+
+    /// <summary>Whether the method returns its first operand: the result of <c>a comparison b</c>.</summary>
+    private static bool IsFirst(SymbolicMathFunction function, long a, long b, int width, out SymbolicComparison comparison)
+    {
+        comparison = function switch
+        {
+            SymbolicMathFunction.Min => SymbolicComparison.LessThanOrEqual,
+            SymbolicMathFunction.Max => SymbolicComparison.GreaterThanOrEqual,
+            SymbolicMathFunction.MinUnsigned => SymbolicComparison.LessThanOrEqualUnsigned,
+            SymbolicMathFunction.MaxUnsigned => SymbolicComparison.GreaterThanOrEqualUnsigned,
+            _ => throw new InvalidProgramException("Unexpected function " + function),
+        };
+        return Evaluate(comparison, a, b, width);
+    }
+
+    private static void RecordSelection(int slot, SymbolicComparison comparison, long a, long b, int width, int site, bool first)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var result = state.Get(first ? slot : slot + 1);
+        RecordCompareBranch(slot, comparison, a, b, width, site, first);
+        state.Set(slot, result);
+    }
+
+    private static void RecordAbs(int slot, long a, int width, int site)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        var node = state.Get(slot);
+        if (node == 0)
+            return;
+
+        AddBranch(site, NewNode(SymbolicOp.Compare, 32, node, Constant(0, width), 0, SymbolicComparison.LessThan), a < 0 ? 1 : 0, 0, SymbolicBranchKind.Condition);
+        if (a < 0)
+        {
+            state.Set(slot, NewNode(SymbolicOp.Neg, width, node, 0, 0));
+        }
+    }
+
+    private static void RecordClamp(int slot, long value, long min, long max, int width, bool unsigned, int site)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        // value < min ? min : value > max ? max : value
+        var maxNode = state.Get(slot + 2);
+        var comparison = unsigned ? SymbolicComparison.LessThanUnsigned : SymbolicComparison.LessThan;
+        var isLess = Evaluate(comparison, value, min, width);
+        var node = state.Get(slot);
+        var minNode = state.Get(slot + 1);
+        RecordCompareBranch(slot, comparison, value, min, width, site, isLess);
+        if (isLess)
+        {
+            state.Set(slot, minNode);
+            return;
+        }
+
+        state.Set(slot + 1, maxNode);
+        comparison = unsigned ? SymbolicComparison.GreaterThanUnsigned : SymbolicComparison.GreaterThan;
+        var isGreater = Evaluate(comparison, value, max, width);
+        RecordCompareBranch(slot, comparison, value, max, width, site, isGreater);
+        state.Set(slot, isGreater ? maxNode : node);
     }
 
     // ---- Data movement ----

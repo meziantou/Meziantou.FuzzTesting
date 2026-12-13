@@ -53,7 +53,7 @@ public static class InputToState
                 if (value1 == value2 && comparison.Kind is CmpKind.Equal or CmpKind.NotEqual)
                     continue;
 
-                var ordered = comparison.Kind is not (CmpKind.Equal or CmpKind.NotEqual);
+                var ordered = comparison.Kind is not (CmpKind.Equal or CmpKind.NotEqual or CmpKind.KeyLookup);
                 AddIntegerTargets(generator, value1, value2, comparison.IntegerSize, ordered);
                 AddIntegerTargets(generator, value2, value1, comparison.IntegerSize, ordered);
             }
@@ -155,6 +155,9 @@ public static class InputToState
                 ReplaceAll(from, to);
                 if (isString)
                 {
+                    // The name of an XML element is in its start and end tags: replacing only one is invalid
+                    ReplaceTogether(from, to);
+
                     // The value may be read with FuzzInput.ReadString: terminate it, so the next values are read from the rest
                     ReplaceAll(from, [.. TypedFieldMutator.EncodeVariableLength(to, terminate: true)]);
                 }
@@ -217,6 +220,30 @@ public static class InputToState
                 Splice(start + index, from.Length, to);
                 occurrences++;
                 start += index + 1;
+            }
+        }
+
+        /// <summary>Replaces all the occurrences in one candidate, when there are several.</summary>
+        private void ReplaceTogether(ReadOnlySpan<byte> from, ReadOnlySpan<byte> to)
+        {
+            var count = _input.AsSpan().Count(from);
+            if (IsFull || count < 2 || _input.Length + ((long)count * (to.Length - from.Length)) > _maxSize)
+                return;
+
+            var candidate = new List<byte>(_input.Length + Math.Max(0, count * (to.Length - from.Length)));
+            var rest = _input.AsSpan();
+            while (rest.IndexOf(from) is >= 0 and var index)
+            {
+                candidate.AddRange(rest[..index]);
+                candidate.AddRange(to);
+                rest = rest[(index + from.Length)..];
+            }
+
+            candidate.AddRange(rest);
+            byte[] result = [.. candidate];
+            if (_hashes.Add(Hash(result)))
+            {
+                Candidates.Add(result);
             }
         }
 

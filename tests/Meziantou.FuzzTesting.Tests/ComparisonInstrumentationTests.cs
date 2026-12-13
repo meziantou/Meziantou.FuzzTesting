@@ -401,6 +401,143 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
         ICollection<string> IDictionary<string, int>.Keys => throw new NotSupportedException();
     }
 
+    private List<CmpLogEntry> RunMore(string methodName, object argument, out string result)
+    {
+        CmpLogHeader.Reset(_cmpLog);
+        result = (string)_samples.Assembly.GetType(typeof(MoreLookupSamples).FullName!)!.GetMethod(methodName)!.Invoke(null, [argument])!;
+        return CmpLogHeader.ReadEntries(_cmpLog);
+    }
+
+    [Theory]
+    [InlineData(nameof(MoreLookupSamples.Collections))]
+    [InlineData(nameof(MoreLookupSamples.Strings))]
+    [InlineData(nameof(MoreLookupSamples.Parsing))]
+    [InlineData(nameof(MoreLookupSamples.Conversions))]
+    [InlineData(nameof(MoreLookupSamples.Xml))]
+    public void MoreLookups_SameResultsAsOriginal(string methodName)
+    {
+        foreach (var value in new[] { "", "abc", "select", "SELECT", "red", "name", "host", "size", "root", "Monday", "monday", "2024-01-02", "2024-01-02T03:04:05Z", "12", "-1", "0x1F", "101", "300", "1.5", "1.2.3", "::1", "true", "QUJD", "QUJ", "secret", "https://example.com/", "0f8fad5b-d9cb-469f-a165-70867728950e", new string('9', 44) })
+        {
+            CompareMore(methodName, value);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(122)]
+    [InlineData(1234)]
+    [InlineData(4321)]
+    [InlineData(0xCAFE)]
+    [InlineData(-1)]
+    [InlineData(int.MinValue)]
+    public void ValueKeys_SameResultsAsOriginal(int value) => CompareMore(nameof(MoreLookupSamples.ValueKeys), value);
+
+    [Theory]
+    [InlineData(0d)]
+    [InlineData(1d)]
+    [InlineData(1234.5)]
+    [InlineData(2.5)]
+    [InlineData(-7.25)]
+    [InlineData(0.1)]
+    [InlineData(1e15)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void FloatingPoint_SameResultsAsOriginal(double value) => CompareMore(nameof(MoreLookupSamples.Numbers), value);
+
+    private void CompareMore(string methodName, object value)
+    {
+        string? expected = null, actual = null;
+        var expectedException = Record.Exception(() => expected = (string)typeof(MoreLookupSamples).GetMethod(methodName)!.Invoke(null, [value])!);
+        var actualException = Record.Exception(() => RunMore(methodName, value, out actual));
+        Assert.Equal((expectedException?.InnerException?.GetType(), expectedException?.InnerException?.Message), (actualException?.InnerException?.GetType(), actualException?.InnerException?.Message));
+        Assert.Null(expectedException);
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(nameof(MoreLookupSamples.Collections), "ImmutableDictionary`2.TryGetValue", "ImmutableSortedDictionary`2.get_Item", "SortedDictionary`2.Remove", "SortedList`2.TryGetValue", "OrderedDictionary`2.TryGetValue", "ConcurrentDictionary`2.get_Item", "ConcurrentDictionary`2.TryRemove", "CollectionExtensions.GetValueOrDefault", "Dictionary`2.Remove", "IDictionary`2.Remove")]
+    [InlineData(nameof(MoreLookupSamples.Collections), "HashSet`1.Remove", "SortedSet`1.Contains", "ImmutableHashSet`1.Contains", "ImmutableSortedSet`1.Contains", "ImmutableList`1.Contains", "ImmutableArray`1.Contains", "ImmutableArray`1.IndexOf", "List`1.IndexOf", "IList`1.IndexOf", "List`1.Remove", "ICollection`1.Remove", "Hashtable.get_Item", "Hashtable.Contains", "Hashtable.ContainsKey", "IDictionary.get_Item", "IDictionary.Contains", "NameValueCollection.get_Item")]
+    [InlineData(nameof(MoreLookupSamples.ValueKeys), "Dictionary`2.TryGetValue", "Dictionary`2.ContainsKey", "Dictionary`2.get_Item", "HashSet`1.Contains", "List`1.Contains", "Enum.IsDefined", "Int32.CompareTo", "Int32.Equals", "Int64.CompareTo", "Byte.Equals")]
+    [InlineData(nameof(MoreLookupSamples.Strings), "String.Compare", "String.CompareOrdinal", "String.IndexOf", "String.LastIndexOf", "MemoryExtensions.LastIndexOf", "MemoryExtensions.CompareTo", "CryptographicOperations.FixedTimeEquals", "Enum.TryParse", "Enum.Parse", "Enum.IsDefined")]
+    [InlineData(nameof(MoreLookupSamples.Parsing), "DateTime.TryParse", "DateTime.Parse", "DateTime.ParseExact", "DateTime.TryParseExact", "DateTimeOffset.TryParse", "DateTimeOffset.Parse", "DateOnly.TryParse", "TimeOnly.TryParse", "TimeSpan.Parse", "Guid.Parse", "Guid..ctor", "Boolean.Parse", "Version.Parse", "Version..ctor", "IPAddress.Parse", "Uri..ctor")]
+    [InlineData(nameof(MoreLookupSamples.Conversions), "Convert.ToByte", "Convert.ToSByte", "Convert.ToInt16", "Convert.ToUInt16", "Convert.ToInt32", "Convert.ToUInt32", "Convert.ToInt64", "Convert.ToUInt64", "Convert.ToSingle", "Convert.ToDouble", "Convert.ToDecimal", "Convert.ToBoolean", "Convert.ToDateTime", "Convert.FromBase64String", "Convert.FromHexString", "Convert.TryFromBase64String", "Convert.TryFromBase64Chars")]
+    [InlineData(nameof(MoreLookupSamples.Xml), "XContainer.Element", "XContainer.Elements", "XContainer.Descendants", "XElement.Attribute", "XName.op_Equality", "XName.op_Inequality", "XmlNode.get_Item", "XmlElement.GetAttribute", "XmlElement.HasAttribute", "XmlAttributeCollection.get_ItemOf", "XmlReader.IsStartElement", "XmlReader.GetAttribute", "XmlReader.MoveToAttribute")]
+    [InlineData(nameof(MoreLookupSamples.Numbers), "Double.CompareTo", "Double.Equals", "Single.CompareTo", "Single.Equals", "Half.CompareTo", "BigInteger.op_Equality", "BigInteger.op_LessThan", "BigInteger.Compare", "Int128.op_LessThan", "UInt128.op_GreaterThan", "Decimal.Compare", "TimeSpan.Compare", "DateTime.Compare")]
+    public void MoreLookups_AreRedirected(string methodName, params string[] kinds)
+    {
+        var recorded = InstrumentationMap.Load(_samples.MapPath).Comparisons
+            .Where(c => c.Method.Contains("MoreLookupSamples", StringComparison.Ordinal) && (c.Method.EndsWith("::" + methodName, StringComparison.Ordinal) || c.Method.Contains("<" + methodName + ">", StringComparison.Ordinal)))
+            .Select(c => c.Kind)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.All(kinds, kind => Assert.Contains(kind, recorded));
+    }
+
+    private static List<(string, string)> Texts(IEnumerable<CmpLogEntry> entries, CmpKind kind)
+        => [.. entries.Where(e => e.Kind == kind && e.IntegerSize == 0 && !e.Flags.HasFlag(CmpLogFlags.DictionaryOnly)).Select(e => (Text(e.GetOperand1()), Text(e.GetOperand2())))];
+
+    [Fact]
+    public void ValueKeys_AreRecordedAsIntegers()
+    {
+        var entries = RunMore(nameof(MoreLookupSamples.ValueKeys), 77, out _);
+        var keys = entries.Where(e => e.Kind == CmpKind.KeyLookup && e.IntegerSize > 0).Select(e => (e.Integer1, e.Integer2, e.IntegerSize)).ToList();
+        Assert.Contains((77, 1234, (byte)4), keys);
+        Assert.Contains((77, 56789, (byte)4), keys);
+        Assert.Contains((77, 1L << 40, (byte)8), keys);
+        Assert.Contains((77, 'z', (byte)2), keys);
+        Assert.Contains((77, 200, (byte)1), keys);
+        Assert.Contains((77, 0xCAFE, (byte)4), keys);
+        Assert.Contains(keys, key => key is (77, >= 0 and <= 6, 4)); // Enum.IsDefined
+        Assert.Contains(entries, e => e.Kind == CmpKind.Value && Text(e.GetOperand2()) == "0f8fad5b-d9cb-469f-a165-70867728950e");
+        Assert.Contains(entries, e => e.Kind == CmpKind.LessThan && e.Integer1 == 77 && e.Integer2 == 4321);
+    }
+
+    [Fact]
+    public void MoreCollections_RecordKeys()
+    {
+        var keys = Texts(RunMore(nameof(MoreLookupSamples.Collections), "selec", out _), CmpKind.KeyLookup);
+        Assert.Contains(("selec", "select"), keys);
+        Assert.Contains(("selec", "green"), keys);
+        Assert.Contains(("selec", "host"), keys);
+    }
+
+    [Fact]
+    public void Conversions_RecordValuesThatParse()
+    {
+        var entries = RunMore(nameof(MoreLookupSamples.Conversions), "QU!JD", out _);
+        var edits = entries.Where(e => e.Kind == CmpKind.Parse).Select(e => ApplyEdit("QU!JD", e)).ToList();
+        Assert.Contains("QUJD", edits); // Base64, with the valid characters of the input
+        Assert.Contains("D0", edits); // Hexadecimal
+        Assert.Contains("1", edits);
+        Assert.Contains("true", edits);
+    }
+
+    [Fact]
+    public void Xml_RecordsTheNamesOfTheDocument()
+    {
+        var entries = RunMore(nameof(MoreLookupSamples.Xml), "port", out _);
+        var names = Texts(entries, CmpKind.KeyLookup);
+        Assert.Contains(("host", "port"), names);
+        Assert.Contains(("name", "port"), names);
+        Assert.Contains(("size", "port"), names);
+        Assert.Contains(("root", "port"), Texts(entries, CmpKind.StringEquals));
+        var words = entries.Where(e => e.Flags.HasFlag(CmpLogFlags.DictionaryOnly)).Select(e => Text(e.GetOperand2())).ToList();
+        Assert.Contains("<port></port>", words);
+        Assert.Contains(" port=\"\"", words);
+    }
+
+    [Fact]
+    public void FloatingPoint_IsRecordedAsTextAndBits()
+    {
+        var entries = RunMore(nameof(MoreLookupSamples.Numbers), 50d, out _);
+        var texts = Texts(entries, CmpKind.Value);
+        Assert.Contains(("50", "1234.5"), texts);
+        Assert.Contains(("50", "9.25"), texts); // "value < 10.25" becomes true
+        Assert.Contains(entries, e => e.Kind == CmpKind.Value && e.IntegerSize == 8 && e.Integer1 == BitConverter.DoubleToInt64Bits(50) && e.Integer2 == BitConverter.DoubleToInt64Bits(1234.5));
+        Assert.Contains(entries, e => e.Kind == CmpKind.Value && e.IntegerSize == 4 && e.Integer1 == BitConverter.SingleToInt32Bits(50) && e.Integer2 == BitConverter.SingleToInt32Bits(3.5f));
+    }
+
     [Fact]
     public void Switch_IsRecorded()
     {
@@ -446,6 +583,8 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     [InlineData("System.String", "StartsWith", true, new[] { "System.String", "System.StringComparison" }, "StringStartsWithComparison")]
     [InlineData("System.String", "StartsWith", true, new[] { "System.Char" }, null)]
     [InlineData("System.String", "Concat", false, new[] { "System.String", "System.String" }, null)]
+    [InlineData("System.Guid", ".ctor", true, new[] { "System.String" }, "NewGuid")]
+    [InlineData("System.Half", "op_LessThan", false, new[] { "System.Half", "System.Half" }, null)]
     [InlineData("System.Object", "Equals", true, new[] { "System.Object" }, null)]
     public void GetWrapperName(string type, string name, bool hasThis, string[] parameters, string? expected)
     {

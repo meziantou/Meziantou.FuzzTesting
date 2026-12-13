@@ -104,4 +104,16 @@ public enum SymbolicCharPredicate
     IsLower,
     IsUpper,
     IsWhiteSpace,
+    IsAsciiHexDigitLower,
+    IsAsciiHexDigitUpper,
+    IsControl,
+}
+
+/// <summary>The <see cref="Math"/> methods modeled for concolic execution (see <see cref="Symbolic.Math32"/>).</summary>
+public enum SymbolicMathFunction
+{
+    Min,
+    Max,
+    MinUnsigned,
+    MaxUnsigned,
 }

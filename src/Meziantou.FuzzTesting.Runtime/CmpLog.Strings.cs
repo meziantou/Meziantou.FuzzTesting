@@ -144,4 +144,116 @@ public static partial class CmpLog
 
         return StringComparison.Ordinal;
     }
+
+    // Parts of strings
+
+    public static int StringCompareParts(string? strA, int indexA, string? strB, int indexB, int length, int site)
+    {
+        var result = string.Compare(strA, indexA, strB, indexB, length);
+        RecordParts(strA, indexA, strB, indexB, length, result, StringComparison.CurrentCulture, site);
+        return result;
+    }
+
+    public static int StringComparePartsIgnoreCase(string? strA, int indexA, string? strB, int indexB, int length, bool ignoreCase, int site)
+    {
+        var result = string.Compare(strA, indexA, strB, indexB, length, ignoreCase);
+        RecordParts(strA, indexA, strB, indexB, length, result, ignoreCase ? StringComparison.CurrentCultureIgnoreCase : StringComparison.CurrentCulture, site);
+        return result;
+    }
+
+    public static int StringComparePartsComparison(string? strA, int indexA, string? strB, int indexB, int length, StringComparison comparisonType, int site)
+    {
+        var result = string.Compare(strA, indexA, strB, indexB, length, comparisonType);
+        RecordParts(strA, indexA, strB, indexB, length, result, comparisonType, site);
+        return result;
+    }
+
+    public static int StringCompareOrdinalParts(string? strA, int indexA, string? strB, int indexB, int length, int site)
+    {
+        var result = string.CompareOrdinal(strA, indexA, strB, indexB, length);
+        RecordParts(strA, indexA, strB, indexB, length, result, StringComparison.Ordinal, site);
+        return result;
+    }
+
+    // Called after the original method, that validates the arguments
+    private static void RecordParts(string? a, int indexA, string? b, int indexB, int length, int result, StringComparison comparison, int site)
+    {
+        if (CanRecord(site))
+        {
+            String(Part(a, indexA, length), Part(b, indexB, length), site, CmpKind.StringCompare, result == 0, comparison);
+        }
+
+        static ReadOnlySpan<char> Part(string? value, int index, int length)
+        {
+            if (value is null || index < 0 || index > value.Length || length < 0)
+                return default;
+
+            return value.AsSpan(index, Math.Min(length, value.Length - index));
+        }
+    }
+
+    public static int StringIndexOfStartComparison(string a, string b, int startIndex, StringComparison comparison, int site)
+    {
+        var result = a.IndexOf(b, startIndex, comparison);
+        String(a, b, site, CmpKind.StringIndexOf, result >= 0, comparison);
+        return result;
+    }
+
+    public static int StringIndexOfStartCount(string a, string b, int startIndex, int count, int site)
+    {
+        var result = a.IndexOf(b, startIndex, count);
+        String(a, b, site, CmpKind.StringIndexOf, result >= 0, StringComparison.CurrentCulture);
+        return result;
+    }
+
+    public static int StringIndexOfStartCountComparison(string a, string b, int startIndex, int count, StringComparison comparison, int site)
+    {
+        var result = a.IndexOf(b, startIndex, count, comparison);
+        String(a, b, site, CmpKind.StringIndexOf, result >= 0, comparison);
+        return result;
+    }
+
+    public static int StringLastIndexOfStart(string a, string b, int startIndex, int site)
+    {
+        var result = a.LastIndexOf(b, startIndex);
+        String(a, b, site, CmpKind.StringIndexOf, result >= 0, StringComparison.CurrentCulture);
+        return result;
+    }
+
+    public static int StringLastIndexOfStartComparison(string a, string b, int startIndex, StringComparison comparison, int site)
+    {
+        var result = a.LastIndexOf(b, startIndex, comparison);
+        String(a, b, site, CmpKind.StringIndexOf, result >= 0, comparison);
+        return result;
+    }
+
+    // More spans
+
+    public static int CharsLastIndexOf(ReadOnlySpan<char> a, ReadOnlySpan<char> b, int site)
+    {
+        var result = a.LastIndexOf(b);
+        String(a, b, site, CmpKind.StringIndexOf, result >= 0);
+        return result;
+    }
+
+    public static int BytesLastIndexOf(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int site)
+    {
+        var result = a.LastIndexOf(b);
+        Memory(a, b, site, CmpKind.MemoryIndexOf, result >= 0);
+        return result;
+    }
+
+    public static int CharsCompareToComparison(ReadOnlySpan<char> a, ReadOnlySpan<char> b, StringComparison comparison, int site)
+    {
+        var result = a.CompareTo(b, comparison);
+        String(a, b, site, CmpKind.StringCompare, result == 0, comparison);
+        return result;
+    }
+
+    public static bool BytesFixedTimeEquals(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, int site)
+    {
+        var result = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(left, right);
+        Memory(left, right, site, CmpKind.MemoryEquals, result);
+        return result;
+    }
 }

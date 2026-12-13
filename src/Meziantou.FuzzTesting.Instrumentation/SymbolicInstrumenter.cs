@@ -76,6 +76,18 @@ internal sealed class SymbolicInstrumenter
         ["IsLower"] = SymbolicCharPredicate.IsLower,
         ["IsUpper"] = SymbolicCharPredicate.IsUpper,
         ["IsWhiteSpace"] = SymbolicCharPredicate.IsWhiteSpace,
+        ["IsAsciiHexDigitLower"] = SymbolicCharPredicate.IsAsciiHexDigitLower,
+        ["IsAsciiHexDigitUpper"] = SymbolicCharPredicate.IsAsciiHexDigitUpper,
+        ["IsControl"] = SymbolicCharPredicate.IsControl,
+    };
+
+    // char methods that change the case, with the conversion of Symbolic.CharCase
+    private static readonly Dictionary<string, int> CharConversions = new(StringComparer.Ordinal)
+    {
+        ["ToLowerInvariant"] = 0,
+        ["ToUpperInvariant"] = 1,
+        ["ToLower"] = 2,
+        ["ToUpper"] = 3,
     };
 
     // Integers read from bytes: the result is made of the bytes of the input
@@ -449,6 +461,15 @@ internal sealed class SymbolicInstrumenter
             return;
         }
 
+        if (!isNewobj && declaringTypeName == "System.Char" && popCount == 1 && stack[^1] == StackType.Int32 && CharConversions.TryGetValue(called.Name, out var conversion) && !_method.IsPrefixed(instruction))
+        {
+            Replace(instruction, [Ldc(firstSlot), Ldc(conversion), Ldc(CreateSite(instruction, called.Name, [])), Call(_hooks.CharCase)]);
+            return;
+        }
+
+        if (!isNewobj && declaringTypeName == "System.Math" && IsInteger(returnType) && !_method.IsPrefixed(instruction) && TryRewriteMath(instruction, called, returnType, firstSlot))
+            return;
+
         if (!isNewobj && declaringTypeName is "System.Buffers.Binary.BinaryPrimitives" or "System.BitConverter" && IsInteger(returnType) && !_method.IsPrefixed(instruction)
             && ReadIntegerMethods.Contains(declaringTypeName + "::" + called.Name + "(" + string.Join(",", called.DecodeSignature(reader, TypeNameProvider.Instance).ParameterTypes) + ")"))
         {
@@ -491,6 +512,60 @@ internal sealed class SymbolicInstrumenter
         }
 
         After(instruction, [.. after]);
+    }
+
+    /// <summary>Math.Min, Max, Abs and Clamp on integers: a branch, and the operand it selects.</summary>
+    private bool TryRewriteMath(ILInstruction instruction, CalledMethod called, StackType type, int firstSlot)
+    {
+        if (called.Name is not ("Min" or "Max" or "Abs" or "Clamp"))
+            return false;
+
+        var parameters = called.DecodeSignature(_method.Reader, TypeNameProvider.Instance).ParameterTypes;
+        var parameterType = parameters[0];
+        if (parameters.Any(parameter => parameter != parameterType))
+            return false;
+
+        // The small integers are extended to 32 bits on the stack. Math.Abs(short) also throws for the minimum: not modeled.
+        bool unsigned;
+        switch (parameterType)
+        {
+            case "System.Int32" or "System.Int64":
+                unsigned = false;
+                break;
+
+            case "System.Byte" or "System.SByte" or "System.Int16" or "System.UInt16" when called.Name != "Abs":
+                unsigned = false;
+                break;
+
+            case "System.UInt32" or "System.UInt64" when called.Name != "Abs":
+                unsigned = true;
+                break;
+
+            default:
+                return false;
+        }
+
+        var is64 = type == StackType.Int64;
+        var site = CreateSite(instruction, "Math." + called.Name, []);
+        switch (called.Name)
+        {
+            case "Abs":
+                Replace(instruction, [Ldc(firstSlot), Ldc(site), Call(is64 ? _hooks.Abs64 : _hooks.Abs32)]);
+                break;
+
+            case "Clamp":
+                Replace(instruction, [Ldc(firstSlot), Ldc(unsigned ? 1 : 0), Ldc(site), Call(is64 ? _hooks.Clamp64 : _hooks.Clamp32)]);
+                break;
+
+            default:
+                var function = called.Name == "Min"
+                    ? (unsigned ? SymbolicMathFunction.MinUnsigned : SymbolicMathFunction.Min)
+                    : (unsigned ? SymbolicMathFunction.MaxUnsigned : SymbolicMathFunction.Max);
+                Replace(instruction, [Ldc(firstSlot), Ldc((int)function), Ldc(site), Call(is64 ? _hooks.Math64 : _hooks.Math32)]);
+                break;
+        }
+
+        return true;
     }
 
     /// <summary><c>System.Span`1</c> for <c>System.Span`1&lt;System.Char&gt;</c>.</summary>

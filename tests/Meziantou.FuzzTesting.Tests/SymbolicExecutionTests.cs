@@ -83,7 +83,7 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         }
     }
 
-    // The other samples lose the link with the input: Math.Abs (not instrumented), boxing, pointers, iterator state
+    // The other samples lose the link with the input: boxing, pointers, iterator state
     // machines, or code running on another thread after an await
     public static TheoryData<string> TrackedMethodNames => new(
     [
@@ -163,6 +163,7 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         { nameof(SymbolicSamples.Arrays), [1], 1 },
         { nameof(SymbolicSamples.Narrowing), [0], 2 },
         { nameof(SymbolicSamples.Long), [0, 0], 2 },
+        { nameof(SymbolicSamples.MathFunctions), [0, 0], 3 },
     };
 
     [Theory]
@@ -274,6 +275,13 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         // The integers are equations on up to 8 bytes: the built-in solver can't split them, Z3 does
         Assert.SkipUnless(Z3Solver.IsAvailable(out _), "Z3 is not available");
         Assert.Contains(4, ExploreSpan(nameof(SymbolicSamples.BinaryIntegers), new byte[24], ConstraintSolvers.Create(SolverKind.Auto, out _)));
+    }
+
+    [Fact]
+    public void Explore_CharactersWithConvertedCase()
+    {
+        Assert.SkipUnless(Z3Solver.IsAvailable(out _), "Z3 is not available");
+        Assert.Contains(2, ExploreSpan(nameof(SymbolicSamples.CharCase), [1, 2], ConstraintSolvers.Create(SolverKind.Auto, out _)));
     }
 
     [Fact]

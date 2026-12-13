@@ -109,6 +109,47 @@ public static unsafe partial class CmpLog
         return result;
     }
 
+    /// <summary>The static <c>Compare</c> methods.</summary>
+    public static int ValueCompare<T>(T a, T b, int site)
+        where T : struct, IComparable<T>
+    {
+        var result = a.CompareTo(b);
+        if (CanRecord(site)) RecordValues(a, b, CmpKind.LessThan, result < 0, site);
+        return result;
+    }
+
+    /// <summary>
+    /// Records a comparison of floating-point numbers (a branch or <c>ceq</c>/<c>clt</c>/<c>cgt</c>). A <c>float</c> is
+    /// extended to a <c>double</c>, that has the same value.
+    /// </summary>
+    public static void CompareFloat(double operand1, double operand2, int site, int kind)
+    {
+        if (!CanRecord(site) || double.IsNaN(operand1) || double.IsNaN(operand2))
+            return;
+
+        var cmpKind = (CmpKind)kind;
+        var result = cmpKind switch
+        {
+            CmpKind.Equal => operand1 == operand2,
+            CmpKind.NotEqual => operand1 != operand2,
+            CmpKind.LessThan or CmpKind.LessThanUnsigned => operand1 < operand2,
+            CmpKind.LessThanOrEqual or CmpKind.LessThanOrEqualUnsigned => operand1 <= operand2,
+            CmpKind.GreaterThan or CmpKind.GreaterThanUnsigned => operand1 > operand2,
+            _ => operand1 >= operand2,
+        };
+
+        // The kinds of unsigned comparisons are the unordered ones for floating-point numbers: the same without NaN
+        cmpKind = cmpKind switch
+        {
+            CmpKind.LessThanUnsigned => CmpKind.LessThan,
+            CmpKind.LessThanOrEqualUnsigned => CmpKind.LessThanOrEqual,
+            CmpKind.GreaterThanUnsigned => CmpKind.GreaterThan,
+            CmpKind.GreaterThanOrEqualUnsigned => CmpKind.GreaterThanOrEqual,
+            _ => cmpKind,
+        };
+        RecordValues(operand1, operand2, cmpKind, result, site);
+    }
+
     private static bool AreEqual<T>(T? a, T? b)
         where T : IEquatable<T>
         => a is null ? b is null : a.Equals(b);
@@ -186,9 +227,41 @@ public static unsafe partial class CmpLog
                     Pair(x, y, static (value, units) => value + units, static value => value.ToString(CultureInfo.InvariantCulture));
                     break;
 
+                case (double x, double y):
+                    FloatingPoint(x, y);
+                    break;
+
+                case (float x, float y):
+                    FloatingPoint(x, y);
+                    break;
+
+                case (Half x, Half y):
+                    FloatingPoint((double)x, (double)y);
+                    break;
+
+                case (System.Numerics.BigInteger x, System.Numerics.BigInteger y):
+                    Pair(x, y, static (value, units) => value + units, static value => value.ToString(CultureInfo.InvariantCulture));
+                    break;
+
+                case (Int128 x, Int128 y):
+                    Pair(x, y, static (value, units) => value + units, static value => value.ToString(CultureInfo.InvariantCulture));
+                    break;
+
+                case (UInt128 x, UInt128 y):
+                    Pair(x, y, static (value, units) => units < 0 ? value - 1 : value + (uint)units, static value => value.ToString(CultureInfo.InvariantCulture));
+                    break;
+
                 case (Version x, Version y):
                     // The next version, or the version before all the ones with the same major number
                     Pair(x, y, static (value, major) => major == 0 ? value : major > 0 ? new Version(value.Major + 1, 0) : new Version(Math.Max(0, value.Major - 1), 0), static value => value.ToString());
+                    break;
+
+                default:
+                    if (TryGetInteger(a, out var integerA, out var size) && TryGetInteger(b, out var integerB, out _) && Allocate(site) is var entry && entry is not null)
+                    {
+                        SetIntegers(entry, site, kind, integerA, integerB, size, result);
+                    }
+
                     break;
             }
         }
@@ -203,6 +276,26 @@ public static unsafe partial class CmpLog
             if (entry is not null)
             {
                 SetIntegers(entry, site, kind, x, y, 8, result);
+            }
+        }
+
+        // As text, and as the 8 bytes of a double and the 4 bytes of a float (with the next values, for an order)
+        void FloatingPoint(double x, double y)
+        {
+            Pair(x, y, static (value, units) => value + units, static value => value.ToString(CultureInfo.InvariantCulture));
+            Bits(BitConverter.DoubleToInt64Bits(x), BitConverter.DoubleToInt64Bits(y), sizeof(double));
+            if ((float)x == x && (float)y == y)
+            {
+                Bits(BitConverter.SingleToInt32Bits((float)x), BitConverter.SingleToInt32Bits((float)y), sizeof(float));
+            }
+        }
+
+        void Bits(long x, long y, byte size)
+        {
+            var entry = x == y ? null : Allocate(site);
+            if (entry is not null)
+            {
+                SetIntegers(entry, site, CmpKind.Value, x, y, size, result);
             }
         }
 

@@ -6,7 +6,8 @@ namespace Meziantou.FuzzTesting.Runtime;
 // Lookups of string keys in collections (dictionaries, sets, lists, enum names). The comparison happens in the
 // framework, through hash codes: the target only sees found / not found. On a miss, the wrappers record the key
 // compared with a few keys of the collection (a different window at each call), so input-to-state can replace it.
-// The wrappers are generic over the type arguments of the collection; they are only used when the key type is string.
+// The wrappers are generic over the type arguments of the collection; they are used when the key type is a string, an
+// integer, a char or a GUID.
 public static partial class CmpLog
 {
     internal const int MaxKeyCandidates = 4;
@@ -390,9 +391,16 @@ public static partial class CmpLog
     {
         try
         {
-            if (key is string text && getKeys(collection) is IEnumerable<string> strings)
+            if (key is string text)
             {
-                RecordKeyLookup(text, strings, site, ignoreCase: false);
+                if (getKeys(collection) is IEnumerable<string> strings)
+                {
+                    RecordKeyLookup(text, strings, site, ignoreCase: false);
+                }
+            }
+            else if (key is not null)
+            {
+                RecordValueKeyLookup(key, [.. getKeys(collection).Take(MaxEnumeratedKeys)], site);
             }
         }
         catch (Exception)
@@ -404,7 +412,7 @@ public static partial class CmpLog
     {
         try
         {
-            if (key is string && !contains(collection, key))
+            if (key is not null && !contains(collection, key))
             {
                 RecordKeyLookup(key, collection, getKeys, site);
             }

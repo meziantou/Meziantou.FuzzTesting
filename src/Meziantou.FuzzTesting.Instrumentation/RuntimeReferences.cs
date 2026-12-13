@@ -39,6 +39,7 @@ internal sealed class RuntimeReferences
         Compare4 = CreateStatic(_cmpLogType, "Compare4", ElementVoid, ElementInt32, ElementInt32, ElementInt32, ElementInt32);
         Compare8 = CreateStatic(_cmpLogType, "Compare8", ElementVoid, ElementInt64, ElementInt64, ElementInt32, ElementInt32);
         CompareNative = CreateStatic(_cmpLogType, "CompareNative", ElementVoid, ElementIntPtr, ElementIntPtr, ElementInt32, ElementInt32);
+        CompareFloat = CreateStatic(_cmpLogType, "CompareFloat", ElementVoid, ElementDouble, ElementDouble, ElementInt32, ElementInt32);
         Switch = CreateStatic(_cmpLogType, "Switch", ElementVoid, ElementInt32, ElementInt32, ElementInt32);
 
         var attributeType = context.AddTypeReference(runtimeAssembly, RuntimeNamespace, "FuzzingInstrumentedAttribute");
@@ -69,6 +70,8 @@ internal sealed class RuntimeReferences
     public MemberReferenceHandle Compare8 { get; }
 
     public MemberReferenceHandle CompareNative { get; }
+
+    public MemberReferenceHandle CompareFloat { get; }
 
     public MemberReferenceHandle Switch { get; }
 

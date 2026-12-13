@@ -13,6 +13,11 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
 {
     private const string RegexType = "System.Text.RegularExpressions.Regex";
 
+    /// <summary>The first type argument, in the keys, of the collections whose keys are one of <see cref="ValueKeyTypes"/>.</summary>
+    private const string ValueKey = "System.ValueType";
+
+    private static readonly HashSet<string> ValueKeyTypes = new(StringComparer.Ordinal) { "System.Byte", "System.SByte", "System.Int16", "System.UInt16", "System.Char", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64", "System.Guid" };
+
     private static readonly Dictionary<string, Wrapper> RedirectedMethods = CreateRedirectedMethods();
     private static readonly HashSet<string> RedirectedTypes = [.. RedirectedMethods.Keys.Select(key => key[..key.IndexOf("::", StringComparison.Ordinal)])];
     private static readonly Dictionary<string, string[]> WrapperAssemblies = new(StringComparer.Ordinal);
@@ -56,10 +61,11 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
                     switches.Add(instruction);
                 }
             }
-            else if (code is ILOpCode.Call or ILOpCode.Callvirt && CalledMethod.Get(method.Reader, instruction.TokenHandle) is { } called)
+            else if (code is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj && CalledMethod.Get(method.Reader, instruction.TokenHandle) is { } called)
             {
                 var wrapper = GetWrapper(method.Reader, called);
-                if (wrapper is not null && !UsesIsolatedAssembly(wrapper, isolatedAssemblies))
+                // A constructor is also called on an existing object ("call Guid::.ctor"): only "newobj" returns the object
+                if (wrapper is not null && (wrapper.Kind == WrapperKind.Constructor) == (code == ILOpCode.Newobj) && !UsesIsolatedAssembly(wrapper, isolatedAssemblies))
                 {
                     calls.Add((instruction, called, wrapper));
                 }
@@ -206,10 +212,11 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         if (!method.Instantiation.IsNil)
         {
             var arguments = method.DecodeInstantiation(reader, TypeNameProvider.Instance);
-            if (arguments.Length != 1)
+            if (arguments.Length is not (1 or 2))
                 return null;
 
-            genericArgument = arguments[0];
+            // With two type arguments (the key and the value), only the first one selects the wrapper
+            genericArgument = arguments.Length == 1 ? arguments[0] : (ValueKeyTypes.Contains(arguments[0]) ? ValueKey : arguments[0]) + ",*";
         }
         else if (signature.GenericParameterCount > 0)
         {
@@ -243,7 +250,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         for (var i = 0; i < count; i++)
         {
             var argument = decoder.DecodeType(ref blob);
-            arguments[i] = i == 0 && argument == "System.String" ? argument : "*";
+            arguments[i] = i > 0 ? "*" : argument == "System.String" ? argument : ValueKeyTypes.Contains(argument) ? ValueKey : "*";
         }
 
         return TypeNameProvider.GetFullName(reader, genericType) + "<" + string.Join(",", arguments) + ">";
@@ -366,31 +373,75 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
 
         // Lookups of string keys in collections (wrappers generic over the type arguments of the collection)
         const string Generic = "System.Collections.Generic.";
-        foreach (var (type, prefix) in new[] { (Generic + "Dictionary`2", "Dictionary"), (Generic + "IDictionary`2", "IDictionary"), (Generic + "IReadOnlyDictionary`2", "IReadOnlyDictionary") })
+        const string Immutable = "System.Collections.Immutable.";
+        foreach (var key in new[] { S, ValueKey })
         {
-            Add(type + "<System.String,*>", "TryGetValue", true, null, ["T", "T&"], prefix + "TryGetValue", WrapperKind.GenericType);
-            Add(type + "<System.String,*>", "ContainsKey", true, null, ["T"], prefix + "ContainsKey", WrapperKind.GenericType);
-            Add(type + "<System.String,*>", "get_Item", true, null, ["T"], prefix + "GetItem", WrapperKind.GenericType);
+            foreach (var (type, prefix) in new[]
+            {
+                (Generic + "Dictionary`2", "Dictionary"),
+                (Generic + "IDictionary`2", "IDictionary"),
+                (Generic + "IReadOnlyDictionary`2", "IReadOnlyDictionary"),
+                (Generic + "SortedDictionary`2", "SortedDictionary"),
+                (Generic + "SortedList`2", "SortedList"),
+                (Generic + "OrderedDictionary`2", "OrderedDictionary"),
+                (Immutable + "ImmutableDictionary`2", "ImmutableDictionary"),
+                (Immutable + "ImmutableSortedDictionary`2", "ImmutableSortedDictionary"),
+                ("System.Collections.Concurrent.ConcurrentDictionary`2", "ConcurrentDictionary"),
+                ("System.Collections.Frozen.FrozenDictionary`2", "FrozenDictionary"),
+            })
+            {
+                var dictionary = type + "<" + key + ",*>";
+                Add(dictionary, "TryGetValue", true, null, ["T", "T&"], prefix + "TryGetValue", WrapperKind.GenericType);
+                Add(dictionary, "ContainsKey", true, null, ["T"], prefix + "ContainsKey", WrapperKind.GenericType);
+                if (prefix != "FrozenDictionary") // It returns a reference
+                {
+                    Add(dictionary, "get_Item", true, null, ["T"], prefix + "GetItem", WrapperKind.GenericType);
+                }
+
+                if (prefix is "Dictionary" or "IDictionary" or "SortedDictionary")
+                {
+                    Add(dictionary, "Remove", true, null, ["T"], prefix + "Remove", WrapperKind.GenericType);
+                }
+            }
+
+            Add(Generic + "Dictionary`2<" + key + ",*>", "Remove", true, null, ["T", "T&"], nameof(CmpLog.DictionaryRemove), WrapperKind.GenericType);
+            Add("System.Collections.Concurrent.ConcurrentDictionary`2<" + key + ",*>", "TryRemove", true, null, ["T", "T&"], nameof(CmpLog.ConcurrentDictionaryTryRemove), WrapperKind.GenericType);
+            const string ReadOnlyDictionary = Generic + "IReadOnlyDictionary`2<T,T>";
+            Add(Generic + "CollectionExtensions", "GetValueOrDefault", false, key + ",*", [ReadOnlyDictionary, "T"], nameof(CmpLog.GetValueOrDefault), WrapperKind.GenericMethod);
+            Add(Generic + "CollectionExtensions", "GetValueOrDefault", false, key + ",*", [ReadOnlyDictionary, "T", "T"], nameof(CmpLog.GetValueOrDefault), WrapperKind.GenericMethod);
+
+            foreach (var (type, name, wrapper, valueType) in new[]
+            {
+                (Generic + "HashSet`1", "Contains", nameof(CmpLog.HashSetContains), false),
+                (Generic + "ISet`1", "Contains", nameof(CmpLog.ISetContains), false),
+                (Generic + "IReadOnlySet`1", "Contains", nameof(CmpLog.IReadOnlySetContains), false),
+                (Generic + "ICollection`1", "Contains", nameof(CmpLog.ICollectionContains), false),
+                (Generic + "List`1", "Contains", nameof(CmpLog.ListContains), false),
+                (Generic + "SortedSet`1", "Contains", nameof(CmpLog.SortedSetContains), false),
+                ("System.Collections.Frozen.FrozenSet`1", "Contains", nameof(CmpLog.FrozenSetContains), false),
+                (Immutable + "ImmutableHashSet`1", "Contains", nameof(CmpLog.ImmutableHashSetContains), false),
+                (Immutable + "ImmutableSortedSet`1", "Contains", nameof(CmpLog.ImmutableSortedSetContains), false),
+                (Immutable + "ImmutableList`1", "Contains", nameof(CmpLog.ImmutableListContains), false),
+                (Immutable + "ImmutableArray`1", "Contains", nameof(CmpLog.ImmutableArrayContains), true),
+                (Immutable + "ImmutableArray`1", "IndexOf", nameof(CmpLog.ImmutableArrayIndexOf), true),
+                (Generic + "HashSet`1", "Remove", nameof(CmpLog.HashSetRemove), false),
+                (Generic + "ICollection`1", "Remove", nameof(CmpLog.ICollectionRemove), false),
+                (Generic + "List`1", "Remove", nameof(CmpLog.ListRemove), false),
+                (Generic + "List`1", "IndexOf", nameof(CmpLog.ListIndexOf), false),
+                (Generic + "IList`1", "IndexOf", nameof(CmpLog.IListIndexOf), false),
+            })
+            {
+                Add(type + "<" + key + ">", name, true, null, ["T"], wrapper, WrapperKind.GenericType, valueType: valueType);
+            }
         }
 
-        foreach (var (type, prefix) in new[] { ("System.Collections.Concurrent.ConcurrentDictionary`2", "ConcurrentDictionary"), ("System.Collections.Frozen.FrozenDictionary`2", "FrozenDictionary") })
-        {
-            Add(type + "<System.String,*>", "TryGetValue", true, null, ["T", "T&"], prefix + "TryGetValue", WrapperKind.GenericType);
-            Add(type + "<System.String,*>", "ContainsKey", true, null, ["T"], prefix + "ContainsKey", WrapperKind.GenericType);
-        }
-
-        foreach (var (type, wrapper) in new[]
-        {
-            (Generic + "HashSet`1", nameof(CmpLog.HashSetContains)),
-            (Generic + "ISet`1", nameof(CmpLog.ISetContains)),
-            (Generic + "IReadOnlySet`1", nameof(CmpLog.IReadOnlySetContains)),
-            (Generic + "ICollection`1", nameof(CmpLog.ICollectionContains)),
-            (Generic + "List`1", nameof(CmpLog.ListContains)),
-            ("System.Collections.Frozen.FrozenSet`1", nameof(CmpLog.FrozenSetContains)),
-        })
-        {
-            Add(type + "<System.String>", "Contains", true, null, ["T"], wrapper, WrapperKind.GenericType);
-        }
+        const string O = "System.Object";
+        Add("System.Collections.Hashtable", "get_Item", true, null, [O], nameof(CmpLog.HashtableGetItem));
+        Add("System.Collections.Hashtable", "Contains", true, null, [O], nameof(CmpLog.HashtableContains));
+        Add("System.Collections.Hashtable", "ContainsKey", true, null, [O], nameof(CmpLog.HashtableContainsKey));
+        Add("System.Collections.IDictionary", "get_Item", true, null, [O], nameof(CmpLog.ObjectDictionaryGetItem));
+        Add("System.Collections.IDictionary", "Contains", true, null, [O], nameof(CmpLog.ObjectDictionaryContains));
+        Add("System.Collections.Specialized.NameValueCollection", "get_Item", true, null, [S], nameof(CmpLog.NameValueCollectionGetItem));
 
         const string IEnumerableT = "System.Collections.Generic.IEnumerable`1<T>";
         Add("System.Linq.Enumerable", "Contains", false, S, [IEnumerableT, "T"], nameof(CmpLog.EnumerableContainsString));
@@ -413,6 +464,13 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         Add(E, "Parse", false, "*", [S, B], nameof(CmpLog.EnumParseGenericIgnoreCase), WrapperKind.GenericMethod);
         Add(E, "TryParse", false, "*", [S, "T&"], nameof(CmpLog.EnumTryParseGeneric), WrapperKind.GenericMethod);
         Add(E, "TryParse", false, "*", [S, B, "T&"], nameof(CmpLog.EnumTryParseGenericIgnoreCase), WrapperKind.GenericMethod);
+
+        Add(E, "IsDefined", false, null, [TypeName, O], nameof(CmpLog.EnumIsDefined));
+        Add(E, "IsDefined", false, "*", ["T"], nameof(CmpLog.EnumIsDefinedGeneric), WrapperKind.GenericMethod);
+        Add(E, "Parse", false, "*", [ROSChar], nameof(CmpLog.EnumParseChars), WrapperKind.GenericMethod);
+        Add(E, "Parse", false, "*", [ROSChar, B], nameof(CmpLog.EnumParseCharsIgnoreCase), WrapperKind.GenericMethod);
+        Add(E, "TryParse", false, "*", [ROSChar, "T&"], nameof(CmpLog.EnumTryParseChars), WrapperKind.GenericMethod);
+        Add(E, "TryParse", false, "*", [ROSChar, B, "T&"], nameof(CmpLog.EnumTryParseCharsIgnoreCase), WrapperKind.GenericMethod);
 
         // System.Text.Json: wrappers in Meziantou.FuzzTesting.Runtime.Json, loaded with the System.Text.Json of the target
         const string Reader = "System.Text.Json.Utf8JsonReader";
@@ -520,6 +578,123 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         Add("System.Uri", "op_Equality", false, null, ["System.Uri", "System.Uri"], nameof(CmpLog.UriEquality));
         Add("System.Uri", "op_Inequality", false, null, ["System.Uri", "System.Uri"], nameof(CmpLog.UriInequality));
         Add("System.Linq.Enumerable", "SequenceEqual", false, "System.Byte", ["System.Collections.Generic.IEnumerable`1<T>", "System.Collections.Generic.IEnumerable`1<T>"], nameof(CmpLog.EnumerableBytesSequenceEqual));
+
+        // Parts of strings, and more spans
+        Add(S, "Compare", false, null, [S, I, S, I, I], nameof(CmpLog.StringCompareParts));
+        Add(S, "Compare", false, null, [S, I, S, I, I, B], nameof(CmpLog.StringComparePartsIgnoreCase));
+        Add(S, "Compare", false, null, [S, I, S, I, I, C], nameof(CmpLog.StringComparePartsComparison));
+        Add(S, "CompareOrdinal", false, null, [S, I, S, I, I], nameof(CmpLog.StringCompareOrdinalParts));
+        Add(S, "IndexOf", true, null, [S, I, C], nameof(CmpLog.StringIndexOfStartComparison));
+        Add(S, "IndexOf", true, null, [S, I, I], nameof(CmpLog.StringIndexOfStartCount));
+        Add(S, "IndexOf", true, null, [S, I, I, C], nameof(CmpLog.StringIndexOfStartCountComparison));
+        Add(S, "LastIndexOf", true, null, [S, I], nameof(CmpLog.StringLastIndexOfStart));
+        Add(S, "LastIndexOf", true, null, [S, I, C], nameof(CmpLog.StringLastIndexOfStartComparison));
+        Add(M, "LastIndexOf", false, "System.Char", [ROS, ROS], nameof(CmpLog.CharsLastIndexOf));
+        Add(M, "LastIndexOf", false, "System.Byte", [ROS, ROS], nameof(CmpLog.BytesLastIndexOf));
+        Add(M, "CompareTo", false, null, [ROSChar, ROSChar, C], nameof(CmpLog.CharsCompareToComparison));
+        Add("System.Security.Cryptography.CryptographicOperations", "FixedTimeEquals", false, null, [ROSByte, ROSByte], nameof(CmpLog.BytesFixedTimeEquals));
+
+        // Parsing of spans, with providers and styles
+        foreach (var type in new[] { "System.DateTime", "System.DateTimeOffset", "System.DateOnly", "System.TimeOnly", "System.TimeSpan", "System.Guid", "System.Boolean", "System.Net.IPAddress" })
+        {
+            var valueType = type != "System.Net.IPAddress";
+            var output = type + "&";
+            Add(type, "TryParse", false, null, [ROSChar, output], nameof(CmpLog.ParsableTryParse), WrapperKind.DeclaringType, valueType);
+            if (type is "System.Guid" or "System.Boolean" or "System.Net.IPAddress")
+            {
+                Add(type, "Parse", false, null, [ROSChar], nameof(CmpLog.ParsableParse), WrapperKind.DeclaringType, valueType);
+            }
+
+            if (type is "System.Boolean" or "System.Net.IPAddress") // No public overload with a provider
+                continue;
+
+            Add(type, "Parse", false, null, [ROSChar, Provider], nameof(CmpLog.ParsableParse), WrapperKind.DeclaringType, valueType);
+            Add(type, "TryParse", false, null, [ROSChar, Provider, output], nameof(CmpLog.ParsableTryParse), WrapperKind.DeclaringType, valueType);
+            Add(type, "TryParse", false, null, [S, Provider, output], nameof(CmpLog.ParsableTryParse), WrapperKind.DeclaringType, valueType);
+            if (type is not ("System.DateTime" or "System.DateTimeOffset")) // They have their own wrapper
+            {
+                Add(type, "Parse", false, null, [S, Provider], nameof(CmpLog.ParsableParse), WrapperKind.DeclaringType, valueType);
+            }
+        }
+
+        foreach (var name in new[] { "DateTime", "DateTimeOffset" })
+        {
+            var type = "System." + name;
+            Add(type, "Parse", false, null, [S, Provider, DateStyles], name + "ParseStyles");
+            Add(type, "Parse", false, null, [ROSChar, Provider, DateStyles], name + "ParseChars");
+            Add(type, "TryParse", false, null, [ROSChar, Provider, DateStyles, type + "&"], name + "TryParseChars");
+            Add(type, "ParseExact", false, null, [ROSChar, ROSChar, Provider, DateStyles], name + "ParseExactChars");
+            Add(type, "TryParseExact", false, null, [ROSChar, ROSChar, Provider, DateStyles, type + "&"], name + "TryParseExactChars");
+        }
+
+        Add("System.Version", "Parse", false, null, [ROSChar], nameof(CmpLog.VersionParseChars));
+        Add("System.Version", "TryParse", false, null, [ROSChar, "System.Version&"], nameof(CmpLog.VersionTryParseChars));
+        Add("System.Guid", ".ctor", true, null, [S], nameof(CmpLog.NewGuid), WrapperKind.Constructor, valueType: true);
+        Add("System.Version", ".ctor", true, null, [S], nameof(CmpLog.NewVersion), WrapperKind.Constructor);
+        Add("System.Uri", ".ctor", true, null, [S], nameof(CmpLog.NewUri), WrapperKind.Constructor);
+        Add("System.Uri", ".ctor", true, null, [S, "System.UriKind"], nameof(CmpLog.NewUriKind), WrapperKind.Constructor);
+
+        const string Convert = "System.Convert";
+        foreach (var name in new[] { "Byte", "SByte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Single", "Double", "Decimal" })
+        {
+            Add(Convert, "To" + name, false, null, [S], "ConvertTo" + name);
+            Add(Convert, "To" + name, false, null, [S, Provider], "ConvertTo" + name + "Provider");
+            if (name is not ("Single" or "Double" or "Decimal"))
+            {
+                Add(Convert, "To" + name, false, null, [S, I], "ConvertTo" + name + "Base");
+            }
+        }
+
+        Add(Convert, "ToBoolean", false, null, [S], nameof(CmpLog.ConvertToBoolean));
+        Add(Convert, "ToDateTime", false, null, [S], nameof(CmpLog.ConvertToDateTime));
+        Add(Convert, "ToDateTime", false, null, [S, Provider], nameof(CmpLog.ConvertToDateTimeProvider));
+        Add(Convert, "FromBase64String", false, null, [S], nameof(CmpLog.ConvertFromBase64String));
+        Add(Convert, "TryFromBase64String", false, null, [S, "System.Span`1<System.Byte>", "System.Int32&"], nameof(CmpLog.ConvertTryFromBase64String));
+        Add(Convert, "TryFromBase64Chars", false, null, [ROSChar, "System.Span`1<System.Byte>", "System.Int32&"], nameof(CmpLog.ConvertTryFromBase64Chars));
+        Add(Convert, "FromHexString", false, null, [S], nameof(CmpLog.ConvertFromHexString));
+        Add(Convert, "FromHexString", false, null, [ROSChar], nameof(CmpLog.ConvertFromHexStringChars));
+
+        // Numbers whose operators are methods, and the comparison methods of the other numbers. Not the operators of Half:
+        // Equals and CompareTo, that the wrappers use, don't have the same result for NaN.
+        foreach (var type in new[] { "System.Int128", "System.UInt128", "System.Numerics.BigInteger" })
+        {
+            Add(type, "op_Equality", false, null, [type, type], nameof(CmpLog.ValueEquality), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "op_Inequality", false, null, [type, type], nameof(CmpLog.ValueInequality), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "op_LessThan", false, null, [type, type], nameof(CmpLog.ValueLessThan), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "op_LessThanOrEqual", false, null, [type, type], nameof(CmpLog.ValueLessThanOrEqual), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "op_GreaterThan", false, null, [type, type], nameof(CmpLog.ValueGreaterThan), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "op_GreaterThanOrEqual", false, null, [type, type], nameof(CmpLog.ValueGreaterThanOrEqual), WrapperKind.DeclaringType, valueType: true);
+        }
+
+        foreach (var name in new[] { "Byte", "SByte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Single", "Double", "Int128", "UInt128", "Half", "Numerics.BigInteger" })
+        {
+            var type = "System." + name;
+            Add(type, "Equals", true, null, [type], nameof(CmpLog.ValueEquals), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "CompareTo", true, null, [type], nameof(CmpLog.ValueCompareTo), WrapperKind.DeclaringType, valueType: true);
+        }
+
+        foreach (var type in new[] { "System.DateTime", "System.DateTimeOffset", "System.TimeSpan", "System.Decimal", "System.Numerics.BigInteger" })
+        {
+            Add(type, "Compare", false, null, [type, type], nameof(CmpLog.ValueCompare), WrapperKind.DeclaringType, valueType: true);
+        }
+
+        // Names in XML
+        const string Xml = "System.Xml.";
+        const string XName = "System.Xml.Linq.XName";
+        Add(Xml + "XmlReader", "GetAttribute", true, null, [S], nameof(CmpLog.XmlReaderGetAttribute));
+        Add(Xml + "XmlReader", "MoveToAttribute", true, null, [S], nameof(CmpLog.XmlReaderMoveToAttribute));
+        Add(Xml + "XmlReader", "IsStartElement", true, null, [S], nameof(CmpLog.XmlReaderIsStartElement));
+        Add(Xml + "XmlReader", "IsStartElement", true, null, [S, S], nameof(CmpLog.XmlReaderIsStartElementNamespace));
+        Add(Xml + "XmlElement", "GetAttribute", true, null, [S], nameof(CmpLog.XmlElementGetAttribute));
+        Add(Xml + "XmlElement", "HasAttribute", true, null, [S], nameof(CmpLog.XmlElementHasAttribute));
+        Add(Xml + "XmlNode", "get_Item", true, null, [S], nameof(CmpLog.XmlNodeGetItem));
+        Add(Xml + "XmlAttributeCollection", "get_ItemOf", true, null, [S], nameof(CmpLog.XmlAttributeCollectionGetItem));
+        Add(Xml + "Linq.XContainer", "Element", true, null, [XName], nameof(CmpLog.XContainerElement));
+        Add(Xml + "Linq.XContainer", "Elements", true, null, [XName], nameof(CmpLog.XContainerElements));
+        Add(Xml + "Linq.XContainer", "Descendants", true, null, [XName], nameof(CmpLog.XContainerDescendants));
+        Add(Xml + "Linq.XElement", "Attribute", true, null, [XName], nameof(CmpLog.XElementAttribute));
+        Add(XName, "op_Equality", false, null, [XName, XName], nameof(CmpLog.XNameEquality));
+        Add(XName, "op_Inequality", false, null, [XName, XName], nameof(CmpLog.XNameInequality));
         return result;
 
         void Add(string type, string name, bool hasThis, string? genericArgument, string[] parameters, string wrapper, WrapperKind kind = WrapperKind.Simple, bool valueType = false, bool json = false)
@@ -535,6 +710,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
     /// <item><see cref="WrapperKind.Simple"/>: the generic parameter of the method is replaced by its argument (<c>ReadOnlySpan&lt;T&gt;</c> → <c>ReadOnlySpan&lt;byte&gt;</c>).</item>
     /// <item><see cref="WrapperKind.GenericType"/>: the wrapper has the generic parameters of the declaring type (<c>!0</c> → <c>!!0</c>) and is instantiated with its arguments.</item>
     /// <item><see cref="WrapperKind.GenericMethod"/>: the wrapper has the generic parameters of the method and is instantiated with its arguments.</item>
+    /// <item><see cref="WrapperKind.Constructor"/>: the wrapper returns the new object.</item>
     /// <item><see cref="WrapperKind.DeclaringType"/>: the wrapper is generic over the declaring type, and is instantiated with it (<c>out int</c> → <c>out !!0</c>).</item>
     /// </list>
     /// </summary>
@@ -599,9 +775,19 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
             signature.WriteCompressedInteger(wrapperGenericCount);
         }
 
-        signature.WriteCompressedInteger(parameterCount + (header.IsInstance ? 1 : 0) + 1);
-        CopyType(ref blob); // return type
-        if (header.IsInstance)
+        var hasInstance = header.IsInstance && wrapper.Kind != WrapperKind.Constructor;
+        signature.WriteCompressedInteger(parameterCount + (hasInstance ? 1 : 0) + 1);
+        if (wrapper.Kind == WrapperKind.Constructor)
+        {
+            blob.ReadByte(); // void
+            SignatureBlob.WriteType(reader, signature, called.DeclaringType, wrapper.ValueType);
+        }
+        else
+        {
+            CopyType(ref blob, isReturnType: true);
+        }
+
+        if (hasInstance)
         {
             WriteInstanceType(called, wrapper, signature, wrapperGenericCount);
         }
@@ -618,11 +804,12 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
 
         return method.References.GetOrAddCmpLogMethodSpecification(reference, instantiation);
 
-        void CopyType(ref BlobReader type)
+        void CopyType(ref BlobReader type, bool isReturnType = false)
         {
-            if (declaringType is not null)
+            // The declaring type is the generic parameter of the wrapper. Only Parse returns it: int.CompareTo returns an int
+            // and bool.TryParse a bool, whatever the type is.
+            if (declaringType is not null && (!isReturnType || called.Name == "Parse"))
             {
-                // The declaring type is the generic parameter of the wrapper
                 var start = type.Offset;
                 var name = new SignatureDecoder<string, object?>(TypeNameProvider.Instance, reader, genericContext: null).DecodeType(ref type);
                 if (name == declaringType || name == declaringType + "&")
@@ -717,6 +904,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
             (StackType.Int32, StackType.Int32) => references.Compare4,
             (StackType.Int64, StackType.Int64) => references.Compare8,
             (StackType.NativeInt, StackType.NativeInt) or (StackType.NativeInt, StackType.Int32) or (StackType.Int32, StackType.NativeInt) => references.CompareNative,
+            (StackType.Float, StackType.Float) => references.CompareFloat,
             _ => null,
         };
     }
@@ -730,6 +918,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
                 StackType.Int32 => e => e.Int32(),
                 StackType.Int64 => e => e.Int64(),
                 StackType.NativeInt => e => e.IntPtr(),
+                StackType.Float => e => e.Double(),
                 _ => throw new InvalidOperationException("Unexpected type " + type),
             };
 
@@ -785,6 +974,9 @@ internal enum WrapperKind
 
     /// <summary>A wrapper generic over the declaring type itself (<c>int.Parse</c> becomes <c>CmpLog.NumberParse&lt;int&gt;</c>).</summary>
     DeclaringType,
+
+    /// <summary>A wrapper that creates the object (<c>new Guid(text)</c>).</summary>
+    Constructor,
 }
 
 /// <summary>A CmpLog wrapper. <paramref name="ValueType"/>: the declaring type is a value type (the instance is passed by reference).</summary>

@@ -61,6 +61,13 @@ internal sealed class SymbolicReferences
         StoreElement64 = Create("StoreElement64", v, obj, i32, i64, i32, i32);
         DeriveCreatedString = Create("DeriveCreatedString", v, obj);
         CharPredicate = Create("CharPredicate", i32, i32, i32, i32);
+        CharCase = Create("CharCase", i32, i32, i32, i32, i32);
+        Math32 = Create("Math32", i32, i32, i32, i32, i32, i32);
+        Math64 = Create("Math64", i64, i64, i64, i32, i32, i32);
+        Abs32 = Create("Abs32", i32, i32, i32, i32);
+        Abs64 = Create("Abs64", i64, i64, i32, i32);
+        Clamp32 = Create("Clamp32", i32, i32, i32, i32, i32, i32, i32);
+        Clamp64 = Create("Clamp64", i64, i64, i64, i64, i32, i32, i32);
 
         // int LoadIndirect<Type>(ref <type> address, int slot, int instruction): one per type, so the code stays verifiable
         foreach (var (typeCode, name) in (ReadOnlySpan<(SignatureTypeCode, string)>)[(SignatureTypeCode.Boolean, "Boolean"), (SignatureTypeCode.Char, "Char"), (SignatureTypeCode.SByte, "SByte"), (SignatureTypeCode.Byte, "Byte"), (SignatureTypeCode.Int16, "Int16"), (SignatureTypeCode.UInt16, "UInt16"), (SignatureTypeCode.Int32, "Int32"), (SignatureTypeCode.UInt32, "UInt32")])
@@ -121,6 +128,21 @@ internal sealed class SymbolicReferences
     public MemberReferenceHandle StoreElement64 { get; }
     public MemberReferenceHandle DeriveCreatedString { get; }
     public MemberReferenceHandle CharPredicate { get; }
+
+    public MemberReferenceHandle CharCase { get; }
+
+    public MemberReferenceHandle Math32 { get; }
+
+    public MemberReferenceHandle Math64 { get; }
+
+    public MemberReferenceHandle Abs32 { get; }
+
+    public MemberReferenceHandle Abs64 { get; }
+
+    public MemberReferenceHandle Clamp32 { get; }
+
+    public MemberReferenceHandle Clamp64 { get; }
+
     /// <summary>The <c>LoadIndirect</c> hook of each type of value.</summary>
     public Dictionary<SignatureTypeCode, MemberReferenceHandle> LoadIndirect { get; } = [];
 

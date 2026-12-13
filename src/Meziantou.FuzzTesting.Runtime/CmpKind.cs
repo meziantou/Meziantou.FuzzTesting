@@ -35,8 +35,8 @@ public enum CmpKind : byte
     RegexMatch = 46,
 
     /// <summary>
-    /// A lookup of a string key that failed (dictionary, set, list, enum name): operand1 is the key, operand2 a key of
-    /// the collection.
+    /// A lookup of a key that failed (dictionary, set, list, enum): operand1 is the key, operand2 a key of the
+    /// collection. The operands are strings or integers.
     /// </summary>
     KeyLookup = 47,
 
@@ -52,7 +52,8 @@ public enum CmpKind : byte
 
     /// <summary>
     /// A comparison of values that have no integer operands (dates, GUIDs, versions, decimals...), written as they may be
-    /// in the input: operand1 is a value, operand2 a value that changes the result of the comparison.
+    /// in the input: operand1 is a value, operand2 a value that changes the result of the comparison. Floating-point
+    /// numbers are also recorded as integers: their bits.
     /// </summary>
     Value = 54,
 }

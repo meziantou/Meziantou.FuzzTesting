@@ -114,6 +114,22 @@ public sealed unsafe class InputToStateTests
     }
 
     [Fact]
+    public void String_AllOccurrencesAreReplacedTogether()
+    {
+        var candidates = Candidates("<a1>x</a1>"u8.ToArray(), [String("a1", "item", CmpKind.KeyLookup)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("<item>x</a1>"u8));
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("<item>x</item>"u8));
+    }
+
+    [Fact]
+    public void KeyLookup_Integer_OnlyUsesTheKey()
+    {
+        var candidates = Candidates([10], [Integer(10, 50, kind: CmpKind.KeyLookup)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 50 }));
+        Assert.DoesNotContain(candidates, c => c.AsSpan().SequenceEqual(new byte[] { 51 }));
+    }
+
+    [Fact]
     public void EmptyOperand_IsInsertedAfterTerminator()
     {
         var reads = new[] { new FuzzInputRead(0, 5, FuzzInputReadKind.String), new FuzzInputRead(5, 0, FuzzInputReadKind.RemainingString) };

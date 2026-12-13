@@ -65,9 +65,11 @@ public sealed class AbstractionsBuildTests : IDisposable
         // The agent loads the dependencies of the target from the output folder: a class library must copy its packages
         var project = CreateProject(properties, outputType: "Library");
 
-        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getProperty:CopyLocalLockFileAssemblies");
+        // In a file: the output may also contain messages of MSBuild (e.g. when it can't start its server)
+        var result = Path.Combine(_directory, "property.txt");
+        var (exitCode, output) = await RunDotNetAsync("msbuild", project, "-nologo", "-getProperty:CopyLocalLockFileAssemblies", "-getResultOutputFile:" + result);
         Assert.True(exitCode == 0, output);
-        Assert.Equal(expected, output.Trim());
+        Assert.Equal(expected, (await File.ReadAllTextAsync(result, TestContext.Current.CancellationToken)).Trim());
     }
 
     [Fact]

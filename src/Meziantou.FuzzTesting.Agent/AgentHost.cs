@@ -24,6 +24,25 @@ internal sealed unsafe class AgentHost
         _arguments = arguments;
     }
 
+    /// <summary>
+    /// Waits until the engine read the messages. On Windows, the connection of the engine fails when the agent exits before
+    /// the engine accepted it, and the message in the buffer of the pipe is lost.
+    /// </summary>
+    private static void WaitForRead(NamedPipeClientStream pipe)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        try
+        {
+            pipe.WaitForPipeDrain();
+        }
+        catch (IOException)
+        {
+            // The engine closed the pipe
+        }
+    }
+
     public int Run()
     {
         using var pipe = new NamedPipeClientStream(".", _arguments.PipeName, PipeDirection.InOut, PipeOptions.None);
@@ -47,6 +66,7 @@ internal sealed unsafe class AgentHost
         catch (Exception ex)
         {
             _protocol.WriteString(MessageType.Error, ex is FuzzTargetException ? ex.Message : ex.ToString());
+            WaitForRead(pipe);
             memory?.Dispose();
             return 2;
         }

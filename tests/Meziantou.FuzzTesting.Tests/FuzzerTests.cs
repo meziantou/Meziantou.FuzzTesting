@@ -37,7 +37,7 @@ public sealed class FuzzerTests : IDisposable
         }
     }
 
-    private FuzzerOptions CreateOptions(string target, long? maxExecutions = 2_000_000, int seed = 1, bool stopOnFirstCrash = true, string? output = null) => new()
+    private FuzzerOptions CreateOptions(string target, long? maxExecutions = 2_000_000, int seed = 1, bool stopOnFirstCrash = true, string? output = null, bool deterministic = false) => new()
     {
         TargetAssemblyPath = _targetPath,
         TargetName = target,
@@ -46,6 +46,7 @@ public sealed class FuzzerTests : IDisposable
         MaxTime = TimeSpan.FromMinutes(3),
         Seed = seed,
         StopOnFirstCrash = stopOnFirstCrash,
+        Deterministic = deterministic,
         Log = line =>
         {
             lock (_log)
@@ -681,7 +682,8 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void Arithmetic_IsFound_WithSolver()
     {
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget), TestContext.Current.CancellationToken);
+        // Deterministic: the fuzzer waits for the solver, which runs in the background otherwise
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.Arithmetic", maxExecutions: ArithmeticBudget, deterministic: true), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the arithmetic solution", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.SolverSuccesses >= 1);
@@ -694,7 +696,7 @@ public sealed class FuzzerTests : IDisposable
     public void AffineBytes_IsFound_WithSolver_OnSpanTarget()
     {
         // The comparisons of a ReadOnlySpan<byte> target are solved on the bytes of the span
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.AffineBytes", maxExecutions: 200_000), TestContext.Current.CancellationToken);
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.AffineBytes", maxExecutions: 200_000, deterministic: true), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the affine bytes", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.SolverSuccesses >= 1, $"{result.Stats.SolverSuccesses} solver successes");
@@ -736,7 +738,7 @@ public sealed class FuzzerTests : IDisposable
     [Fact]
     public void LinearSystem_IsFound_WithSolverAndPathPrefix()
     {
-        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.LinearSystem", maxExecutions: ArithmeticBudget), TestContext.Current.CancellationToken);
+        var result = Fuzzer.Run(CreateOptions("FuzzingTargets.LinearSystem", maxExecutions: ArithmeticBudget, deterministic: true), TestContext.Current.CancellationToken);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the linear system solution", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.SolverSuccesses >= 2, $"Both comparisons are solved ({result.Stats.SolverSuccesses} successes)");
@@ -756,6 +758,9 @@ public sealed class FuzzerTests : IDisposable
         Seed = 1,
         StopOnFirstCrash = true,
         Concolic = concolic,
+
+        // Otherwise, the solvers run in the background: on a slow machine, the budget ends before their results arrive
+        Deterministic = true,
         Log = line =>
         {
             lock (_log)

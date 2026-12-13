@@ -40,6 +40,10 @@ public sealed class AgentProcess : IFuzzExecutor
     private readonly StringBuilder _output = new();
     private readonly StringBuilder _outputTail = new();
     private readonly Lock _outputLock = new();
+
+    // Process isn't thread-safe: while the watchdog refreshes it, the process looks like it is still running, and
+    // Process.ExitCode throws
+    private readonly Lock _processInfoLock = new();
     private readonly Thread _watchdog;
     private readonly List<string> _warnings = [];
 
@@ -796,7 +800,10 @@ public sealed class AgentProcess : IFuzzExecutor
             }
 
             process.WaitForExit(); // Flush the redirected output
-            exitCode = process.ExitCode;
+            lock (_processInfoLock)
+            {
+                exitCode = process.ExitCode;
+            }
         }
 
         var reason = _killReason;
@@ -939,9 +946,15 @@ public sealed class AgentProcess : IFuzzExecutor
                 lastMemoryCheck = now;
                 try
                 {
-                    process.Refresh();
-                    var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
-                    if (!process.HasExited && usage > MemoryLimitMB * 1024L * 1024L)
+                    bool overLimit;
+                    lock (_processInfoLock)
+                    {
+                        process.Refresh();
+                        var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
+                        overLimit = !process.HasExited && usage > MemoryLimitMB * 1024L * 1024L;
+                    }
+
+                    if (overLimit)
                     {
                         _killReason = KillReason.Memory;
                         KillProcess(process);

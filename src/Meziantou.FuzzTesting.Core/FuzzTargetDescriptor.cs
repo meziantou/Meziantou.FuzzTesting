@@ -16,6 +16,8 @@ public sealed class FuzzTargetDescriptor
     internal FuzzTargetDescriptor(MethodInfo method, FuzzTargetAttribute attribute)
     {
         Method = method;
+        Parameters = method.GetParameters();
+        DeclaringType = method.DeclaringType!;
         Attribute = attribute;
         Name = attribute.Name ?? method.Name;
         FullName = (method.DeclaringType?.FullName ?? "") + "." + method.Name;
@@ -26,8 +28,25 @@ public sealed class FuzzTargetDescriptor
 
     internal FuzzTargetDescriptor(Type providerType, FuzzTargetDefinition definition)
     {
-        // The methods that read the parameters of a target see the parameter of the callback: a span of the input
-        Method = CallbackInvokeMethod;
+        if (definition.Callback is not null)
+        {
+            // The methods that read the parameters of a target see the parameter of the callback: a span of the input
+            Method = CallbackInvokeMethod;
+            Parameters = CallbackInvokeMethod.GetParameters();
+        }
+        else
+        {
+            Method = definition.Method.Method;
+            Parameters = Method.GetParameters();
+
+            // A static method whose first parameter is bound to the target of the delegate (extension methods, compiled expressions)
+            if (Method.IsStatic && Parameters.Count == GetInvokeMethod(definition.Method).GetParameters().Length + 1)
+            {
+                Parameters = [.. Parameters.Skip(1)];
+            }
+        }
+
+        DeclaringType = providerType;
         Definition = definition;
         Attribute = new FuzzTargetAttribute(definition.Name)
         {
@@ -46,13 +65,22 @@ public sealed class FuzzTargetDescriptor
     }
 
     /// <summary>
-    /// The method of the target. For a <see cref="Definition"/>, the <c>Invoke</c> method of <see cref="FuzzTargetCallback"/>:
-    /// its only parameter is the input.
+    /// The method of the target. For a <see cref="Definition"/>, the method of its delegate, or the <c>Invoke</c> method of
+    /// <see cref="FuzzTargetCallback"/> when it gets the whole input: its only parameter is the input.
     /// </summary>
     public MethodInfo Method { get; }
 
+    /// <summary>The parameters decoded from the input, in order.</summary>
+    public IReadOnlyList<ParameterInfo> Parameters { get; }
+
+    /// <summary>The type that declares the target: the type of the method, or the one of the provider for a <see cref="Definition"/>.</summary>
+    public Type DeclaringType { get; }
+
     /// <summary>The target defined at run time, or <see langword="null"/> for a method marked with <see cref="FuzzTargetAttribute"/>.</summary>
     public FuzzTargetDefinition? Definition { get; }
+
+    /// <summary>The name of the member marked with <see cref="FuzzTargetProviderAttribute"/> that returned the <see cref="Definition"/>, when it was discovered.</summary>
+    public string? ProviderName { get; init; }
 
     /// <summary>The settings of the target. For a <see cref="Definition"/>, an attribute built from its settings.</summary>
     public FuzzTargetAttribute Attribute { get; }
@@ -101,6 +129,8 @@ public sealed class FuzzTargetDescriptor
 
         return false;
     }
+
+    internal static MethodInfo GetInvokeMethod(Delegate value) => value.GetType().GetMethod("Invoke")!;
 
     public override string ToString() => Definition is null && Name == Method.Name ? FullName : $"{Name} ({FullName})";
 }

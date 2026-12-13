@@ -92,6 +92,28 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void TypedProviderTarget_FindsAnUnpairedSurrogate()
+    {
+        var result = Fuzzer.Run(CreateOptions("typed-record"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        var crash = Assert.Single(result.Crashes).Crash;
+        Assert.Equal("Unpaired surrogate", crash.Message);
+        Assert.Equal("Samples.Targets.ProviderTargets.ReadRecord", crash.Frames[0]);
+        Assert.Contains(_log, line => line.Contains("Max length: 256", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TypedProviderTarget_Equations_AreFound_WithConcolicExecution()
+    {
+        // A lambda: an instance method of a generated type. The byte and the characters of the string parameter are symbolic.
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true, "typed-equations", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Solved the equations", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+    }
+
+    [Fact]
     public void ProviderTarget_IgnoredExceptions_AreNotCrashes()
     {
         var result = Fuzzer.Run(CreateOptions("provided-ignored", maxExecutions: 5_000), TestContext.Current.CancellationToken);

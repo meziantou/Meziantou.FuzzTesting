@@ -30,6 +30,9 @@ public sealed class CliTests : IDisposable
         // The targets of a provider
         Assert.Contains("Samples.Targets.ProviderTargets.provided-header(ReadOnlySpan<byte>)", output, StringComparison.Ordinal);
 
+        Assert.Contains("Samples.Targets.ProviderTargets.typed-record(bool, byte, string)", output, StringComparison.Ordinal);
+        Assert.Contains("Samples.Targets.ProviderTargets.typed-equations(byte, string)", output, StringComparison.Ordinal);
+
         // Its value provider writes to the standard output when it is created: the list is still valid
         Assert.Contains("Samples.Targets.CrashTargets.NoisyProvider(int)", output, StringComparison.Ordinal);
     }
@@ -59,6 +62,22 @@ public sealed class CliTests : IDisposable
         (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "MagicBytes", Path.Combine(outputDirectory, "corpus"));
         Assert.Equal(CliApplication.ExitSuccess, exitCode);
         Assert.Contains("0 crash(es)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TypedProviderTarget_Run_ThenRepro()
+    {
+        var outputDirectory = _directory.GetPath("output");
+        var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "typed-record", "--output", outputDirectory, "--runs", "2000000", "--seed", "1");
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("==exception== System.InvalidOperationException Unpaired surrogate", output, StringComparison.Ordinal);
+
+        var crash = Assert.Single(Directory.GetFiles(Path.Combine(outputDirectory, "crashes"), "exception-*"), f => !f.EndsWith(".txt", StringComparison.Ordinal));
+        AssertNoFuzzerFrames(File.ReadAllText(crash + ".txt"));
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "ProviderTargets.typed-record", crash);
+        Assert.Equal(CliApplication.ExitCrash, exitCode);
+        Assert.Contains("at Samples.Targets.ProviderTargets.ReadRecord(", output, StringComparison.Ordinal);
+        AssertNoFuzzerFrames(output);
     }
 
     [Fact]

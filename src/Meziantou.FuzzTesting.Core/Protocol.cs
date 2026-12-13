@@ -202,7 +202,7 @@ public sealed class FuzzTargetInfo
             CustomCrossOver = mutator?.SupportsCrossOver ?? false,
             Name = target.Name,
             FullName = target.FullName,
-            Parameters = "(" + string.Join(", ", target.Method.GetParameters().Select(p => FormatType(p.ParameterType))) + ")",
+            Parameters = "(" + string.Join(", ", target.Parameters.Select(p => FormatType(p.ParameterType))) + ")",
             MaxLength = attribute.MaxLength,
             TimeoutMs = attribute.TimeoutMs,
             MemoryLimitMB = attribute.MemoryLimitMB,

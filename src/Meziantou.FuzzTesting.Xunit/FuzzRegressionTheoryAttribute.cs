@@ -8,9 +8,10 @@ using Xunit.v3;
 namespace Meziantou.FuzzTesting.Xunit;
 
 /// <summary>
-/// A theory that runs the inputs of a fuzz target as test cases, one per input: the files of
-/// <c>Regressions/&lt;Type.Method&gt;/</c> and <c>Corpus/&lt;Type.Method&gt;/</c> (copied to the output by the package), and
-/// the <see cref="FuzzSeedAttribute"/> values. The test method takes a <see cref="FuzzRegressionCase"/> and calls
+/// A theory that runs the inputs of one or several fuzz targets as test cases, one per input (or one per target, see
+/// <see cref="OneCasePerTarget"/>): the files of <c>Regressions/&lt;Type.Method&gt;/</c> and
+/// <c>Corpus/&lt;Type.Method&gt;/</c> (copied to the output by the package), and the <see cref="FuzzSeedAttribute"/> values or
+/// the <see cref="FuzzTargetDefinition.Seeds"/>. The test method takes a <see cref="FuzzRegressionCase"/> and calls
 /// <see cref="FuzzRegressionCase.Run"/>.
 /// </summary>
 /// <example>
@@ -19,12 +20,30 @@ namespace Meziantou.FuzzTesting.Xunit;
 /// {
 ///     [FuzzRegressionTheory(typeof(ParserTargets), nameof(ParserTargets.Parse))]
 ///     public void Regressions(FuzzRegressionCase c) => c.Run();
+///
+///     // All the targets of a [FuzzTargetProvider]
+///     [FuzzRegressionTheory(typeof(CsvTargets), nameof(CsvTargets.Targets), OneCasePerTarget = true)]
+///     public void CsvRegressions(FuzzRegressionCase c) => c.Run();
 /// }
 /// </code>
 /// </example>
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
 public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttribute
 {
+    /// <summary>Runs the inputs of all the targets declared by a type: its methods marked with <see cref="FuzzTargetAttribute"/>, and the targets of its providers.</summary>
+    /// <param name="targetType">The type declaring the fuzz targets.</param>
+    public FuzzRegressionTheoryAttribute(Type targetType)
+    {
+        ArgumentNullException.ThrowIfNull(targetType);
+        TargetType = targetType;
+        SkipTestWithoutData = true;
+    }
+
+    /// <param name="targetType">The type declaring the fuzz target.</param>
+    /// <param name="targetMethodName">
+    /// The name of the method marked with <see cref="FuzzTargetAttribute"/>, of the member marked with
+    /// <see cref="FuzzTargetProviderAttribute"/> (all its targets), or of one of the targets of the providers of the type.
+    /// </param>
     public FuzzRegressionTheoryAttribute(Type targetType, string targetMethodName)
     {
         ArgumentNullException.ThrowIfNull(targetType);
@@ -37,8 +56,11 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
     /// <summary>The type declaring the fuzz target.</summary>
     public Type TargetType { get; }
 
-    /// <summary>The name of the fuzz target method.</summary>
-    public string TargetMethodName { get; }
+    /// <summary>
+    /// The name of the fuzz target method, of the provider, or of the target of a provider. <see langword="null"/>: all the
+    /// targets of <see cref="TargetType"/>.
+    /// </summary>
+    public string? TargetMethodName { get; }
 
     /// <summary>The directory of the regression inputs, containing a folder per target. Relative paths are relative to the test output directory.</summary>
     public string RegressionsDirectory { get; set; } = FuzzProjectLayout.RegressionsFolderName;
@@ -49,8 +71,22 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
     /// <summary>Run the inputs of <see cref="CorpusDirectory"/>. Default: <see langword="true"/>.</summary>
     public bool IncludeCorpus { get; set; } = true;
 
-    /// <summary>Run the <see cref="FuzzSeedAttribute"/> values. Default: <see langword="true"/>.</summary>
+    /// <summary>Run the <see cref="FuzzSeedAttribute"/> values, or the <see cref="FuzzTargetDefinition.Seeds"/> of the targets of a provider. Default: <see langword="true"/>.</summary>
     public bool IncludeSeeds { get; set; } = true;
+
+    /// <summary>
+    /// Create one test case per target, that runs all its inputs and reports all the ones that fail, instead of one test case per
+    /// input. The seeds of a target are enumerated when its test case runs, not when the tests are discovered: use it for the
+    /// targets with many seeds. Default: <see langword="false"/>.
+    /// </summary>
+    public bool OneCasePerTarget { get; set; }
+
+    /// <summary>
+    /// Fail when an input is longer than the maximum length of its target (<see cref="FuzzTargetAttribute.MaxLength"/>,
+    /// <see cref="FuzzTargetDefinition.MaxLength"/>, 4096 by default): the fuzzer truncates it, so it doesn't start from this
+    /// input. Default: <see langword="true"/>.
+    /// </summary>
+    public bool CheckMaxLength { get; set; } = true;
 
     /// <summary>
     /// Run all the inputs in an agent process, with the limits of the target. By default, only the regressions whose
@@ -80,19 +116,23 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
     /// <summary>Returns the test cases.</summary>
     public IReadOnlyList<FuzzRegressionCase> GetCases()
     {
-        var target = FuzzRegressionCase.FindTarget(TargetType, TargetMethodName);
         var cases = new List<FuzzRegressionCase>();
-        AddFiles(cases, target, FuzzRegressionCase.Sources.Regression, RegressionsDirectory);
-        if (IncludeCorpus)
+        foreach (var target in FuzzRegressionCase.FindTargets(TargetType, TargetMethodName))
         {
-            AddFiles(cases, target, FuzzRegressionCase.Sources.Corpus, CorpusDirectory);
-        }
-
-        if (IncludeSeeds)
-        {
-            for (var i = 0; i < target.Seeds.Count; i++)
+            var targetCase = FuzzRegressionCase.ForTarget(
+                target,
+                Path.GetFullPath(RegressionsDirectory, AppContext.BaseDirectory),
+                IncludeCorpus ? Path.GetFullPath(CorpusDirectory, AppContext.BaseDirectory) : null,
+                IncludeSeeds,
+                OutOfProcess,
+                CheckMaxLength);
+            if (OneCasePerTarget)
             {
-                cases.Add(FuzzRegressionCase.ForSeed(TargetType, TargetMethodName, target.Name, i, target.Seeds[i], OutOfProcess));
+                cases.Add(targetCase);
+            }
+            else
+            {
+                cases.AddRange(targetCase.GetInputCases(target));
             }
         }
 
@@ -106,14 +146,4 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
     }
 
     bool IDataAttribute.SupportsDiscoveryEnumeration() => true;
-
-    private void AddFiles(List<FuzzRegressionCase> cases, FuzzTargetDescriptor target, string source, string directory)
-    {
-        // The folder of the target is "Type.Method", like the ones "dotnet fuzz run" and "dotnet fuzz promote" use
-        var baseDirectory = Path.Combine(Path.GetFullPath(directory, AppContext.BaseDirectory), FuzzProjectLayout.GetTargetFolderName(target.FullName));
-        foreach (var file in FuzzProjectLayout.EnumerateInputFiles(baseDirectory))
-        {
-            cases.Add(FuzzRegressionCase.ForFile(TargetType, TargetMethodName, target.Name, source, file, Path.GetRelativePath(baseDirectory, file).Replace(Path.DirectorySeparatorChar, '/'), OutOfProcess));
-        }
-    }
 }

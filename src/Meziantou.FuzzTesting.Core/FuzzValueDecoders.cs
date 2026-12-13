@@ -13,6 +13,7 @@ internal sealed class FuzzValueDecoders
     private const int MaxRemainingCollectionLength = 100_000;
 
     private readonly Dictionary<Type, object> _assemblyProviders = [];
+    private readonly bool _losslessStrings;
 
     public FuzzValueDecoders(Assembly targetAssembly)
     {
@@ -24,6 +25,8 @@ internal sealed class FuzzValueDecoders
                 _assemblyProviders[valueType] = provider;
             }
         }
+
+        _losslessStrings = targetAssembly.GetCustomAttribute<LosslessStringsAttribute>()?.Enabled ?? false;
     }
 
     /// <summary>
@@ -46,15 +49,16 @@ internal sealed class FuzzValueDecoders
         if (type == typeof(Span<byte>))
             return isLast ? new SpanDecoder(static input => input.ReadRemainingBytes()) : new SpanDecoder(static input => input.ReadVariableLengthBytes());
 
-        return CreateDecoder(type, isLast, $"parameter '{parameter.Name}'");
+        var losslessStrings = parameter.GetCustomAttribute<LosslessStringsAttribute>()?.Enabled ?? _losslessStrings;
+        return CreateDecoder(type, isLast, losslessStrings, $"parameter '{parameter.Name}'");
     }
 
-    private Delegate CreateDecoder(Type type, bool isLast, string context)
+    private Delegate CreateDecoder(Type type, bool isLast, bool losslessStrings, string context)
     {
         if (TryGetProvider(type, out var provider))
             return CreateProviderDecoder(type, provider);
 
-        var builtin = CreateBuiltinDecoder(type, isLast);
+        var builtin = CreateBuiltinDecoder(type, isLast, losslessStrings);
         if (builtin is not null)
             return builtin;
 
@@ -63,12 +67,12 @@ internal sealed class FuzzValueDecoders
 
         var nullableType = Nullable.GetUnderlyingType(type);
         if (nullableType is not null)
-            return CreateGeneric(nameof(ReadNullable), nullableType, CreateDecoder(nullableType, isLast: false, context));
+            return CreateGeneric(nameof(ReadNullable), nullableType, CreateDecoder(nullableType, isLast: false, losslessStrings, context));
 
         if (type.IsSZArray)
         {
             var elementType = type.GetElementType()!;
-            return CreateGeneric(nameof(ReadArray), elementType, CreateDecoder(elementType, isLast: false, context), isLast);
+            return CreateGeneric(nameof(ReadArray), elementType, CreateDecoder(elementType, isLast: false, losslessStrings, context), isLast);
         }
 
         if (type.IsGenericType)
@@ -76,16 +80,16 @@ internal sealed class FuzzValueDecoders
             var definition = type.GetGenericTypeDefinition();
             var elementType = type.GetGenericArguments()[0];
             if (definition == typeof(List<>) || definition == typeof(IList<>) || definition == typeof(ICollection<>))
-                return CreateGeneric(nameof(ReadList), elementType, CreateDecoder(elementType, isLast: false, context), isLast);
+                return CreateGeneric(nameof(ReadList), elementType, CreateDecoder(elementType, isLast: false, losslessStrings, context), isLast);
 
             if (definition == typeof(IReadOnlyList<>) || definition == typeof(IReadOnlyCollection<>) || definition == typeof(IEnumerable<>))
-                return CreateGeneric(nameof(ReadArray), elementType, CreateDecoder(elementType, isLast: false, context), isLast);
+                return CreateGeneric(nameof(ReadArray), elementType, CreateDecoder(elementType, isLast: false, losslessStrings, context), isLast);
         }
 
         throw new FuzzTargetException($"Type '{type}' of {context} is not supported. Use [FuzzValueProvider] to provide values of this type.");
     }
 
-    private static Delegate? CreateBuiltinDecoder(Type type, bool isLast)
+    private static Delegate? CreateBuiltinDecoder(Type type, bool isLast, bool losslessStrings)
     {
         if (type == typeof(bool)) return new Func<FuzzInput, bool>(static i => i.ReadBoolean());
         if (type == typeof(byte)) return new Func<FuzzInput, byte>(static i => i.ReadByte());
@@ -111,6 +115,7 @@ internal sealed class FuzzValueDecoders
         if (type == typeof(TimeSpan)) return new Func<FuzzInput, TimeSpan>(static i => i.ReadTimeSpan());
         if (type == typeof(DateOnly)) return new Func<FuzzInput, DateOnly>(static i => DateOnly.FromDayNumber(i.ReadInt32InRange(0, DateOnly.MaxValue.DayNumber)));
         if (type == typeof(TimeOnly)) return new Func<FuzzInput, TimeOnly>(static i => new TimeOnly(i.ReadInt64InRange(0, TimeOnly.MaxValue.Ticks)));
+        if (type == typeof(string) && losslessStrings) return isLast ? new Func<FuzzInput, string>(static i => i.ReadRemainingString(LosslessUtf8Encoding.Instance)) : new Func<FuzzInput, string>(static i => i.ReadString(encoding: LosslessUtf8Encoding.Instance));
         if (type == typeof(string)) return isLast ? new Func<FuzzInput, string>(static i => i.ReadRemainingString()) : new Func<FuzzInput, string>(static i => i.ReadString());
         if (type == typeof(byte[])) return isLast ? new Func<FuzzInput, byte[]>(static i => i.ReadRemainingBytes()) : new Func<FuzzInput, byte[]>(static i => i.ReadVariableLengthBytes());
         if (type == typeof(ReadOnlyMemory<byte>)) return isLast ? new Func<FuzzInput, ReadOnlyMemory<byte>>(static i => i.ReadRemainingBytes()) : new Func<FuzzInput, ReadOnlyMemory<byte>>(static i => i.ReadVariableLengthBytes());

@@ -97,6 +97,16 @@ public static unsafe class Symbolic
         state.InputArrays.Add((array, readIndex));
     }
 
+    /// <summary>Marks the characters of a string as those of a string read from the input, like <see cref="InputString"/>.</summary>
+    public static void RegisterInputString(string text, int readIndex)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        if (t_state is { } state && readIndex >= 0)
+        {
+            state.AddString(text, new StringShadow(readIndex, 0, text.Length));
+        }
+    }
+
     /// <summary>
     /// Marks <c>array[offset..offset + length]</c> as the bytes of the input (byte <c>k</c> of the input at
     /// <c>offset + k</c>): the spans the target reads from it (<c>ReadOnlySpan&lt;byte&gt;</c> parameter,

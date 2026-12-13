@@ -5,7 +5,7 @@ using System.Text;
 namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 
 /// <summary>The characters of a string read from the input, and the byte each one comes from.</summary>
-/// <param name="Text">The string, decoded as UTF-8 like <c>FuzzInput.ReadString</c> and <c>FuzzInput.ReadRemainingString</c> do.</param>
+/// <param name="Text">The string, decoded like <c>FuzzInput.ReadString</c> and <c>FuzzInput.ReadRemainingString</c> do: as UTF-8, or with <see cref="LosslessUtf8Encoding"/> (see <see cref="FuzzInputRead.IsLosslessString"/>).</param>
 /// <param name="ByteIndexes">For each character, the index in the read of the byte it comes from, or -1 if it doesn't come from exactly one byte.</param>
 internal sealed record StringReadLayout(string Text, int[] ByteIndexes)
 {
@@ -43,6 +43,21 @@ internal sealed record StringReadLayout(string Text, int[] ByteIndexes)
         while (position < span.Length)
         {
             var status = Rune.DecodeFromUtf8(span[position..], out var rune, out var consumed);
+            if (status != OperationStatus.Done && read.IsLosslessString)
+            {
+                // One char: for a surrogate encoded as three bytes, or for the first byte
+                var invalid = span.Slice(position, Math.Min(3, span.Length - position));
+                if (LosslessUtf8Encoding.Instance.GetCharCount(invalid) != 1)
+                {
+                    invalid = invalid[..1];
+                }
+
+                text.Append(LosslessUtf8Encoding.Instance.GetString(invalid));
+                indexes.Add(invalid.Length == 1 ? sources[position] : -1);
+                position += invalid.Length;
+                continue;
+            }
+
             if (consumed <= 0)
                 break;
 

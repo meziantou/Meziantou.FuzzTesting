@@ -225,7 +225,10 @@ public sealed class FuzzInput
 
     /// <summary>Reads a string of at most <paramref name="maxLength"/> characters using the variable-length encoding.</summary>
     /// <param name="maxLength">Maximum number of characters of the result.</param>
-    /// <param name="encoding">Encoding of the bytes. Defaults to UTF-8; invalid sequences become U+FFFD.</param>
+    /// <param name="encoding">
+    /// Encoding of the bytes. Defaults to UTF-8; invalid sequences become U+FFFD. With <see cref="LosslessUtf8Encoding"/>, they
+    /// become unpaired surrogates.
+    /// </param>
     public string ReadString(int maxLength = DefaultMaxStringLength, Encoding? encoding = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxLength);
@@ -233,8 +236,8 @@ public sealed class FuzzInput
         var start = Position;
         var maxBytes = (int)Math.Min(int.MaxValue, (long)maxLength * encoding.GetMaxByteCount(1));
         var bytes = ReadVariableLengthCore(maxBytes);
-        Log(start, FuzzInputReadKind.String);
-        return Truncate(encoding.GetString(bytes), maxLength);
+        LogString(start, FuzzInputReadKind.String, encoding);
+        return Truncate(GetString(encoding, bytes), maxLength);
     }
 
     /// <summary>Reads all the remaining bytes.</summary>
@@ -250,13 +253,25 @@ public sealed class FuzzInput
     }
 
     /// <summary>Reads all the remaining bytes as a string.</summary>
+    /// <param name="encoding">
+    /// Encoding of the bytes. Defaults to UTF-8; invalid sequences become U+FFFD. With <see cref="LosslessUtf8Encoding"/>, they
+    /// become unpaired surrogates.
+    /// </param>
     public string ReadRemainingString(Encoding? encoding = null)
     {
         var start = Position;
         Position = _data.Length;
-        Log(start, FuzzInputReadKind.RemainingString);
-        return (encoding ?? Utf8).GetString(_data.Span[start..]);
+        LogString(start, FuzzInputReadKind.RemainingString, encoding);
+        return GetString(encoding ?? Utf8, _data.Span[start..]);
     }
+
+    // LosslessUtf8Encoding: without going through the virtual methods of Encoding, which decode twice
+    private static string GetString(Encoding encoding, ReadOnlySpan<byte> bytes)
+        => encoding is LosslessUtf8Encoding lossless ? lossless.GetString(bytes) : encoding.GetString(bytes);
+
+    // The decoding is in the range of the read (not used by strings): see FuzzInputRead.IsLosslessString
+    private void LogString(int start, FuzzInputReadKind kind, Encoding? encoding)
+        => Log(start, kind, minimum: encoding is LosslessUtf8Encoding ? FuzzInputRead.LosslessStringMarker : 0);
 
     private T ReadFlagsEnum<T>() where T : struct, Enum
     {
@@ -301,8 +316,8 @@ public sealed class FuzzInput
         if (value.Length <= maxLength)
             return value;
 
-        // Don't cut a surrogate pair in half
-        if (maxLength > 0 && char.IsHighSurrogate(value[maxLength - 1]))
+        // Don't cut a surrogate pair in half. An unpaired surrogate (LosslessUtf8Encoding) is a character like the others.
+        if (maxLength > 0 && char.IsHighSurrogate(value[maxLength - 1]) && char.IsLowSurrogate(value[maxLength]))
             maxLength--;
 
         return value[..maxLength];

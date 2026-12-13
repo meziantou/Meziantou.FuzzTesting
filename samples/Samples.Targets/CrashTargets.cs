@@ -101,6 +101,62 @@ public static class CrashTargets
     [FuzzTarget]
     public static void TraceAssert(byte value) => Trace.Assert(value == 255, "value must be 255");
 
+    /// <summary>The code under test catches the exception of the failed assertion.</summary>
+    [FuzzTarget]
+    public static void SwallowedAssert(byte value)
+    {
+        TryCheck(value);
+        if (value == 2)
+            throw new InvalidOperationException("After the assertion");
+    }
+
+    [FuzzTarget]
+    public static async Task SwallowedAssertOnAnotherThread(byte value)
+    {
+        var thread = new Thread(() => TryCheck(value));
+        thread.Start();
+        thread.Join();
+        await Task.Run(() => TryCheck(value)).ConfigureAwait(false);
+    }
+
+    /// <summary>With 1, starts a task whose assertion fails during the next execution.</summary>
+    [FuzzTarget]
+    public static void AssertAfterTheEnd(byte value)
+    {
+        if (value == 1)
+        {
+            NextExecution.Reset();
+            s_lateTask = Task.Run(() =>
+            {
+                NextExecution.Wait();
+                TryCheck(1);
+            });
+        }
+        else
+        {
+            NextExecution.Set();
+            s_lateTask?.Wait();
+        }
+    }
+
+    private static readonly ManualResetEventSlim NextExecution = new();
+    private static Task? s_lateTask;
+
+    private static bool TryCheck(byte value)
+    {
+        try
+        {
+            Check(value);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void Check(byte value) => Trace.Assert(value is not (1 or 2), "value must not be 1 or 2");
+
     [FuzzTarget]
     public static void ManagedOutOfMemory(byte value)
     {

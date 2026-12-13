@@ -34,6 +34,8 @@ public static void RoundTrip(int[] values)
 }
 ```
 
+A failed assertion (`Trace.Assert`, or `Debug.Assert` in an assembly built with the `DEBUG` constant) throws a `DebugAssertException`. The first one of each execution is reported as the crash when the target ends, even when the code under test catches the exception, or then throws another one. This includes the assertions of the tasks and threads the execution starts, if they fail before the target returns; wait for them in the target.
+
 ## The method
 
 - It must be `static` and not generic. It can be in any class, public or not.
@@ -67,7 +69,7 @@ The fuzzer generates bytes. The parameters of the target are decoded from these 
 | `Half`, `float`, `double` | Bits of the value (any value, including NaN and infinities) |
 | `decimal`, `Guid`, `DateTime`, `DateTimeOffset`, `TimeSpan`, `DateOnly`, `TimeOnly` | Always a valid value |
 | Enums | One of the defined values. For a `[Flags]` enum, a combination (bitwise OR) of the defined values (see below) |
-| `string` | UTF-8. The last parameter takes the rest of the input; the others are variable-length (see below) |
+| `string` | UTF-8, invalid bytes become U+FFFD unless the parameter has `[LosslessStrings]` (see [Lossless strings](#lossless-strings)). The last parameter takes the rest of the input; the others are variable-length (see below) |
 | `byte[]`, `ReadOnlyMemory<byte>`, `Memory<byte>` | Same as `string` |
 | `ReadOnlySpan<byte>`, `Span<byte>` | Only as the last parameter: the rest of the input |
 | `T?` (nullable value types) | A `bool`, then the value if it's `true` |
@@ -92,6 +94,25 @@ public sealed class PointProvider : IFuzzValueProvider<Point>
 [FuzzTarget]
 public static void Distance(Point a, Point b) => Geometry.Distance(a, b);
 ```
+
+### Lossless strings
+
+A .NET string can hold any sequence of UTF-16 code units, including unpaired surrogates, which some code handles wrong. The default decoding of the strings never creates one: every invalid UTF-8 sequence becomes U+FFFD. `[LosslessStrings]` on a `string` parameter (or a collection of strings) changes the decoding, not the bytes the parameter reads:
+
+| Bytes | Characters |
+| --- | --- |
+| Valid UTF-8 | As usual |
+| A surrogate encoded as three bytes (`ED A0..BF 80..BF`, as in WTF-8) | This surrogate |
+| Any other invalid byte `b` | One character, `U+DC00 \| b` (an unpaired low surrogate) |
+
+```csharp
+[FuzzTarget]
+public static void Parse(ParserOptions options, [LosslessStrings] string text) => MyParser.Parse(text, options);
+```
+
+- `[assembly: LosslessStrings]` applies to the parameters of all the targets whose method is in the assembly. `[LosslessStrings(false)]` on a parameter restores the default decoding.
+- The reads of `FuzzInput` don't depend on the attribute, give them the encoding: `input.ReadRemainingString(LosslessUtf8Encoding.Instance)`, `input.ReadString(encoding: LosslessUtf8Encoding.Instance)`.
+- `LosslessUtf8Encoding.Instance.GetBytes(text)` writes a seed for a text with unpaired surrogates; `GetString(bytes)` decodes it.
 
 ### FuzzInput
 
@@ -164,13 +185,27 @@ Comparisons are instrumented, so the constants the target compares with (`== "ad
 
 ## Targets defined at run time
 
-A project that keeps its targets in a list (for instance to also run them with libFuzzer, through one entry point that selects the target by name) doesn't need a `[FuzzTarget]` method per target: a static property or method marked with `[FuzzTargetProvider]` returns them as `FuzzTargetDefinition`s, each with a name, the code to run (it gets the whole input as a `ReadOnlySpan<byte>`), and optionally seeds, dictionary tokens and the settings of `[FuzzTarget]`:
+A project that keeps its targets in a list (for instance to also run them with libFuzzer, through one entry point that selects the target by name) doesn't need a `[FuzzTarget]` method per target: a static property or method marked with `[FuzzTargetProvider]` returns them as `FuzzTargetDefinition`s, each with a name, the code to run, and optionally seeds, dictionary tokens and the settings of `[FuzzTarget]`. The code is a method that gets the whole input as a `ReadOnlySpan<byte>`, or a method with [typed parameters](#typed-parameters):
 
 ```csharp
 public static class ParserFuzzTargets
 {
+    // Typed parameters, decoded like those of a [FuzzTarget] method
     [FuzzTargetProvider]
-    public static IEnumerable<FuzzTargetDefinition> Targets => MyFuzzTargets.All.Select(target => new FuzzTargetDefinition(target.Name, data => target.Run(data))
+    public static IEnumerable<FuzzTargetDefinition> Targets =>
+    [
+        new("csv-reader", ReadCsv)
+        {
+            Seeds = [[0, 1, .. "a,b\n1,2"u8], [1, 4, .. "a;b"u8]],
+            Dictionary = ["\""u8.ToArray(), "\r\n"u8.ToArray()],
+        },
+    ];
+
+    private static void ReadCsv(byte dialect, byte chunks, string text) => CsvReader.Read(text, dialect, chunks);
+
+    // The whole input
+    [FuzzTargetProvider]
+    public static IEnumerable<FuzzTargetDefinition> SharedTargets => MyFuzzTargets.All.Select(target => new FuzzTargetDefinition(target.Name, data => target.Run(data))
     {
         Seeds = target.GetSeeds().Select(seed => seed.Data),
         Dictionary = target.Tokens.Select(Encoding.UTF8.GetBytes),
@@ -179,10 +214,13 @@ public static class ParserFuzzTargets
 }
 ```
 
-- `dotnet fuzz list` shows them with the others, as `Namespace.ParserFuzzTargets.<name>(ReadOnlySpan<byte>)`, and `--target` selects one by its name (`csv-reader`), `ParserFuzzTargets.csv-reader` or the full name. Their folders are `Corpus/ParserFuzzTargets.<name>/`, `Regressions/…` and `.fuzz/…`, so the name can't contain a dot nor a character that can't be in the name of a folder (`\ / : * ? " < > |`), and two targets of a type can't have the same name.
+- The typed parameters support the same types, the same attributes and the same encoding as a `[FuzzTarget]` method, and the seeds are the input bytes. `[assembly: FuzzValueProvider]` and `[assembly: LosslessStrings]` are those of the assembly of the method. An invalid signature is an error of this target only: `dotnet fuzz list` shows it.
+- Prefer a static method. The method is a frame of the stack traces of the crashes, whose frames identify a crash: the name of a lambda is generated by the compiler, and changes when lambdas are added before it, so the same crash is then reported as a new one. Lambdas, local functions, closures and instance methods work too. The provider creates what they capture once per process: it must not keep a state between the executions.
+- `dotnet fuzz list` shows them with the others, as `Namespace.ParserFuzzTargets.csv-reader(byte, byte, string)`, and `--target` selects one by its name (`csv-reader`), `ParserFuzzTargets.csv-reader` or the full name. Their folders are `Corpus/ParserFuzzTargets.<name>/`, `Regressions/…` and `.fuzz/…`, so the name can't contain a dot nor a character that can't be in the name of a folder (`\ / : * ? " < > |`), and two targets of a type can't have the same name.
 - The provider runs each time the targets are listed or one of them is loaded: it should be fast and return the same targets every time. The seeds are enumerated only when the target is fuzzed. A provider that isn't a static member returning `IEnumerable<FuzzTargetDefinition>`, or that throws, is an error.
 - The seeds are loaded like the `[FuzzSeed]` values, and the tokens of `Dictionary` are added to those of `--dict`.
-- They don't have custom mutators, and `FuzzRegressionTheory` doesn't run them: use `dotnet fuzz repro --target <name> --dir Regressions/<folder>` for their regressions.
+- They don't have custom mutators.
+- `FuzzRegressionTheory` runs their regressions, their corpus and their seeds (see [Running the inputs as unit tests](#running-the-inputs-as-unit-tests)).
 
 ## Custom mutators
 
@@ -233,7 +271,8 @@ public class JsonFuzzTests
 ```
 
 - Each input is one test case, named `Parse/exception-1ad427114a7b521f`, `Parse/Corpus/sample.json` or `Parse/[FuzzSeed] empty object`.
-- `Run` calls the target with the input, and fails with a `FuzzRegressionException` when it crashes. The `IgnoredExceptions` of the target are not failures.
+- `Run` calls the target with the input, and fails with a `FuzzRegressionException` when it crashes. The `IgnoredExceptions` of the target are not failures. A failed assertion is one even when the code under test catches its exception, as in the fuzzer.
+- An input longer than the `MaxLength` of the target (4096 bytes by default) fails too: the fuzzer truncates it, so it doesn't start from this input. Increase `MaxLength`, or set `CheckMaxLength = false` on the attribute.
 - Inputs whose crash kills the process (`stackoverflow-…`, `oom-…`, `failfast-…`) or is detected by the agent (`timeout-…`, `large-alloc-…`) run in an agent process, with the limits of the target: a stack overflow fails its test case instead of crashing the test host. The other inputs run in the test process, so you can debug them.
 - The package copies `Regressions/` and `Corpus/` of the test project to its output. The targets can be in the test project or in a project it references, but the folders are those of the test project: run `dotnet fuzz` with `--project` set to the test project, or set the MSBuild properties below to share them.
 
@@ -243,7 +282,22 @@ public class JsonFuzzTests
 | `FuzzCorpusDirectory` | `Meziantou.FuzzTesting.Abstractions` | The directory of the seed inputs, relative to the project. Default: `Corpus`. Its files are removed from the items of the project (not compiled, embedded or copied). With `Meziantou.FuzzTesting.Xunit`, it is copied to `Corpus/` of the output. |
 | `FuzzCopyInputsToOutput` | `Meziantou.FuzzTesting.Xunit` | Copy the inputs to the output. Default: `true`. |
 
-The attribute has the matching properties (`RegressionsDirectory`, `CorpusDirectory`, relative to the output), plus `IncludeCorpus`, `IncludeSeeds` and `OutOfProcess` (run every input in an agent process).
+For the targets of a `[FuzzTargetProvider]`, give the attribute the name of the provider, to cover all its targets, or the name of one of them. Without a name, it covers all the targets of the type, the `[FuzzTarget]` methods included:
+
+```csharp
+public class ParserFuzzTests
+{
+    [FuzzRegressionTheory(typeof(ParserFuzzTargets), nameof(ParserFuzzTargets.Targets), OneCasePerTarget = true)]
+    public void Regressions(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(ParserFuzzTargets), "csv-reader")]
+    public void CsvReader(FuzzRegressionCase c) => c.Run();
+}
+```
+
+By default, each input is a test case (`csv-reader/Seeds[3] a,b`, `csv-reader/Corpus/sample.csv`...), so the seeds of all the targets are computed when the tests are discovered. With `OneCasePerTarget = true`, each target is a test case, which computes the seeds when it runs, runs all the inputs, and reports all the ones that fail: use it for the targets with many seeds. The test case of a target without inputs is skipped.
+
+The attribute has the matching properties (`RegressionsDirectory`, `CorpusDirectory`, relative to the output), plus `IncludeCorpus`, `IncludeSeeds`, `OneCasePerTarget`, `CheckMaxLength` and `OutOfProcess` (run every input in an agent process).
 
 Outside of xUnit, `dotnet fuzz repro --target Parse --dir Regressions/Parse` runs the regressions, and its exit code is 1 when one of them crashes.
 

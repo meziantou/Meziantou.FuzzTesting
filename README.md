@@ -2,14 +2,14 @@
 
 Coverage-guided fuzzing for .NET.
 
-- Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from, or return a list of targets from a `[FuzzTargetProvider]` (for the projects that keep their targets in a list, e.g. to run them with libFuzzer too).
+- Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from, or return a list of targets from a `[FuzzTargetProvider]`, with typed parameters too (for the projects that keep their targets in a list, e.g. to run them with libFuzzer too).
 - The code under test runs **out of process**: exceptions, stack overflows, out-of-memory, hangs, `Environment.FailFast` and access violations are reported as crashes, and fuzzing continues. Executions are handed over through shared memory, without a system call per execution, in batches: up to a million executions per second for a fast target. `--in-process` runs the target in the fuzzer process instead, when isolation matters less than speed.
 - Coverage comes from **IL rewriting** (System.Reflection.Metadata): edge coverage with hit counts, like AFL and libFuzzer, plus the transitions of the state variables (enum fields and locals, like SGFuzz), the values of the counters (`count++`, like IJON) and, with `--value-profile`, the distance of the comparison operands. Packages and assemblies of the shared framework (`--include System.Text.Json`) can be instrumented too.
 - **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read) or the lines and tokens of text inputs, and **custom mutators** (`IFuzzMutator`, like `LLVMFuzzerCustomMutator`/`CustomCrossOver`) for formats with signatures, compression or a grammar.
 - **Comparison-guided fuzzing**: the operands of comparisons (`==`, `<`, `switch`, `string.Equals`, `StartsWith`, `SequenceEqual`…) feed a dictionary and are substituted into the input (input-to-state, like RedQueen), up to three times in a chain when needed, to repair a length and a checksum.
 - A **constraint solver** (built-in, or Z3) flips the comparisons that mutations can't, such as `x * 3 + 7 == 0x12345678`.
 - **Concolic execution**, started when the coverage stalls (or from the start with `--concolic`): a symbolic shadow of the IL evaluation stack records how integers, the characters of strings and the numbers parsed from them (`int.Parse`) derive from the input, and the solver negates the branches of each path.
-- Crashes become **regression tests**: `dotnet fuzz promote` keeps the input in `Regressions/<Type.Method>/`, and `Meziantou.FuzzTesting.Xunit` runs these inputs, the seed corpus and the `[FuzzSeed]` values as xUnit test cases (out of process when the crash kills the process).
+- Crashes become **regression tests**: `dotnet fuzz promote` keeps the input in `Regressions/<Type.Method>/`, and `Meziantou.FuzzTesting.Xunit` runs these inputs, the seed corpus and the seeds defined in code as xUnit test cases (out of process when the crash kills the process).
 - Tooling: crash minimization, corpus minimization, coverage reports, parallel workers, and a self-test of the crash detection on the current machine.
 
 ## Quick start
@@ -102,7 +102,7 @@ dotnet fuzz selftest
 
 ## Documentation
 
-- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, `FuzzInput`, limits, seeds, custom mutators, regression tests, tips.
+- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, lossless strings, `FuzzInput`, targets defined at run time, limits, seeds, custom mutators, regression tests, tips.
 - [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `promote`, `minimize`, `cmin`, `coverage`, `selftest`, project layout.
 - [Continuous fuzzing with GitHub Actions](docs/continuous-fuzzing.md): a nightly workflow that resumes from the corpus of the previous run, stored as an artifact.
 - [Fuzz and fix with an agent](skills/fuzz-and-fix/SKILL.md): a Claude Code skill that runs the fuzzer in rounds and starts one fix session (own worktree and branch) per bug it finds. Copy `skills/fuzz-and-fix/` to `~/.claude/skills/` (all your projects) or `.claude/skills/` of a repository, then run `/fuzz-and-fix`.

@@ -79,6 +79,16 @@ public sealed class InProcessExecutorTests : IClassFixture<InstrumentedSamples>,
     }
 
     [Fact]
+    public void Run_SwallowedAssert_IsACrash()
+    {
+        using var executor = Start(nameof(CrashTargets.SwallowedAssert));
+        var crash = executor.Run([1]).Crash!;
+        Assert.Equal("Meziantou.FuzzTesting.Agent.DebugAssertException", crash.ExceptionType);
+        Assert.Contains("Samples.Targets.CrashTargets.SwallowedAssert", crash.Frames);
+        Assert.Equal(ExecutionStatus.Success, executor.Run([0]).Status);
+    }
+
+    [Fact]
     public void Run_TrackReadsAndCmpLog()
     {
         using var executor = Start(nameof(CrashTargets.ReadSomething));

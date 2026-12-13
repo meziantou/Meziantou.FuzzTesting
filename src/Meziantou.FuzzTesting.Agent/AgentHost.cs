@@ -218,6 +218,7 @@ internal sealed unsafe class AgentHost
         Exception? exception = null;
         // All the threads: the continuations of an async target, Task.Run and Parallel.For allocate on other threads
         var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
+        var assertions = AssertionScope.Start();
         var start = Stopwatch.GetTimestamp();
         try
         {
@@ -239,11 +240,19 @@ internal sealed unsafe class AgentHost
         }
         catch (Exception ex)
         {
-            outcome = invoker.Target.IsIgnoredException(ex) ? ExecutionOutcome.IgnoredException : ExecutionOutcome.Exception;
             exception = ex;
         }
 
         var elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
+        if (outcome != ExecutionOutcome.OutOfMemory)
+        {
+            exception = assertions.GetReportedException(invoker.Target, exception);
+            if (exception is not null)
+            {
+                outcome = invoker.Target.IsIgnoredException(exception) ? ExecutionOutcome.IgnoredException : ExecutionOutcome.Exception;
+            }
+        }
+
         var allocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
         cmpLog->Enabled = 0;
         memory.SetReadLog(flags.HasFlag(RunFlags.TrackReads) ? fuzzInput.Reads : []);

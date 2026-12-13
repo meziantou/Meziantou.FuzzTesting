@@ -9,6 +9,7 @@ namespace Meziantou.FuzzTesting.Runtime;
 
 // System.Text.Json compares the property names in its own code. The wrappers record:
 // - Utf8JsonReader.ValueTextEquals: the raw text of the token (as it is in the input) and the expected text;
+// - JsonProperty.NameEquals: the name of the property and the expected name;
 // - JsonElement / JsonObject lookups that fail: the missing name compared with names of the object, and the quoted
 //   name for the dictionary;
 // - JsonSerializer.Deserialize<T>: the quoted names of the properties of T for the dictionary, a few per call.
@@ -115,6 +116,39 @@ public static class CmpLogJson
         return element.GetProperty(utf8PropertyName);
     }
 
+    public static bool JsonPropertyNameEquals(in JsonProperty property, string? text, int site)
+    {
+        var result = property.NameEquals(text);
+        if (!result && CmpLog.CanRecordSite(site))
+        {
+            RecordJsonPropertyName(property, text, site);
+        }
+
+        return result;
+    }
+
+    public static bool JsonPropertyNameEqualsChars(in JsonProperty property, ReadOnlySpan<char> text, int site)
+    {
+        var result = property.NameEquals(text);
+        if (!result && CmpLog.CanRecordSite(site))
+        {
+            RecordJsonPropertyName(property, text.ToString(), site);
+        }
+
+        return result;
+    }
+
+    public static bool JsonPropertyNameEqualsBytes(in JsonProperty property, ReadOnlySpan<byte> utf8Text, int site)
+    {
+        var result = property.NameEquals(utf8Text);
+        if (!result && CmpLog.CanRecordSite(site))
+        {
+            RecordJsonPropertyName(property, Encoding.UTF8.GetString(utf8Text), site);
+        }
+
+        return result;
+    }
+
     public static JsonNode? JsonNodeGetItem(JsonNode node, string propertyName, int site)
     {
         var result = node[propertyName];
@@ -217,6 +251,22 @@ public static class CmpLogJson
         }
         catch (Exception)
         {
+        }
+    }
+
+    private static void RecordJsonPropertyName(JsonProperty property, string? expected, int site)
+    {
+        if (expected is null)
+            return;
+
+        try
+        {
+            CmpLog.DictionaryWord("\"" + expected + "\":", site, CmpKind.JsonProperty);
+            CmpLog.String(property.Name, expected, site, CmpKind.JsonProperty, result: false);
+        }
+        catch (Exception)
+        {
+            // Invalid UTF-8 in the name
         }
     }
 

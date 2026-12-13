@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Net;
+using System.Numerics;
+using System.Text;
 
 namespace Meziantou.FuzzTesting.Runtime;
 
@@ -288,84 +290,158 @@ public static partial class CmpLog
         return ok;
     }
 
-    // Numbers: a later comparison of the value is solved by input-to-state, but only once the text parses
+    // Numbers: a later comparison of the value is solved by input-to-state, but only once the text parses. The wrappers
+    // are generic over the number: T.Parse is the method the target calls.
 
-    public static int Int32Parse(string s, int site)
+    public static T NumberParse<T>(string s, int site)
+        where T : INumberBase<T>
     {
-        if (CanRecord(site)) RecordParse(s, null, v => int.TryParse(v, out _), ["1", "0", "-1"], site);
-        return int.Parse(s);
+        if (CanRecord(site)) RecordNumber<T>(s, null, null, null, site);
+        return ParseString<T>(s, null);
     }
 
-    public static int Int32ParseProvider(string s, IFormatProvider? provider, int site)
+    public static T NumberParse<T>(string s, NumberStyles style, int site)
+        where T : INumberBase<T>
     {
-        if (CanRecord(site)) RecordParse(s, null, provider, static (v, state) => int.TryParse(v, NumberStyles.Integer, state, out _), ["1", "0", "-1"], site);
-        return int.Parse(s, provider);
+        if (CanRecord(site)) RecordNumber<T>(s, null, style, null, site);
+        return T.Parse(s, style, null);
     }
 
-    public static bool Int32TryParse(string? s, out int result, int site)
+    public static T NumberParse<T>(string s, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
     {
-        var ok = int.TryParse(s, out result);
-        if (!ok && CanRecord(site)) RecordParse(s, ok, v => int.TryParse(v, out _), ["1", "0", "-1"], site);
+        if (CanRecord(site)) RecordNumber<T>(s, null, null, provider, site);
+        return ParseString<T>(s, provider);
+    }
+
+    public static T NumberParse<T>(string s, NumberStyles style, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
+    {
+        if (CanRecord(site)) RecordNumber<T>(s, null, style, provider, site);
+        return T.Parse(s, style, provider);
+    }
+
+    public static T NumberParse<T>(ReadOnlySpan<char> s, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
+    {
+        if (CanRecord(site)) RecordNumber<T>(s.ToString(), null, null, provider, site);
+        return T.Parse(s, provider);
+    }
+
+    public static T NumberParse<T>(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
+    {
+        if (CanRecord(site)) RecordNumber<T>(s.ToString(), null, style, provider, site);
+        return T.Parse(s, style, provider);
+    }
+
+    public static T NumberParse<T>(ReadOnlySpan<byte> utf8Text, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
+    {
+        if (CanRecord(site)) RecordNumber<T>(Encoding.UTF8.GetString(utf8Text), null, null, provider, site);
+        return T.Parse(utf8Text, provider);
+    }
+
+    public static T NumberParse<T>(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
+    {
+        if (CanRecord(site)) RecordNumber<T>(Encoding.UTF8.GetString(utf8Text), null, style, provider, site);
+        return T.Parse(utf8Text, style, provider);
+    }
+
+    public static bool NumberTryParse<T>(string? s, out T result, int site)
+        where T : INumberBase<T>
+    {
+        var ok = TryParseString<T>(s, null, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(s, ok, null, null, site);
         return ok;
     }
 
-    public static bool Int32TryParseStyles(string? s, NumberStyles style, IFormatProvider? provider, out int result, int site)
+    public static bool NumberTryParse<T>(string? s, IFormatProvider? provider, out T result, int site)
+        where T : INumberBase<T>
     {
-        var ok = int.TryParse(s, style, provider, out result);
-        if (!ok && CanRecord(site)) RecordParse(s, ok, (provider, style), static (v, state) => int.TryParse(v, state.style, state.provider, out _), ["1", "0", "-1", "1A"], site);
+        var ok = TryParseString<T>(s, provider, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(s, ok, null, provider, site);
         return ok;
     }
 
-    public static long Int64Parse(string s, int site)
+    public static bool NumberTryParse<T>(string? s, NumberStyles style, IFormatProvider? provider, out T result, int site)
+        where T : INumberBase<T>
     {
-        if (CanRecord(site)) RecordParse(s, null, v => long.TryParse(v, out _), ["1", "0", "-1"], site);
-        return long.Parse(s);
-    }
-
-    public static long Int64ParseProvider(string s, IFormatProvider? provider, int site)
-    {
-        if (CanRecord(site)) RecordParse(s, null, provider, static (v, state) => long.TryParse(v, NumberStyles.Integer, state, out _), ["1", "0", "-1"], site);
-        return long.Parse(s, provider);
-    }
-
-    public static bool Int64TryParse(string? s, out long result, int site)
-    {
-        var ok = long.TryParse(s, out result);
-        if (!ok && CanRecord(site)) RecordParse(s, ok, v => long.TryParse(v, out _), ["1", "0", "-1"], site);
+        var ok = T.TryParse(s, style, provider, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(s, ok, style, provider, site);
         return ok;
     }
 
-    public static bool Int64TryParseStyles(string? s, NumberStyles style, IFormatProvider? provider, out long result, int site)
+    public static bool NumberTryParse<T>(ReadOnlySpan<char> s, out T result, int site)
+        where T : INumberBase<T>
     {
-        var ok = long.TryParse(s, style, provider, out result);
-        if (!ok && CanRecord(site)) RecordParse(s, ok, (provider, style), static (v, state) => long.TryParse(v, state.style, state.provider, out _), ["1", "0", "-1", "1A"], site);
+        var ok = T.TryParse(s, null, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(s.ToString(), ok, null, null, site);
         return ok;
     }
 
-    public static double DoubleParse(string s, int site)
+    public static bool NumberTryParse<T>(ReadOnlySpan<char> s, IFormatProvider? provider, out T result, int site)
+        where T : INumberBase<T>
     {
-        if (CanRecord(site)) RecordParse(s, null, v => double.TryParse(v, out _), DoubleCandidates(null), site);
-        return double.Parse(s);
-    }
-
-    public static double DoubleParseProvider(string s, IFormatProvider? provider, int site)
-    {
-        if (CanRecord(site)) RecordParse(s, null, provider, static (v, state) => double.TryParse(v, NumberStyles.Float | NumberStyles.AllowThousands, state, out _), DoubleCandidates(provider), site);
-        return double.Parse(s, provider);
-    }
-
-    public static bool DoubleTryParse(string? s, out double result, int site)
-    {
-        var ok = double.TryParse(s, out result);
-        if (!ok && CanRecord(site)) RecordParse(s, ok, v => double.TryParse(v, out _), DoubleCandidates(null), site);
+        var ok = T.TryParse(s, provider, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(s.ToString(), ok, null, provider, site);
         return ok;
     }
 
-    public static bool DoubleTryParseStyles(string? s, NumberStyles style, IFormatProvider? provider, out double result, int site)
+    public static bool NumberTryParse<T>(ReadOnlySpan<char> s, NumberStyles style, IFormatProvider? provider, out T result, int site)
+        where T : INumberBase<T>
     {
-        var ok = double.TryParse(s, style, provider, out result);
-        if (!ok && CanRecord(site)) RecordParse(s, ok, (provider, style), static (v, state) => double.TryParse(v, state.style, state.provider, out _), DoubleCandidates(provider), site);
+        var ok = T.TryParse(s, style, provider, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(s.ToString(), ok, style, provider, site);
         return ok;
+    }
+
+    public static bool NumberTryParse<T>(ReadOnlySpan<byte> utf8Text, out T result, int site)
+        where T : INumberBase<T>
+    {
+        var ok = T.TryParse(utf8Text, null, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(Encoding.UTF8.GetString(utf8Text), ok, null, null, site);
+        return ok;
+    }
+
+    public static bool NumberTryParse<T>(ReadOnlySpan<byte> utf8Text, IFormatProvider? provider, out T result, int site)
+        where T : INumberBase<T>
+    {
+        var ok = T.TryParse(utf8Text, provider, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(Encoding.UTF8.GetString(utf8Text), ok, null, provider, site);
+        return ok;
+    }
+
+    public static bool NumberTryParse<T>(ReadOnlySpan<byte> utf8Text, NumberStyles style, IFormatProvider? provider, out T result, int site)
+        where T : INumberBase<T>
+    {
+        var ok = T.TryParse(utf8Text, style, provider, out result!);
+        if (!ok && CanRecord(site)) RecordNumber<T>(Encoding.UTF8.GetString(utf8Text), ok, style, provider, site);
+        return ok;
+    }
+
+    // With T : INumberBase<T>, T.Parse(string, provider) binds to the overload of ISpanParsable<T> (the string is converted
+    // to a span), which doesn't throw the same exception for null.
+    private static T ParseString<T>(string s, IFormatProvider? provider)
+        where T : IParsable<T>
+        => T.Parse(s, provider);
+
+    private static bool TryParseString<T>(string? s, IFormatProvider? provider, out T result)
+        where T : IParsable<T>
+        => T.TryParse(s, provider, out result!);
+
+    private static void RecordNumber<T>(string? input, bool? ok, NumberStyles? style, IFormatProvider? provider, int site)
+        where T : INumberBase<T>
+    {
+        var isFloatingPoint = typeof(T) == typeof(double) || typeof(T) == typeof(float) || typeof(T) == typeof(Half) || typeof(T) == typeof(decimal);
+        RecordParse(
+            input,
+            ok,
+            (style, provider),
+            static (v, state) => state.style is { } style ? T.TryParse(v, style, state.provider, out _) : TryParseString<T>(v, state.provider, out _),
+            isFloatingPoint ? DoubleCandidates(provider) : ["1", "0", "-1", "1A"],
+            site);
     }
 
     /// <summary>

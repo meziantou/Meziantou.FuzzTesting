@@ -223,7 +223,8 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
 
     /// <summary>
     /// The name of the declaring type in the keys: its full name, or for an instantiated generic type, the name of the
-    /// generic type with the string arguments (<c>Dictionary`2&lt;System.String,*&gt;</c>).
+    /// generic type with its first argument when it is a string (<c>Dictionary`2&lt;System.String,*&gt;</c>): the hooks
+    /// depend on the type of the keys, whatever the type of the values is (<c>Dictionary&lt;string, string&gt;</c> too).
     /// </summary>
     private static string? GetDeclaringTypeKey(MetadataReader reader, EntityHandle type)
     {
@@ -242,7 +243,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         for (var i = 0; i < count; i++)
         {
             var argument = decoder.DecodeType(ref blob);
-            arguments[i] = argument == "System.String" ? argument : "*";
+            arguments[i] = i == 0 && argument == "System.String" ? argument : "*";
         }
 
         return TypeNameProvider.GetFullName(reader, genericType) + "<" + string.Join(",", arguments) + ">";
@@ -425,6 +426,10 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         Add(Element, "GetProperty", true, null, [S], nameof(CmpLogJson.JsonElementGetProperty), valueType: true, json: true);
         Add(Element, "GetProperty", true, null, [ROSChar], nameof(CmpLogJson.JsonElementGetPropertyChars), valueType: true, json: true);
         Add(Element, "GetProperty", true, null, [ROSByte], nameof(CmpLogJson.JsonElementGetPropertyBytes), valueType: true, json: true);
+        const string Property = "System.Text.Json.JsonProperty";
+        Add(Property, "NameEquals", true, null, [S], nameof(CmpLogJson.JsonPropertyNameEquals), valueType: true, json: true);
+        Add(Property, "NameEquals", true, null, [ROSChar], nameof(CmpLogJson.JsonPropertyNameEqualsChars), valueType: true, json: true);
+        Add(Property, "NameEquals", true, null, [ROSByte], nameof(CmpLogJson.JsonPropertyNameEqualsBytes), valueType: true, json: true);
         Add("System.Text.Json.Nodes.JsonNode", "get_Item", true, null, [S], nameof(CmpLogJson.JsonNodeGetItem), json: true);
         Add("System.Text.Json.Nodes.JsonObject", "TryGetPropertyValue", true, null, [S, "System.Text.Json.Nodes.JsonNode&"], nameof(CmpLogJson.JsonObjectTryGetPropertyValue), json: true);
         Add("System.Text.Json.Nodes.JsonObject", "ContainsKey", true, null, [S], nameof(CmpLogJson.JsonObjectContainsKey), json: true);
@@ -479,15 +484,41 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         Add("System.Net.IPAddress", "Parse", false, null, [S], nameof(CmpLog.IPAddressParse));
         Add("System.Net.IPAddress", "TryParse", false, null, [S, "System.Net.IPAddress&"], nameof(CmpLog.IPAddressTryParse));
         Add("System.Uri", "TryCreate", false, null, [S, "System.UriKind", "System.Uri&"], nameof(CmpLog.UriTryCreate));
-        foreach (var name in new[] { "Int32", "Int64", "Double" })
+
+        // Numbers: one wrapper per overload, generic over the number (string, UTF-16 and UTF-8 text)
+        foreach (var type in new[] { "System.Byte", "System.SByte", "System.Int16", "System.UInt16", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64", "System.Int128", "System.UInt128", "System.Half", "System.Single", "System.Double", "System.Decimal", "System.Numerics.BigInteger" })
         {
-            var type = "System." + name;
-            Add(type, "Parse", false, null, [S], name + "Parse");
-            Add(type, "Parse", false, null, [S, Provider], name + "ParseProvider");
-            Add(type, "TryParse", false, null, [S, type + "&"], name + "TryParse");
-            Add(type, "TryParse", false, null, [S, NumberStyles, Provider, type + "&"], name + "TryParseStyles");
+            var output = type + "&";
+            Add(type, "Parse", false, null, [S], nameof(CmpLog.NumberParse), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "TryParse", false, null, [S, output], nameof(CmpLog.NumberTryParse), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "TryParse", false, null, [ROSChar, output], nameof(CmpLog.NumberTryParse), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "TryParse", false, null, [ROSByte, output], nameof(CmpLog.NumberTryParse), WrapperKind.DeclaringType, valueType: true);
+            Add(type, "Parse", false, null, [S, NumberStyles], nameof(CmpLog.NumberParse), WrapperKind.DeclaringType, valueType: true);
+            foreach (var text in new[] { S, ROSChar, ROSByte })
+            {
+                Add(type, "Parse", false, null, [text, Provider], nameof(CmpLog.NumberParse), WrapperKind.DeclaringType, valueType: true);
+                Add(type, "Parse", false, null, [text, NumberStyles, Provider], nameof(CmpLog.NumberParse), WrapperKind.DeclaringType, valueType: true);
+                Add(type, "TryParse", false, null, [text, Provider, output], nameof(CmpLog.NumberTryParse), WrapperKind.DeclaringType, valueType: true);
+                Add(type, "TryParse", false, null, [text, NumberStyles, Provider, output], nameof(CmpLog.NumberTryParse), WrapperKind.DeclaringType, valueType: true);
+            }
         }
 
+        // Comparisons of values whose operators are methods (wrappers generic over the value)
+        foreach (var type in new[] { "System.Guid", "System.DateTime", "System.DateTimeOffset", "System.DateOnly", "System.TimeOnly", "System.TimeSpan", "System.Decimal", "System.Version" })
+        {
+            var valueType = type != "System.Version";
+            Add(type, "op_Equality", false, null, [type, type], nameof(CmpLog.ValueEquality), WrapperKind.DeclaringType, valueType);
+            Add(type, "op_Inequality", false, null, [type, type], nameof(CmpLog.ValueInequality), WrapperKind.DeclaringType, valueType);
+            Add(type, "op_LessThan", false, null, [type, type], nameof(CmpLog.ValueLessThan), WrapperKind.DeclaringType, valueType);
+            Add(type, "op_LessThanOrEqual", false, null, [type, type], nameof(CmpLog.ValueLessThanOrEqual), WrapperKind.DeclaringType, valueType);
+            Add(type, "op_GreaterThan", false, null, [type, type], nameof(CmpLog.ValueGreaterThan), WrapperKind.DeclaringType, valueType);
+            Add(type, "op_GreaterThanOrEqual", false, null, [type, type], nameof(CmpLog.ValueGreaterThanOrEqual), WrapperKind.DeclaringType, valueType);
+            Add(type, "Equals", true, null, [type], valueType ? nameof(CmpLog.ValueEquals) : nameof(CmpLog.ObjectValueEquals), WrapperKind.DeclaringType, valueType);
+            Add(type, "CompareTo", true, null, [type], valueType ? nameof(CmpLog.ValueCompareTo) : nameof(CmpLog.ObjectValueCompareTo), WrapperKind.DeclaringType, valueType);
+        }
+
+        Add("System.Uri", "op_Equality", false, null, ["System.Uri", "System.Uri"], nameof(CmpLog.UriEquality));
+        Add("System.Uri", "op_Inequality", false, null, ["System.Uri", "System.Uri"], nameof(CmpLog.UriInequality));
         Add("System.Linq.Enumerable", "SequenceEqual", false, "System.Byte", ["System.Collections.Generic.IEnumerable`1<T>", "System.Collections.Generic.IEnumerable`1<T>"], nameof(CmpLog.EnumerableBytesSequenceEqual));
         return result;
 
@@ -504,6 +535,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
     /// <item><see cref="WrapperKind.Simple"/>: the generic parameter of the method is replaced by its argument (<c>ReadOnlySpan&lt;T&gt;</c> → <c>ReadOnlySpan&lt;byte&gt;</c>).</item>
     /// <item><see cref="WrapperKind.GenericType"/>: the wrapper has the generic parameters of the declaring type (<c>!0</c> → <c>!!0</c>) and is instantiated with its arguments.</item>
     /// <item><see cref="WrapperKind.GenericMethod"/>: the wrapper has the generic parameters of the method and is instantiated with its arguments.</item>
+    /// <item><see cref="WrapperKind.DeclaringType"/>: the wrapper is generic over the declaring type, and is instantiated with it (<c>out int</c> → <c>out !!0</c>).</item>
     /// </list>
     /// </summary>
     private EntityHandle CreateWrapperReference(CalledMethod called, Wrapper wrapper)
@@ -518,6 +550,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         var wrapperGenericCount = 0;
         byte[]? instantiation = null;
         var typeParametersAsMethod = false;
+        string? declaringType = null;
         switch (wrapper.Kind)
         {
             case WrapperKind.Simple:
@@ -545,6 +578,18 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
                     typeParametersAsMethod = true;
                     break;
                 }
+
+            case WrapperKind.DeclaringType:
+                {
+                    declaringType = TypeNameProvider.GetFullName(reader, called.DeclaringType);
+                    wrapperGenericCount = 1;
+                    var builder = new BlobBuilder();
+                    builder.WriteByte(0x0A); // GENERICINST of a MethodSpec
+                    builder.WriteCompressedInteger(1);
+                    WriteDeclaringType(builder, declaringType, called, wrapper);
+                    instantiation = builder.ToArray();
+                    break;
+                }
         }
 
         var signature = new BlobBuilder();
@@ -555,7 +600,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
         }
 
         signature.WriteCompressedInteger(parameterCount + (header.IsInstance ? 1 : 0) + 1);
-        SignatureBlob.CopyType(ref blob, signature, genericArgument, typeParametersAsMethod); // return type
+        CopyType(ref blob); // return type
         if (header.IsInstance)
         {
             WriteInstanceType(called, wrapper, signature, wrapperGenericCount);
@@ -563,7 +608,7 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
 
         for (var i = 0; i < parameterCount; i++)
         {
-            SignatureBlob.CopyType(ref blob, signature, genericArgument, typeParametersAsMethod);
+            CopyType(ref blob);
         }
 
         signature.WriteByte(SignatureBlob.ElementInt32);
@@ -572,7 +617,47 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
             return reference;
 
         return method.References.GetOrAddCmpLogMethodSpecification(reference, instantiation);
+
+        void CopyType(ref BlobReader type)
+        {
+            if (declaringType is not null)
+            {
+                // The declaring type is the generic parameter of the wrapper
+                var start = type.Offset;
+                var name = new SignatureDecoder<string, object?>(TypeNameProvider.Instance, reader, genericContext: null).DecodeType(ref type);
+                if (name == declaringType || name == declaringType + "&")
+                {
+                    if (name != declaringType)
+                    {
+                        signature.WriteByte(SignatureBlob.ElementByReference);
+                    }
+
+                    signature.WriteByte(0x1E); // MVAR
+                    signature.WriteCompressedInteger(0);
+                    return;
+                }
+
+                type.Offset = start;
+            }
+
+            SignatureBlob.CopyType(ref type, signature, genericArgument, typeParametersAsMethod);
+        }
     }
+
+    /// <summary>Writes the declaring type as the argument of a wrapper: the primitive types have their own code in signatures.</summary>
+    private void WriteDeclaringType(BlobBuilder builder, string name, CalledMethod called, Wrapper wrapper)
+    {
+        if (name.StartsWith("System.", StringComparison.Ordinal) && Enum.TryParse<PrimitiveTypeCode>(name["System.".Length..], ignoreCase: false, out var primitive))
+        {
+            builder.WriteByte((byte)primitive);
+            return;
+        }
+
+        SignatureBlob.WriteType(method.Reader, builder, called.DeclaringType, IsValueType(called, wrapper));
+    }
+
+    private bool IsValueType(CalledMethod called, Wrapper wrapper)
+        => wrapper.ValueType || (method.Context.TypeResolver?.GetValueTypeInfo(method.Reader, called.DeclaringType)?.IsValueType ?? false);
 
     private void WriteInstanceType(CalledMethod called, Wrapper wrapper, BlobBuilder signature, int genericCount)
     {
@@ -583,11 +668,18 @@ internal sealed class ComparisonInstrumenter(InstrumentedMethod method, ISet<str
             return;
         }
 
-        var isValueType = wrapper.ValueType || (method.Context.TypeResolver?.GetValueTypeInfo(reader, called.DeclaringType)?.IsValueType ?? false);
+        var isValueType = IsValueType(called, wrapper);
         if (isValueType)
         {
             // The instance of a value type is passed by reference
             signature.WriteByte(0x10); // BYREF
+        }
+
+        if (wrapper.Kind == WrapperKind.DeclaringType)
+        {
+            signature.WriteByte(0x1E); // MVAR
+            signature.WriteCompressedInteger(0);
+            return;
         }
 
         if (wrapper.Kind != WrapperKind.GenericType)
@@ -690,6 +782,9 @@ internal enum WrapperKind
 
     /// <summary>A wrapper with the generic parameters of the method (<c>Enum.Parse&lt;TEnum&gt;</c>).</summary>
     GenericMethod,
+
+    /// <summary>A wrapper generic over the declaring type itself (<c>int.Parse</c> becomes <c>CmpLog.NumberParse&lt;int&gt;</c>).</summary>
+    DeclaringType,
 }
 
 /// <summary>A CmpLog wrapper. <paramref name="ValueType"/>: the declaring type is a value type (the instance is passed by reference).</summary>

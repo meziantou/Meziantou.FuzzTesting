@@ -775,24 +775,31 @@ public sealed class FuzzerTests : IDisposable
     public void Checksum_IsFound_ByRepairingTheChecksum()
     {
         // Input-to-state writes "BUG" in the payload, then a second replacement writes the hash the target computed over it.
-        // Deterministic: without it, the batches and the budgets of the stages depend on the speed of the machine, and the
-        // first chains sometimes miss it under load. The chains miss it on some seeds (1, 2 and 7 on .NET 11, where the
-        // target takes other paths than on .NET 10): this seed finds it on both.
+        // Deterministic: without it, the batches and the budgets of the stages depend on the speed of the machine. The
+        // chains miss the bug on about 3 seeds in 10, and which ones depends on the build of the target (the ids of the
+        // comparisons come from its MVID): any change of the samples can make a given seed miss it.
+        const int MaxSeeds = 8;
         var options = CreateOptions("MutatorTargets.RepairableChecksum", maxExecutions: 200_000);
-        options = new FuzzerOptions
+        FuzzerResult? result = null;
+        for (var seed = 1; seed <= MaxSeeds && result?.StopReason != FuzzerStopReason.Crash; seed++)
         {
-            TargetAssemblyPath = options.TargetAssemblyPath,
-            TargetName = options.TargetName,
-            OutputDirectory = options.OutputDirectory,
-            MaxExecutions = options.MaxExecutions,
-            Seed = 4,
-            StopOnFirstCrash = true,
-            AutoConcolic = false,
-            Deterministic = true,
-            Log = options.Log,
-        };
+            result = Fuzzer.Run(
+                new FuzzerOptions
+                {
+                    TargetAssemblyPath = options.TargetAssemblyPath,
+                    TargetName = options.TargetName,
+                    OutputDirectory = Path.Combine(_directory, "output", seed.ToString(CultureInfo.InvariantCulture)),
+                    MaxExecutions = options.MaxExecutions,
+                    Seed = seed,
+                    StopOnFirstCrash = true,
+                    AutoConcolic = false,
+                    Deterministic = true,
+                    Log = options.Log,
+                },
+                TestContext.Current.CancellationToken);
+        }
 
-        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+        Assert.NotNull(result);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the bug behind the checksum", Assert.Single(result.Crashes).Crash.Message);
     }

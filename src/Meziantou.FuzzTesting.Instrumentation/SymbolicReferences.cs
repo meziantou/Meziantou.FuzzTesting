@@ -6,8 +6,14 @@ namespace Meziantou.FuzzTesting.Instrumentation;
 /// <summary>References to the hooks of <c>Meziantou.FuzzTesting.Runtime.Symbolic</c>, in the scope of the instrumented module.</summary>
 internal sealed class SymbolicReferences
 {
+    private readonly RuntimeReferences _references;
+    private readonly TypeReferenceHandle _type;
+    private readonly Dictionary<string, MemberReferenceHandle> _readIntegers = new(StringComparer.Ordinal);
+
     public SymbolicReferences(RuntimeReferences references, TypeReferenceHandle type)
     {
+        _references = references;
+        _type = type;
         const byte i32 = ElementInt32;
         const byte i64 = ElementInt64;
         const byte obj = ElementObject;
@@ -117,4 +123,32 @@ internal sealed class SymbolicReferences
     public MemberReferenceHandle CharPredicate { get; }
     /// <summary>The <c>LoadIndirect</c> hook of each type of value.</summary>
     public Dictionary<SignatureTypeCode, MemberReferenceHandle> LoadIndirect { get; } = [];
+
+    /// <summary>
+    /// The hook of a method that reads an integer from bytes (<c>BinaryPrimitives.ReadInt32LittleEndian</c>,
+    /// <c>BitConverter.ToInt32</c>): same name and parameters, plus the slot.
+    /// </summary>
+    public MemberReferenceHandle GetReadInteger(MetadataReader reader, CalledMethod called)
+    {
+        var blob = reader.GetBlobReader(called.Signature);
+        blob.ReadSignatureHeader();
+        var count = blob.ReadCompressedInteger();
+        var signature = new BlobBuilder();
+        signature.WriteByte(0x00);
+        signature.WriteCompressedInteger(count + 1);
+        for (var i = 0; i < count + 1; i++) // The return type and the parameters
+        {
+            CopyType(ref blob, signature, methodParameter0: null);
+        }
+
+        signature.WriteByte(ElementInt32);
+        var key = called.Name + ":" + Convert.ToHexString(signature.ToArray());
+        if (!_readIntegers.TryGetValue(key, out var handle))
+        {
+            handle = _references.CreateStatic(_type, called.Name, signature);
+            _readIntegers.Add(key, handle);
+        }
+
+        return handle;
+    }
 }

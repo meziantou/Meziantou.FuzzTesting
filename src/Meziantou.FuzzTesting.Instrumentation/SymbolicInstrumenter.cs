@@ -78,6 +78,24 @@ internal sealed class SymbolicInstrumenter
         ["IsWhiteSpace"] = SymbolicCharPredicate.IsWhiteSpace,
     };
 
+    // Integers read from bytes: the result is made of the bytes of the input
+    private static readonly HashSet<string> ReadIntegerMethods = CreateReadIntegerMethods();
+
+    private static HashSet<string> CreateReadIntegerMethods()
+    {
+        const string Span = "System.ReadOnlySpan`1<System.Byte>";
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in new[] { "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64" })
+        {
+            result.Add("System.Buffers.Binary.BinaryPrimitives::Read" + type + "LittleEndian(" + Span + ")");
+            result.Add("System.Buffers.Binary.BinaryPrimitives::Read" + type + "BigEndian(" + Span + ")");
+            result.Add("System.BitConverter::To" + type + "(System.Byte[],System.Int32)");
+            result.Add("System.BitConverter::To" + type + "(" + Span + ")");
+        }
+
+        return result;
+    }
+
     private readonly InstrumentedMethod _method;
     private readonly ILMethodBody _body;
     private readonly SymbolicReferences _hooks;
@@ -428,6 +446,13 @@ internal sealed class SymbolicInstrumenter
         {
             // char.IsDigit(c)...: the condition on the character
             Replace(instruction, [Ldc(firstSlot), Ldc((int)predicate), Call(_hooks.CharPredicate)]);
+            return;
+        }
+
+        if (!isNewobj && declaringTypeName is "System.Buffers.Binary.BinaryPrimitives" or "System.BitConverter" && IsInteger(returnType) && !_method.IsPrefixed(instruction)
+            && ReadIntegerMethods.Contains(declaringTypeName + "::" + called.Name + "(" + string.Join(",", called.DecodeSignature(reader, TypeNameProvider.Instance).ParameterTypes) + ")"))
+        {
+            Replace(instruction, [Ldc(firstSlot), Call(_hooks.GetReadInteger(reader, called))]);
             return;
         }
 

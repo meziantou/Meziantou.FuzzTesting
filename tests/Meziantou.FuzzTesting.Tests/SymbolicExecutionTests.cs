@@ -182,11 +182,13 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     }
 
     [Fact]
-    public void Explore_ByteArray()
+    public void Explore_ByteArray() => Assert.Contains(2, ExploreArray(nameof(SymbolicSamples.Bytes), length: 4, solver: null));
+
+    private HashSet<int> ExploreArray(string methodName, int length, IConstraintSolver? solver)
     {
-        var original = typeof(SymbolicSamples).GetMethod(nameof(SymbolicSamples.Bytes))!;
-        var instrumented = GetInstrumented(typeof(SymbolicSamples), nameof(SymbolicSamples.Bytes));
-        var reached = ExploreBytes([0, 0, 0, 0], data =>
+        var original = typeof(SymbolicSamples).GetMethod(methodName)!;
+        var instrumented = GetInstrumented(typeof(SymbolicSamples), methodName);
+        var reached = ExploreBytes(new byte[length], data =>
         {
             var reads = new[] { new FuzzInputRead(0, data.Length, FuzzInputReadKind.RemainingBytes) };
             var array = data.ToArray();
@@ -194,7 +196,7 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
             try
             {
                 Symbolic.RegisterInputBytes(array, 0);
-                Symbolic.SetArguments([0], Symbolic.GetMethodKey(nameof(SymbolicSamples.Bytes), 1));
+                Symbolic.SetArguments([0], Symbolic.GetMethodKey(methodName, 1));
                 instrumented.Invoke(null, [array]);
             }
             finally
@@ -203,9 +205,9 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
             }
 
             return (ConcolicTrace.Read(Header)!, reads, (int)original.Invoke(null, [data.ToArray()])!);
-        });
+        }, solver);
 
-        Assert.Contains(2, reached);
+        return reached;
     }
 
     [Fact]
@@ -264,6 +266,24 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     [InlineData(nameof(SymbolicSamples.Span), new byte[] { 1, 2, 3 })]
     [InlineData(nameof(SymbolicSamples.DecodedText), new byte[] { (byte)'a', (byte)'b', (byte)'c', (byte)'1' })]
     public void Explore_Spans(string methodName, byte[] seed)
+        => Assert.Contains(2, ExploreSpan(methodName, seed, solver: null));
+
+    [Fact]
+    public void Explore_IntegersReadFromASpan()
+    {
+        // The integers are equations on up to 8 bytes: the built-in solver can't split them, Z3 does
+        Assert.SkipUnless(Z3Solver.IsAvailable(out _), "Z3 is not available");
+        Assert.Contains(4, ExploreSpan(nameof(SymbolicSamples.BinaryIntegers), new byte[24], ConstraintSolvers.Create(SolverKind.Auto, out _)));
+    }
+
+    [Fact]
+    public void Explore_IntegersReadFromAnArray()
+    {
+        Assert.SkipUnless(Z3Solver.IsAvailable(out _), "Z3 is not available");
+        Assert.Contains(2, ExploreArray(nameof(SymbolicSamples.ByteArrayIntegers), length: 8, ConstraintSolvers.Create(SolverKind.Auto, out _)));
+    }
+
+    private HashSet<int> ExploreSpan(string methodName, byte[] seed, IConstraintSolver? solver)
     {
         // As the agent runs a ReadOnlySpan<byte> target: the input buffer is registered, the target reads a span of it
         var original = typeof(SymbolicSamples).GetMethod(methodName)!;
@@ -291,9 +311,9 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
             }
 
             return (ConcolicTrace.Read(Header)!, input.Reads.ToArray(), invokeOriginal(data));
-        });
+        }, solver);
 
-        Assert.Contains(2, reached);
+        return reached;
     }
 
     private delegate int SpanTarget(ReadOnlySpan<byte> data);
@@ -437,10 +457,10 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         });
     }
 
-    private static HashSet<int> ExploreBytes(byte[] seed, Func<byte[], (ConcolicTrace Trace, FuzzInputRead[] Reads, int Result)> run)
+    private static HashSet<int> ExploreBytes(byte[] seed, Func<byte[], (ConcolicTrace Trace, FuzzInputRead[] Reads, int Result)> run, IConstraintSolver? solver = null)
     {
         var explorer = new ConcolicExplorer();
-        var solver = new BuiltInSolver();
+        solver ??= new BuiltInSolver();
         var reached = new HashSet<int>();
         var queue = new Queue<byte[]>();
         queue.Enqueue(seed);

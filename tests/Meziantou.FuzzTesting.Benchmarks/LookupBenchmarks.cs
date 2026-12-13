@@ -292,7 +292,7 @@ public unsafe class LookupBenchmarks
         var sum = 0;
         foreach (var key in _hits)
         {
-            if (CmpLog.Int32TryParse(key, out var value, 1))
+            if (CmpLog.NumberTryParse<int>(key, out var value, 1))
                 sum += value;
         }
 
@@ -307,7 +307,7 @@ public unsafe class LookupBenchmarks
         var sum = 0;
         foreach (var key in _hits)
         {
-            if (!CmpLog.Int32TryParse(key, out _, 1))
+            if (!CmpLog.NumberTryParse<int>(key, out _, 1))
                 sum++;
         }
 

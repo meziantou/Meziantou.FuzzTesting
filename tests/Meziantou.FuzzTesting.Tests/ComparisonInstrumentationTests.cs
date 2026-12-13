@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using Meziantou.FuzzTesting.Engine.Fuzzing;
 using Meziantou.FuzzTesting.Instrumentation;
 using Meziantou.FuzzTesting.Runtime;
 using Samples.Targets;
@@ -153,10 +155,13 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     [InlineData(nameof(LookupSamples.Strings))]
     [InlineData(nameof(LookupSamples.Json))]
     [InlineData(nameof(LookupSamples.Parsing))]
+    [InlineData(nameof(LookupSamples.StringValues))]
+    [InlineData(nameof(LookupSamples.Numbers))]
+    [InlineData(nameof(LookupSamples.Values))]
     public void Lookups_SameResultsAsOriginal(string methodName)
     {
         // The wrappers record (cmp log enabled) and must not change the results or the exceptions
-        foreach (var value in new[] { "abc", "selec", "select", "Red", "red", "2024-01-02", "", "name", "12", "1.2.3", "::1", "abbc" })
+        foreach (var value in new[] { "abc", "selec", "select", "Red", "red", "2024-01-02", "", "name", "12", "1.2.3", "::1", "abbc", "host", "-1", "1.5", "300", "99999999999999999999999999999999999999999999" })
         {
             var expected = (string)typeof(LookupSamples).GetMethod(methodName)!.Invoke(null, [value])!;
             RunLookup(methodName, value, out var actual);
@@ -170,7 +175,7 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     [InlineData("HashSet`1.Contains", "IReadOnlySet`1.Contains", "ICollection`1.Contains", "FrozenSet`1.Contains", "List`1.Contains", "Enumerable.Contains", "Array.IndexOf", "MemoryExtensions.Contains", "Enum.TryParse", "Enum.Parse")]
     [InlineData("String.Compare", "String.LastIndexOf", "MemoryExtensions.EndsWith", "MemoryExtensions.IndexOf", "MemoryExtensions.SequenceCompareTo", "MemoryExtensions.Contains", "StringComparer.Equals", "StringComparer.Compare", "IEqualityComparer`1.Equals", "EqualityComparer`1.Equals")]
     [InlineData("Regex.Count", "Regex.Matches", "Regex.EnumerateMatches")]
-    [InlineData("Utf8JsonReader.ValueTextEquals", "JsonElement.TryGetProperty", "JsonElement.GetProperty", "JsonNode.get_Item", "JsonObject.TryGetPropertyValue", "JsonObject.ContainsKey", "JsonSerializer.Deserialize")]
+    [InlineData("Utf8JsonReader.ValueTextEquals", "JsonElement.TryGetProperty", "JsonElement.GetProperty", "JsonProperty.NameEquals", "JsonNode.get_Item", "JsonObject.TryGetPropertyValue", "JsonObject.ContainsKey", "JsonSerializer.Deserialize")]
     [InlineData("DateTime.TryParse", "DateTime.TryParseExact", "DateTime.Parse", "DateTime.ParseExact", "DateTimeOffset.TryParseExact", "DateOnly.TryParseExact", "TimeOnly.ParseExact", "TimeSpan.TryParseExact", "Guid.TryParseExact", "Boolean.TryParse", "Version.Parse", "IPAddress.TryParse", "Uri.TryCreate", "Int32.TryParse", "Int64.Parse", "Double.TryParse")]
     public void Lookups_AreRedirected(params string[] kinds)
     {
@@ -186,6 +191,122 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
         var keys = entries.Where(e => e.Kind == CmpKind.KeyLookup).Select(e => (Text(e.GetOperand1()), Text(e.GetOperand2()))).ToList();
         Assert.Contains(("selec", "select"), keys);
         Assert.Contains(("selec", "Green"), keys);
+    }
+
+    [Theory]
+    [InlineData(nameof(LookupSamples.StringValues), new[] { "Dictionary`2.TryGetValue", "Dictionary`2.ContainsKey", "Dictionary`2.get_Item", "IDictionary`2.TryGetValue", "IReadOnlyDictionary`2.TryGetValue", "ConcurrentDictionary`2.TryGetValue", "FrozenDictionary`2.TryGetValue" })]
+    [InlineData(nameof(LookupSamples.Numbers), new[] { "BigInteger.TryParse", "BigInteger.TryParse", "BigInteger.Parse" })]
+    [InlineData(nameof(LookupSamples.Values), new[] { "Uri.op_Equality", "Uri.op_Inequality" })]
+    public void EveryCall_IsRedirected(string methodName, string[] others)
+    {
+        var map = InstrumentationMap.Load(_samples.MapPath);
+
+        // The lambdas (<Numbers>b__0) are methods of the closures
+        var actual = map.Comparisons
+            .Where(c => c.Kind is not null && (c.Method.EndsWith("LookupSamples::" + methodName, StringComparison.Ordinal) || c.Method.Contains("<" + methodName + ">", StringComparison.Ordinal)))
+            .CountBy(c => c.Kind!, StringComparer.Ordinal)
+            .ToDictionary(StringComparer.Ordinal);
+        Assert.All(others, kind => Assert.Contains(kind, actual));
+        if (methodName == nameof(LookupSamples.Numbers))
+        {
+            foreach (var type in new[] { "Byte", "SByte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Int128", "Half", "Single", "Double", "Decimal" })
+            {
+                Assert.Equal(9, actual.GetValueOrDefault(type + ".TryParse"));
+                Assert.Equal(8, actual.GetValueOrDefault(type + ".Parse"));
+            }
+        }
+        else if (methodName == nameof(LookupSamples.Values))
+        {
+            foreach (var type in new[] { "DateTime", "DateTimeOffset", "DateOnly", "TimeOnly", "TimeSpan", "Decimal", "Guid", "Version" })
+            {
+                Assert.All(["op_Equality", "op_Inequality", "op_LessThan", "op_LessThanOrEqual", "op_GreaterThan", "op_GreaterThanOrEqual", "Equals", "CompareTo"], name => Assert.Contains(type + "." + name, actual));
+            }
+        }
+    }
+
+    [Fact]
+    public void KeyLookup_StringValues_RecordsKeysOfTheCollection()
+    {
+        var entries = RunLookup(nameof(LookupSamples.StringValues), "hos", out _);
+        Assert.Contains(entries, e => e.Kind == CmpKind.KeyLookup && Text(e.GetOperand1()) == "hos" && Text(e.GetOperand2()) == "host");
+    }
+
+    [Fact]
+    public void Numbers_RecordValuesThatParse_ForEveryKindOfText()
+    {
+        CmpLogHeader.Reset(_cmpLog);
+        Assert.False(CmpLog.NumberTryParse<uint>("x", NumberStyles.Integer, CultureInfo.InvariantCulture, out _, 1));
+        Assert.False(CmpLog.NumberTryParse<ushort>("x".AsSpan(), out _, 2));
+        Assert.False(CmpLog.NumberTryParse<decimal>("x"u8, CultureInfo.InvariantCulture, out _, 3));
+        Assert.Throws<FormatException>(() => CmpLog.NumberParse<int>("x"u8, CultureInfo.InvariantCulture, 4));
+        Assert.Throws<ArgumentNullException>(() => CmpLog.NumberParse<int>((string)null!, 5));
+        Assert.Throws<ArgumentNullException>(() => CmpLog.NumberParse<int>((string)null!, CultureInfo.InvariantCulture, 5));
+        Assert.Throws<ArgumentNullException>(() => CmpLog.NumberParse<double>((string)null!, NumberStyles.Float, 5));
+        Assert.Throws<ArgumentNullException>(() => CmpLog.NumberParse<decimal>((string)null!, NumberStyles.Float, CultureInfo.InvariantCulture, 5));
+        var edits = CmpLogHeader.ReadEntries(_cmpLog).Where(e => e.Kind == CmpKind.Parse).GroupBy(e => e.Site).ToDictionary(g => g.Key, g => g.Select(e => Text(e.GetOperand2())).ToArray());
+        Assert.Equal([1, 2, 3, 4], edits.Keys.Order());
+        Assert.All(edits.Values, values => Assert.Contains("1", values));
+        Assert.Contains("1.5", edits[3]);
+    }
+
+    [Fact]
+    public void Values_AreRecordedAsTheyMayBeInTheInput()
+    {
+        var limit = new DateTime(2030, 1, 4, 0, 0, 0, DateTimeKind.Utc);
+        CheckSolved("2024-05-06", text => CmpLog.ValueGreaterThan(DateTime.Parse(text, CultureInfo.InvariantCulture), limit, 1));
+        CheckSolved("2024-05-06 07:08:09", text => CmpLog.ValueLessThanOrEqual(limit, DateTime.Parse(text, CultureInfo.InvariantCulture), 1));
+        CheckSolved("2034-05-06T07:08:09+02:00", text => CmpLog.ValueLessThan(DateTimeOffset.Parse(text, CultureInfo.InvariantCulture), new DateTimeOffset(limit), 1));
+        CheckSolved("2034-05-06T07:08:09+02:00", text => CmpLog.ValueEquality(DateTimeOffset.Parse(text, CultureInfo.InvariantCulture), new DateTimeOffset(limit), 1));
+        CheckSolved("2024-05-06", text => CmpLog.ValueEquality(DateOnly.Parse(text, CultureInfo.InvariantCulture), new DateOnly(2030, 1, 4), 1));
+        CheckSolved("07:08", text => CmpLog.ValueGreaterThanOrEqual(TimeOnly.Parse(text, CultureInfo.InvariantCulture), new TimeOnly(12, 0), 1));
+        CheckSolved("00:00:10", text => CmpLog.ValueCompareTo(TimeSpan.Parse(text, CultureInfo.InvariantCulture), TimeSpan.FromHours(30), 1) > 0);
+        CheckSolved("12.50", text => CmpLog.ValueGreaterThan(decimal.Parse(text, CultureInfo.InvariantCulture), 98765.43m, 1));
+        CheckSolved("1.2", text => CmpLog.ValueGreaterThanOrEqual(Version.Parse(text), new Version(17, 4), 1));
+        CheckSolved("7.2", text => CmpLog.ValueLessThan(Version.Parse(text), new Version(2, 4), 1));
+        CheckSolved("1.2", text => CmpLog.ObjectValueEquals(Version.Parse(text), new Version(17, 4), 1));
+        CheckSolved("00000000-0000-0000-0000-000000000001", text => CmpLog.ValueEquality(Guid.Parse(text), new Guid("6b29fc40-ca47-1067-b31d-00dd010662da"), 1));
+        CheckSolved("00000000000000000000000000000001", text => !CmpLog.ValueInequality(Guid.Parse(text), new Guid("6b29fc40-ca47-1067-b31d-00dd010662da"), 1));
+        CheckSolved("https://a.example/x", text => CmpLog.UriEquality(new Uri(text), new Uri("https://b.example/y"), 1));
+
+        // Input-to-state on the recorded comparison gives an input that changes its result
+        void CheckSolved(string input, Func<string, bool> condition)
+        {
+            CmpLogHeader.Reset(_cmpLog);
+            Assert.False(condition(input), input);
+            var candidates = InputToState.GetCandidates(Encoding.UTF8.GetBytes(input), CmpLogHeader.ReadEntries(_cmpLog), reads: null, maxSize: 100, maxCandidates: 100);
+            Assert.Contains(candidates, candidate =>
+            {
+                try
+                {
+                    return condition(Text(candidate));
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            });
+        }
+    }
+
+    [Fact]
+    public void Values_Binary_AreRecordedAsBytes()
+    {
+        var limit = new DateTime(2030, 1, 4, 0, 0, 0, DateTimeKind.Utc);
+        var guid = new Guid("6b29fc40-ca47-1067-b31d-00dd010662da");
+        CmpLog.ValueEquality(new DateTime(5), limit, 1);
+        CmpLog.ValueEquality(Guid.Empty, guid, 2);
+        var entries = CmpLogHeader.ReadEntries(_cmpLog);
+        Assert.Contains(entries, e => e.Site == 1 && e.Kind == CmpKind.Equal && e.IntegerSize == 8 && e.Integer1 == 5 && e.Integer2 == limit.Ticks && e.Result == 0);
+        Assert.Contains(entries, e => e.Site == 2 && e.GetOperand2().AsSpan().SequenceEqual(guid.ToByteArray()));
+    }
+
+    [Fact]
+    public void Json_NameEquals_RecordsTheNames()
+    {
+        using var document = System.Text.Json.JsonDocument.Parse("{\"nam\":1}");
+        CmpLogHeader.Reset(_cmpLog);
+        Assert.False(CmpLogJson.JsonPropertyNameEqualsBytes(document.RootElement.EnumerateObject().Single(), "name"u8, 1));
+        Assert.Contains(CmpLogHeader.ReadEntries(_cmpLog), e => e.Kind == CmpKind.JsonProperty && Text(e.GetOperand1()) == "nam" && Text(e.GetOperand2()) == "name");
     }
 
     [Fact]

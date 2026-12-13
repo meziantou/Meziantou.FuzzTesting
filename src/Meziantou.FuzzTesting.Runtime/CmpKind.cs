@@ -49,4 +49,10 @@ public enum CmpKind : byte
     MemoryStartsWith = 51,
     MemoryEndsWith = 52,
     MemoryIndexOf = 53,
+
+    /// <summary>
+    /// A comparison of values that have no integer operands (dates, GUIDs, versions, decimals...), written as they may be
+    /// in the input: operand1 is a value, operand2 a value that changes the result of the comparison.
+    /// </summary>
+    Value = 54,
 }

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -546,6 +547,229 @@ public static unsafe class Symbolic
         var signed = kind is SymbolicInstruction.LdindI1 or SymbolicInstruction.LdindI2 or SymbolicInstruction.LdindI4;
         state.Set(slot, node == 0 ? 0 : Resize(node, 32, signed));
         return value;
+    }
+
+    // ---- Integers read from bytes ----
+
+    // Replace BinaryPrimitives.Read* and BitConverter.To*: they return the value, and its expression (the bytes of the
+    // input put together) when at least one of the bytes is symbolic.
+
+    public static short ReadInt16LittleEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadInt16LittleEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 2, signed: true, bigEndian: false);
+        return value;
+    }
+
+    public static short ReadInt16BigEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadInt16BigEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 2, signed: true, bigEndian: true);
+        return value;
+    }
+
+    public static ushort ReadUInt16LittleEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadUInt16LittleEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 2, signed: false, bigEndian: false);
+        return value;
+    }
+
+    public static ushort ReadUInt16BigEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadUInt16BigEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 2, signed: false, bigEndian: true);
+        return value;
+    }
+
+    public static int ReadInt32LittleEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadInt32LittleEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 4, signed: true, bigEndian: false);
+        return value;
+    }
+
+    public static int ReadInt32BigEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadInt32BigEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 4, signed: true, bigEndian: true);
+        return value;
+    }
+
+    public static uint ReadUInt32LittleEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadUInt32LittleEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 4, signed: false, bigEndian: false);
+        return value;
+    }
+
+    public static uint ReadUInt32BigEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadUInt32BigEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 4, signed: false, bigEndian: true);
+        return value;
+    }
+
+    public static long ReadInt64LittleEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadInt64LittleEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 8, signed: true, bigEndian: false);
+        return value;
+    }
+
+    public static long ReadInt64BigEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadInt64BigEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 8, signed: true, bigEndian: true);
+        return value;
+    }
+
+    public static ulong ReadUInt64LittleEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadUInt64LittleEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 8, signed: false, bigEndian: false);
+        return value;
+    }
+
+    public static ulong ReadUInt64BigEndian(ReadOnlySpan<byte> source, int slot)
+    {
+        var value = BinaryPrimitives.ReadUInt64BigEndian(source); // Throws like the original call
+        RecordBytes(source, slot, 8, signed: false, bigEndian: true);
+        return value;
+    }
+
+    public static short ToInt16(byte[] value, int startIndex, int slot)
+    {
+        var result = BitConverter.ToInt16(value, startIndex);
+        RecordBytes(value.AsSpan(startIndex), slot, 2, signed: true, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static short ToInt16(ReadOnlySpan<byte> value, int slot)
+    {
+        var result = BitConverter.ToInt16(value);
+        RecordBytes(value, slot, 2, signed: true, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static ushort ToUInt16(byte[] value, int startIndex, int slot)
+    {
+        var result = BitConverter.ToUInt16(value, startIndex);
+        RecordBytes(value.AsSpan(startIndex), slot, 2, signed: false, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static ushort ToUInt16(ReadOnlySpan<byte> value, int slot)
+    {
+        var result = BitConverter.ToUInt16(value);
+        RecordBytes(value, slot, 2, signed: false, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static int ToInt32(byte[] value, int startIndex, int slot)
+    {
+        var result = BitConverter.ToInt32(value, startIndex);
+        RecordBytes(value.AsSpan(startIndex), slot, 4, signed: true, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static int ToInt32(ReadOnlySpan<byte> value, int slot)
+    {
+        var result = BitConverter.ToInt32(value);
+        RecordBytes(value, slot, 4, signed: true, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static uint ToUInt32(byte[] value, int startIndex, int slot)
+    {
+        var result = BitConverter.ToUInt32(value, startIndex);
+        RecordBytes(value.AsSpan(startIndex), slot, 4, signed: false, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static uint ToUInt32(ReadOnlySpan<byte> value, int slot)
+    {
+        var result = BitConverter.ToUInt32(value);
+        RecordBytes(value, slot, 4, signed: false, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static long ToInt64(byte[] value, int startIndex, int slot)
+    {
+        var result = BitConverter.ToInt64(value, startIndex);
+        RecordBytes(value.AsSpan(startIndex), slot, 8, signed: true, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static long ToInt64(ReadOnlySpan<byte> value, int slot)
+    {
+        var result = BitConverter.ToInt64(value);
+        RecordBytes(value, slot, 8, signed: true, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static ulong ToUInt64(byte[] value, int startIndex, int slot)
+    {
+        var result = BitConverter.ToUInt64(value, startIndex);
+        RecordBytes(value.AsSpan(startIndex), slot, 8, signed: false, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    public static ulong ToUInt64(ReadOnlySpan<byte> value, int slot)
+    {
+        var result = BitConverter.ToUInt64(value);
+        RecordBytes(value, slot, 8, signed: false, bigEndian: !BitConverter.IsLittleEndian);
+        return result;
+    }
+
+    private static void RecordBytes(ReadOnlySpan<byte> source, int slot, int size, bool signed, bool bigEndian)
+    {
+        var state = t_state;
+        if (state is null)
+            return;
+
+        Span<int> bytes = stackalloc int[size];
+        var isSymbolic = false;
+        for (var i = 0; i < size; i++)
+        {
+            bytes[i] = FindIndirectNode(state, ref Unsafe.AsRef(in source[i]), 1, source[i]);
+            isSymbolic |= bytes[i] != 0;
+        }
+
+        if (!isSymbolic)
+        {
+            state.Set(slot, 0);
+            return;
+        }
+
+        // b0 | b1 << 8 | ...
+        var width = size == 8 ? 64 : 32;
+        var result = 0;
+        ulong constant = 0;
+        for (var i = 0; i < size; i++)
+        {
+            var shift = 8 * (bigEndian ? size - 1 - i : i);
+            if (bytes[i] == 0)
+            {
+                constant |= (ulong)source[i] << shift;
+                continue;
+            }
+
+            var node = Resize(Resize(bytes[i], 8, signed: false), width, signed: false);
+            if (shift != 0)
+            {
+                node = NewNode(SymbolicOp.ShiftLeft, width, node, Constant(shift, width), 0);
+            }
+
+            result = result == 0 ? node : NewNode(SymbolicOp.Or, width, result, node, 0);
+        }
+
+        if (constant != 0)
+        {
+            result = NewNode(SymbolicOp.Or, width, result, Constant((long)constant, width), 0);
+        }
+
+        state.Set(slot, size == 2 && signed ? Resize(Resize(result, 16, signed: false), 32, signed: true) : result);
     }
 
     private static int FindIndirectNode(State state, ref byte address, int size, int value)

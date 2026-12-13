@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using Meziantou.FuzzTesting;
@@ -126,6 +127,20 @@ public static class SymbolicSamples
         return 0;
     }
 
+    public static int ByteArrayIntegers(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (data.Length < 8)
+            return -1;
+
+        var a = BitConverter.ToInt32(data, 0);
+        var b = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(4));
+        if (unchecked(a + b) == 0x2222221 && unchecked(a - b) == 0x2468AD)
+            return 2;
+
+        return 0;
+    }
+
     public static int Reads(FuzzInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
@@ -173,6 +188,31 @@ public static class SymbolicSamples
             return 2;
 
         return 0;
+    }
+
+    /// <summary>Conditions on integers read from the bytes with <c>BinaryPrimitives</c> and <c>BitConverter</c>.</summary>
+    public static int BinaryIntegers(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 24)
+            return -1;
+
+        var a = BinaryPrimitives.ReadInt32LittleEndian(data);
+        var b = BinaryPrimitives.ReadInt32BigEndian(data[4..]);
+        if (unchecked(a + b) != 0x2222221 || unchecked(a - b) != 0x2468AD)
+            return 0;
+
+        var c = BinaryPrimitives.ReadInt16BigEndian(data[8..]);
+        var d = BitConverter.ToUInt16(data[10..]);
+        if (c + d != 1000 || c - d != -3000)
+            return 1;
+
+        if (BitConverter.ToUInt32(data[12..]) - 5 != 0xCAFE0000)
+            return 2;
+
+        if ((BinaryPrimitives.ReadInt64LittleEndian(data[16..]) ^ 0x55) != 0x1122_3344_5566_7788)
+            return 3;
+
+        return 4;
     }
 
     /// <summary>

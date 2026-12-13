@@ -110,10 +110,10 @@ public static class AssemblyRewriter
         var headers = peReader.PEHeaders;
         var corHeader = headers.CorHeader!;
         var isReadyToRun = corHeader.ManagedNativeHeaderDirectory.Size != 0;
-        if ((corHeader.Flags & CorFlags.ILOnly) == 0 && !isReadyToRun)
+        if (!corHeader.Flags.HasFlag(CorFlags.ILOnly) && !isReadyToRun)
             throw new NotSupportedException($"'{inputPath}' is a mixed-mode (C++/CLI) assembly: only IL-only assemblies can be rewritten");
 
-        if ((corHeader.Flags & CorFlags.NativeEntryPoint) != 0)
+        if (corHeader.Flags.HasFlag(CorFlags.NativeEntryPoint))
             throw new NotSupportedException($"'{inputPath}' has a native entry point");
 
         var reader = peReader.GetMetadataReader(MetadataReaderOptions.None);
@@ -127,7 +127,7 @@ public static class AssemblyRewriter
         }
 
         result.WasReadyToRun = isReadyToRun;
-        result.WasStrongNameSigned = (corHeader.Flags & CorFlags.StrongNameSigned) != 0;
+        result.WasStrongNameSigned = corHeader.Flags.HasFlag(CorFlags.StrongNameSigned);
         typeResolver?.Register(reader);
 
         // The PDB is opened first, so the handler can read the sequence points

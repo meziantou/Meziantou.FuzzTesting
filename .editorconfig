@@ -387,3 +387,76 @@ dotnet_naming_style.s_camelcase.required_suffix =
 dotnet_naming_style.s_camelcase.word_separator = 
 dotnet_naming_style.s_camelcase.capitalization = camel_case
 
+#### Analyzers (the rules are enabled by Meziantou.NET.Sdk) ####
+[*.cs]
+
+# Naming: the rules above, not the ones of the SDK (static and thread-static fields, local constants)
+dotnet_diagnostic.IDE1006.severity = suggestion
+
+# Small related types are grouped in a file
+dotnet_diagnostic.MA0048.severity = none
+
+# The random numbers of the fuzzer must be fast and reproducible from the seed, not secure
+dotnet_diagnostic.CA5394.severity = none
+
+# Shape of the public API: arrays and lists are exposed without a copy, names of IL and integer types
+dotnet_diagnostic.CA1002.severity = none
+dotnet_diagnostic.CA1720.severity = none
+dotnet_diagnostic.CA1819.severity = none
+
+# The suggested overloads of the methods with a char don't exist on .NET 10.
+# MA0074 still reports the culture-sensitive comparisons of strings.
+dotnet_diagnostic.MA0001.severity = none
+
+# The JSON files written by an older version must still be readable (see EnableDefaultJsonSerializationOptions in Directory.Build.props)
+dotnet_diagnostic.MA0222.severity = none
+dotnet_diagnostic.MA0223.severity = none
+dotnet_diagnostic.MA0224.severity = none
+dotnet_diagnostic.MA0225.severity = none
+
+# The errors of the command line of the agent are not about a parameter of a method
+[src/Meziantou.FuzzTesting.Agent/AgentArguments.cs]
+dotnet_diagnostic.MA0015.severity = none
+
+# An invalid assembly is a BadImageFormatException, as in System.Reflection.Metadata
+[src/Meziantou.FuzzTesting.{Metadata,Instrumentation}/**.cs]
+dotnet_diagnostic.MA0012.severity = none
+
+# The hooks replace the methods of the BCL in the instrumented code: same signatures, same calls (even culture-sensitive
+# or without a timeout), same exceptions
+[src/Meziantou.FuzzTesting.Runtime/**.cs]
+dotnet_diagnostic.CA1054.severity = none
+dotnet_diagnostic.CA1304.severity = none
+dotnet_diagnostic.CA1309.severity = none
+dotnet_diagnostic.CA2201.severity = none
+dotnet_diagnostic.MA0009.severity = none
+dotnet_diagnostic.MA0011.severity = none
+dotnet_diagnostic.MA0012.severity = none
+dotnet_diagnostic.MA0074.severity = none
+dotnet_diagnostic.RS0030.severity = none
+
+# The code to fuzz: it has bugs and calls the overloads to instrument on purpose
+[{samples,bench/FuzzBench.Targets}/**.cs]
+dotnet_diagnostic.CA1034.severity = none
+dotnet_diagnostic.CA1304.severity = none
+dotnet_diagnostic.CA1309.severity = none
+dotnet_diagnostic.CA1830.severity = none
+dotnet_diagnostic.CA1859.severity = none
+dotnet_diagnostic.MA0009.severity = none
+dotnet_diagnostic.MA0011.severity = none
+dotnet_diagnostic.MA0015.severity = none
+dotnet_diagnostic.MA0024.severity = none
+dotnet_diagnostic.MA0074.severity = none
+dotnet_diagnostic.RS0030.severity = none
+
+# The tests compare the hooks with the methods of the BCL, and find fuzz targets with reflection
+[tests/**.cs]
+dotnet_diagnostic.CA1008.severity = none
+dotnet_diagnostic.CA1034.severity = none
+dotnet_diagnostic.CA1309.severity = none
+dotnet_diagnostic.CA1822.severity = none
+dotnet_diagnostic.IDE0051.severity = none
+dotnet_diagnostic.MA0009.severity = none
+dotnet_diagnostic.MA0011.severity = none
+dotnet_diagnostic.MA0074.severity = none
+dotnet_diagnostic.MA0182.severity = none

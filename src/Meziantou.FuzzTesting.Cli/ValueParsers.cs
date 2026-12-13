@@ -14,13 +14,13 @@ internal static class ValueParsers
         if (!double.TryParse(number, NumberStyles.Float, CultureInfo.InvariantCulture, out var amount) || amount < 0)
             return false;
 
-        TimeSpan? parsed = unit.ToLowerInvariant() switch
+        TimeSpan? parsed = unit.ToUpperInvariant() switch
         {
-            "ms" => TimeSpan.FromMilliseconds(amount),
-            "" or "s" or "sec" => TimeSpan.FromSeconds(amount),
-            "m" or "min" => TimeSpan.FromMinutes(amount),
-            "h" => TimeSpan.FromHours(amount),
-            "d" => TimeSpan.FromDays(amount),
+            "MS" => TimeSpan.FromMilliseconds(amount),
+            "" or "S" or "SEC" => TimeSpan.FromSeconds(amount),
+            "M" or "MIN" => TimeSpan.FromMinutes(amount),
+            "H" => TimeSpan.FromHours(amount),
+            "D" => TimeSpan.FromDays(amount),
             _ => null,
         };
 

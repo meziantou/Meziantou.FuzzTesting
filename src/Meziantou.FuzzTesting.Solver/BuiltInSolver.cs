@@ -328,7 +328,6 @@ public sealed class BuiltInSolver : IConstraintSolver
     private sealed class Search
     {
         private readonly SolverProblem _problem;
-        private readonly List<Constraint> _constraints;
         private readonly Dictionary<int, List<Constraint>> _byVariable = [];
         private readonly List<SolverVariable> _variables;
         private readonly Stopwatch _stopwatch;
@@ -339,7 +338,6 @@ public sealed class BuiltInSolver : IConstraintSolver
         public Search(SolverProblem problem, List<Constraint> constraints, Stopwatch stopwatch, TimeSpan timeout, CancellationToken cancellationToken)
         {
             _problem = problem;
-            _constraints = constraints;
             _stopwatch = stopwatch;
             _timeout = timeout;
             _cancellationToken = cancellationToken;

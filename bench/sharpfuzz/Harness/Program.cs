@@ -28,7 +28,7 @@ ReadOnlySpanAction target = args[0] switch
     },
     "PlantedBugs.KeyValueEquations" => s => PlantedBugs.KeyValueEquations(new FuzzInput(s.ToArray())),
     "PlantedBugs.ParsedEquations" => s => PlantedBugs.ParsedEquations(new FuzzInput(s.ToArray())),
-    _ => throw new ArgumentException("Unknown target " + args[0]),
+    _ => throw new ArgumentException("Unknown target " + args[0], nameof(args)),
 };
 
 // Print the number of executions when the target crashes: libFuzzer prints it only every power of two

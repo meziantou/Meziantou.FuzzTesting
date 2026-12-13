@@ -1,3 +1,4 @@
+#:sdk Meziantou.NET.Sdk
 #:package NuGet.Packaging@8.0.1
 #:package System.Security.Cryptography.Pkcs@10.0.16
 #:property ManagePackageVersionsCentrally=false

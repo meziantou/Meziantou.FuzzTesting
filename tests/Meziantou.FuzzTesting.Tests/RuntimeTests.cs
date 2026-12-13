@@ -218,7 +218,7 @@ public sealed unsafe class RuntimeTests : IDisposable
         var entries = CmpLogHeader.ReadEntries(Header);
         Assert.Equal(CmpLogHeader.DefaultHistoryLength, entries.Count);
         Assert.All(entries, e => Assert.Equal(CmpKind.KeyLookup, e.Kind));
-        Assert.Equal(["key0", "key1"], entries.Select(e => System.Text.Encoding.UTF8.GetString(e.GetOperand1())).Distinct().Order());
+        Assert.Equal(["key0", "key1"], entries.Select(e => System.Text.Encoding.UTF8.GetString(e.GetOperand1())).Distinct().Order(StringComparer.Ordinal));
     }
 
     [Fact]

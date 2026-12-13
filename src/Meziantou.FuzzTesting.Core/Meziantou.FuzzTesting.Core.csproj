@@ -1,7 +1,6 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Description>Protocol shared by the fuzzing engine and the agent process.</Description>
   </PropertyGroup>
   <ItemGroup>

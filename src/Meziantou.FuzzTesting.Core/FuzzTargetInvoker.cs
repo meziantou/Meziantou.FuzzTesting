@@ -168,6 +168,7 @@ public sealed partial class FuzzTargetInvoker
         return null;
     }
 
+    [SuppressMessage("Performance", "CA1859:Use concrete types when possible for improved performance", Justification = "Bound to a Func<object?, object?> with reflection")]
     private static object ValueTaskToTask<T>(object? result) => ((ValueTask<T>)result!).AsTask();
 
     private static Func<FuzzInput, object?> CreateBoxingDecoder<T>(Func<FuzzInput, T> decoder) => input => decoder(input);

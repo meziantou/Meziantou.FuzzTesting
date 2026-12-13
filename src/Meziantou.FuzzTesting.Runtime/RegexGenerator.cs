@@ -408,11 +408,11 @@ internal static class RegexGenerator
     {
         private int _position;
         private int _groupNumber;
-        private bool _ignoreCase = (options & RegexOptions.IgnoreCase) != 0;
-        private bool _singleline = (options & RegexOptions.Singleline) != 0;
-        private bool _ignoreWhitespace = (options & RegexOptions.IgnorePatternWhitespace) != 0;
-        private readonly bool _explicitCapture = (options & RegexOptions.ExplicitCapture) != 0;
-        private readonly bool _ecmaScript = (options & RegexOptions.ECMAScript) != 0;
+        private bool _ignoreCase = options.HasFlag(RegexOptions.IgnoreCase);
+        private bool _singleline = options.HasFlag(RegexOptions.Singleline);
+        private bool _ignoreWhitespace = options.HasFlag(RegexOptions.IgnorePatternWhitespace);
+        private readonly bool _explicitCapture = options.HasFlag(RegexOptions.ExplicitCapture);
+        private readonly bool _ecmaScript = options.HasFlag(RegexOptions.ECMAScript);
 
         public Node Parse()
         {
@@ -822,7 +822,7 @@ internal static class RegexGenerator
             if (_ecmaScript)
                 return c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_';
 
-            return c => char.IsLetterOrDigit(c) || c is '_' or '‌' or '‍' || char.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.ConnectorPunctuation or UnicodeCategory.SpacingCombiningMark;
+            return c => char.IsLetterOrDigit(c) || c is '_' or '\u200C' or '\u200D' || char.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.ConnectorPunctuation or UnicodeCategory.SpacingCombiningMark;
         }
 
         private Func<char, bool> IsSpace() => _ecmaScript ? c => c is ' ' or '\t' or '\n' or '\r' or '\f' or '\v' : char.IsWhiteSpace;

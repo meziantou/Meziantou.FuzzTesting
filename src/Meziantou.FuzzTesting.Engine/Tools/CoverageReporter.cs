@@ -112,7 +112,7 @@ public sealed class CoverageReport
         foreach (var method in Methods)
         {
             var location = method.Document is null ? "" : Path.GetFileName(method.Document) + ":" + method.FirstLine?.ToString(CultureInfo.InvariantCulture);
-            sb.AppendLine(CultureInfo.InvariantCulture, $"<tr><td><span class=\"bar\"><span style=\"width:{Math.Round(method.Ratio * 100)}px\"></span></span> {method.Ratio:P0}</td><td class=\"num\">{method.CoveredBlockCount}/{method.BlockCount}</td><td>{Encode(method.Method)}</td><td>{Encode(location)}</td></tr>");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"<tr><td><span class=\"bar\"><span style=\"width:{Math.Round(method.Ratio * 100, MidpointRounding.ToEven)}px\"></span></span> {method.Ratio:P0}</td><td class=\"num\">{method.CoveredBlockCount}/{method.BlockCount}</td><td>{Encode(method.Method)}</td><td>{Encode(location)}</td></tr>");
         }
 
         sb.AppendLine("</table>");

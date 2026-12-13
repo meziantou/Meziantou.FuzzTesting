@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>Runs the seeds and the regression inputs of fuzz targets as xUnit v3 tests.</Description>

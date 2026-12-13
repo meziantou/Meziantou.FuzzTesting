@@ -3,7 +3,22 @@ using System.Text.Json.Serialization;
 
 namespace Meziantou.FuzzTesting.Bench;
 
-internal sealed class BenchException(string message) : Exception(message);
+internal sealed class BenchException : Exception
+{
+    public BenchException()
+    {
+    }
+
+    public BenchException(string message)
+        : base(message)
+    {
+    }
+
+    public BenchException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
 
 internal static class Usage
 {

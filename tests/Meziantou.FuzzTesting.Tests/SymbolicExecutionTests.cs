@@ -423,6 +423,7 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         return unchecked((int)((uint)(target - 7) * inverse));
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly record struct IntegerValue(FuzzInputReadKind Kind, long Value);
 
     /// <summary>Generational search from a seed: traces each input, solves the targets, runs the new inputs. Returns the results reached.</summary>

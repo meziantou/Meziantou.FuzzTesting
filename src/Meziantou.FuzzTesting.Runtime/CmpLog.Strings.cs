@@ -135,7 +135,7 @@ public static partial class CmpLog
         return result;
     }
 
-    private static bool IgnoresCase(CompareOptions options) => (options & (CompareOptions.IgnoreCase | CompareOptions.OrdinalIgnoreCase)) != 0;
+    private static bool IgnoresCase(CompareOptions options) => (options & (CompareOptions.IgnoreCase | CompareOptions.OrdinalIgnoreCase)) != CompareOptions.None;
 
     private static StringComparison GetComparison(StringComparer comparer)
     {

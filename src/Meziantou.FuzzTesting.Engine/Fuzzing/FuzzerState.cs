@@ -91,8 +91,8 @@ internal sealed class FuzzerState
             }
 
             // Fails on an invalid word, before any is used
-            _ = state.GetWords(state.CmpDictionary);
-            _ = state.GetWords(state.AutoDictionary);
+            _ = GetWords(state.CmpDictionary);
+            _ = GetWords(state.AutoDictionary);
             description = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"lim: {state.CurrentMaxLength}, {state.CmpDictionary.Count} comparison word(s), {state.AutoDictionary.Count} auto dictionary word(s)");
             return state;
         }
@@ -126,7 +126,7 @@ internal sealed class FuzzerState
         File.Move(temporaryPath, path, overwrite: true);
     }
 
-    private IEnumerable<byte[]> GetWords(List<string> words) => words.Select(WordDictionary.ParseWord).ToList();
+    private static List<byte[]> GetWords(List<string> words) => words.Select(WordDictionary.ParseWord).ToList();
 
     private static List<string> Interleave(IEnumerable<List<string>> lists, int capacity)
     {

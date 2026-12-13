@@ -20,6 +20,9 @@ internal sealed class SymbolicInstrumenter
     internal const string FuzzInputTypeName = "Meziantou.FuzzTesting.FuzzInput";
     internal const uint SiteSalt = 0xC2B2AE35;
 
+    /// <summary>The IL instruction has no symbolic equivalent.</summary>
+    private const SymbolicInstruction UnknownInstruction = (SymbolicInstruction)(-1);
+
     private static readonly Dictionary<string, (int Width, bool Signed)> InputReadMethods = new(StringComparer.Ordinal)
     {
         ["ReadByte"] = (8, false),
@@ -265,7 +268,7 @@ internal sealed class SymbolicInstrumenter
                 if (TryGetSameIntegerType(stack, out var branchType))
                 {
                     var target = instruction.BranchTarget;
-                    var site = CreateSite(instruction, "Branch", [GetNextBlock(instruction), _blocks[target!]]); // Outcome 1: taken
+                    var site = CreateSite(instruction, "Branch", [GetNextBlock(instruction), _blocks[target]]); // Outcome 1: taken
                     Replace(instruction,
                     [
                         Ldc(Slot(depth - 2)),
@@ -282,7 +285,7 @@ internal sealed class SymbolicInstrumenter
                 if (IsInteger(stack[^1]))
                 {
                     // Outcome 1: the value is not zero
-                    var taken = _blocks[instruction.BranchTarget!];
+                    var taken = _blocks[instruction.BranchTarget];
                     var next = GetNextBlock(instruction);
                     var site = CreateSite(instruction, "Branch", code == ILOpCode.Brtrue ? [next, taken] : [taken, next]);
                     Before(instruction, [ILCode.Dup(), Ldc(Slot(depth - 1)), Ldc(site), Call(stack[^1] == StackType.Int32 ? _hooks.Branch32 : _hooks.Branch64)]);
@@ -294,7 +297,7 @@ internal sealed class SymbolicInstrumenter
                 if (stack[^1] == StackType.Int32)
                 {
                     // Outcomes: the default (-1), then the cases
-                    var site = CreateSite(instruction, "Switch", [GetNextBlock(instruction), .. instruction.SwitchTargets!.Select(t => _blocks[t])]);
+                    var site = CreateSite(instruction, "Switch", [GetNextBlock(instruction), .. instruction.SwitchTargets.Select(t => _blocks[t])]);
                     Before(instruction, [ILCode.Dup(), Ldc(Slot(depth - 1)), Ldc(site), Ldc(instruction.SwitchTargets.Length), Call(_hooks.Switch32)]);
                 }
 
@@ -744,10 +747,10 @@ internal sealed class SymbolicInstrumenter
             ILOpCode.Conv_ovf_u4_un => SymbolicInstruction.ConvOvfU4Un,
             ILOpCode.Conv_ovf_i8_un => SymbolicInstruction.ConvOvfI8Un,
             ILOpCode.Conv_ovf_u8_un => SymbolicInstruction.ConvOvfU8Un,
-            _ => (SymbolicInstruction)(-1),
+            _ => UnknownInstruction,
         };
 
-        return instruction >= 0;
+        return instruction != UnknownInstruction;
     }
 
     private static bool TryGetIndirectLoad(ILOpCode code, out SymbolicInstruction instruction, out int size)
@@ -760,10 +763,10 @@ internal sealed class SymbolicInstrumenter
             ILOpCode.Ldind_u2 => (SymbolicInstruction.LdindU2, 2),
             ILOpCode.Ldind_i4 => (SymbolicInstruction.LdindI4, 4),
             ILOpCode.Ldind_u4 => (SymbolicInstruction.LdindU4, 4),
-            _ => ((SymbolicInstruction)(-1), 0),
+            _ => (UnknownInstruction, 0),
         };
 
-        return instruction >= 0;
+        return instruction != UnknownInstruction;
     }
 
     private static int GetSize(SignatureTypeCode type) => type switch
@@ -877,7 +880,7 @@ internal sealed class SymbolicInstrumenter
             var isLoad = code == ILOpCode.Ldelem;
             if (!_method.Types.TryGetPrimitive(instruction.TokenHandle, out var type))
             {
-                element = (SymbolicInstruction)(-1);
+                element = UnknownInstruction;
                 return false;
             }
 
@@ -890,10 +893,10 @@ internal sealed class SymbolicInstrumenter
                 SignatureTypeCode.Int32 => isLoad ? SymbolicInstruction.LdelemI4 : SymbolicInstruction.StelemI4,
                 SignatureTypeCode.UInt32 => isLoad ? SymbolicInstruction.LdelemU4 : SymbolicInstruction.StelemI4,
                 SignatureTypeCode.Int64 or SignatureTypeCode.UInt64 => isLoad ? SymbolicInstruction.LdelemI8 : SymbolicInstruction.StelemI8,
-                _ => (SymbolicInstruction)(-1),
+                _ => UnknownInstruction,
             };
 
-            return element >= 0;
+            return element != UnknownInstruction;
         }
 
         element = code switch
@@ -909,9 +912,9 @@ internal sealed class SymbolicInstrumenter
             ILOpCode.Stelem_i2 => SymbolicInstruction.StelemI2,
             ILOpCode.Stelem_i4 => SymbolicInstruction.StelemI4,
             ILOpCode.Stelem_i8 => SymbolicInstruction.StelemI8,
-            _ => (SymbolicInstruction)(-1),
+            _ => UnknownInstruction,
         };
 
-        return element >= 0;
+        return element != UnknownInstruction;
     }
 }

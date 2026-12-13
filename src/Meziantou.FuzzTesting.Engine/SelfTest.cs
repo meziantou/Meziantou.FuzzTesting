@@ -124,7 +124,7 @@ public static class SelfTest
                 Log = log is null ? null : line => log($"[{testCase.Name}] {line}"),
             }, cancellationToken);
 
-            var crash = fuzzerResult.Crashes.FirstOrDefault();
+            var crash = fuzzerResult.Crashes.Count > 0 ? fuzzerResult.Crashes[0] : null;
             result.Caught = crash is not null;
             result.ActualKind = crash?.Crash.Kind;
             result.Classified = crash?.Crash.Kind == testCase.ExpectedKind;

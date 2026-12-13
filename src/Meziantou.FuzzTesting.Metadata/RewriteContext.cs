@@ -63,7 +63,7 @@ public sealed class RewriteContext
         return default;
     }
 
-    public AssemblyReferenceHandle AddAssemblyReference(string name, Version version, string? culture = null, byte[]? publicKeyOrToken = null, AssemblyFlags flags = 0)
+    public AssemblyReferenceHandle AddAssemblyReference(string name, Version version, string? culture = null, byte[]? publicKeyOrToken = null, AssemblyFlags flags = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(version);

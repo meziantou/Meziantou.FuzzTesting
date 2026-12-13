@@ -1596,5 +1596,6 @@ public static unsafe class Symbolic
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly record struct Frame(int Base, int Top, int Key);
 }

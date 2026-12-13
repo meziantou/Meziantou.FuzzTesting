@@ -103,8 +103,8 @@ public sealed class ConstraintSolverTests
         {
             // The model must satisfy all the constraints
             Assert.NotNull(result.Model);
-            Assert.All(problem.Constraints, c => Assert.True(BitVector.IsSatisfied(c, problem, result.Model!), c.ToString()));
-            Assert.All(problem.Variables, v => Assert.True(BitVector.IsInRange(v, result.Model![v.Id])));
+            Assert.All(problem.Constraints, c => Assert.True(BitVector.IsSatisfied(c, problem, result.Model), c.ToString()));
+            Assert.All(problem.Variables, v => Assert.True(BitVector.IsInRange(v, result.Model[v.Id])));
         }
 
         return result;

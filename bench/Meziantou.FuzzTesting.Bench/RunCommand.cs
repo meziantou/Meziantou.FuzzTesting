@@ -43,7 +43,7 @@ internal static partial class RunCommand
         if (targets.Count == 0)
             throw new BenchException("No target matches the filters");
 
-        output ??= Path.Combine(root, "bench", "results", DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+        output ??= Path.Combine(root, "bench", "results", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
         Directory.CreateDirectory(output);
 
         foreach (var config in configs)
@@ -53,7 +53,7 @@ internal static partial class RunCommand
 
         var results = new BenchResults
         {
-            Date = DateTimeOffset.Now,
+            Date = DateTimeOffset.UtcNow,
             Machine = $"{RuntimeInformation.OSDescription} {RuntimeInformation.OSArchitecture}",
             ProcessorCount = Environment.ProcessorCount,
             Parallel = parallel,
@@ -246,7 +246,7 @@ internal static partial class RunCommand
 
         arguments.AddRange(config.Arguments);
 
-        var run = await ProcessRunner.RunAsync("dotnet", arguments, directory, Path.Combine(directory, "fuzz.log"), cancellationToken, config.Environment);
+        var run = await ProcessRunner.RunAsync("dotnet", arguments, directory, Path.Combine(directory, "fuzz.log"), config.Environment, cancellationToken);
         result.ExitCode = run.ExitCode;
         var statsPath = Path.Combine(directory, "fuzzer-stats.json");
         if (run.ExitCode is not (0 or 1) || !File.Exists(statsPath))
@@ -314,9 +314,10 @@ internal static partial class RunCommand
             return null;
 
         var values = new double[1];
-        return GetLoadAverage(values, 1) == 1 ? Math.Round(values[0], 2) : null;
+        return GetLoadAverage(values, 1) == 1 ? Math.Round(values[0], 2, MidpointRounding.ToEven) : null;
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("libc", EntryPoint = "getloadavg")]
     private static partial int GetLoadAverage([Out] double[] loadavg, int nelem);
 }
@@ -334,7 +335,7 @@ internal static class ProcessRunner
         return result;
     }
 
-    public static async Task<Result> RunAsync(string fileName, IEnumerable<string> arguments, string workingDirectory, string? logPath = null, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? environment = null)
+    public static async Task<Result> RunAsync(string fileName, IEnumerable<string> arguments, string workingDirectory, string? logPath = null, IReadOnlyDictionary<string, string>? environment = null, CancellationToken cancellationToken = default)
     {
         var startInfo = new ProcessStartInfo(fileName)
         {

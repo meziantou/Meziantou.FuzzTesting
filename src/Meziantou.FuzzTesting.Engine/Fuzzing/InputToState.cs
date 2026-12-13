@@ -26,7 +26,7 @@ public static class InputToState
             if (generator.IsFull)
                 break;
 
-            if ((comparison.Flags & CmpLogFlags.DictionaryOnly) != 0)
+            if (comparison.Flags.HasFlag(CmpLogFlags.DictionaryOnly))
                 continue;
 
             var operand1 = comparison.GetOperand1();
@@ -62,7 +62,7 @@ public static class InputToState
                 if (operand1.AsSpan().SequenceEqual(operand2))
                     continue;
 
-                var isString = (comparison.Flags & CmpLogFlags.String) != 0;
+                var isString = comparison.Flags.HasFlag(CmpLogFlags.String);
                 generator.AddBytes(operand1, operand2, isString);
                 generator.AddBytes(operand2, operand1, isString);
             }

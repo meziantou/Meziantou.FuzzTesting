@@ -1,14 +1,17 @@
+using System.Runtime.InteropServices;
 using Meziantou.FuzzTesting.Runtime;
 using Meziantou.FuzzTesting.Solver;
 
 namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 
 /// <summary>A comparison of an execution: its site and the number of times the site was hit before.</summary>
+[StructLayout(LayoutKind.Auto)]
 public readonly record struct ComparisonKey(int Site, int Occurrence);
 
 /// <summary>How an operand of a comparison depends on the input.</summary>
 public abstract record OperandModel
 {
+#pragma warning disable CA1034 // The cases of the union
     /// <summary>The operand does not depend on the input fields that were tried.</summary>
     public sealed record Constant(ulong Value) : OperandModel;
 
@@ -17,6 +20,7 @@ public abstract record OperandModel
 
     /// <summary>The operand depends on the input in a way that can't be expressed.</summary>
     public sealed record Opaque : OperandModel;
+#pragma warning restore CA1034
 }
 
 /// <summary>An integer comparison of an execution, with the dependency of its operands on the input.</summary>

@@ -56,7 +56,7 @@ public sealed class CustomMutator
         }
         catch (TargetInvocationException ex)
         {
-            throw new FuzzTargetException($"The constructor of the mutator '{type.FullName}' threw: {ex.InnerException}");
+            throw new FuzzTargetException($"The constructor of the mutator '{type.FullName}' threw: {ex.InnerException}", ex);
         }
 
         return new CustomMutator(mutator, attribute, ImplementsCrossOver(type));

@@ -55,7 +55,7 @@ public static class FuzzTargetLister
                 CreateNoWindow = true,
                 RedirectStandardError = true,
                 RedirectStandardOutput = true,
-                WorkingDirectory = Path.GetDirectoryName(assemblyPath)!,
+                WorkingDirectory = Path.GetDirectoryName(assemblyPath),
             };
 
             startInfo.ArgumentList.Add("exec");

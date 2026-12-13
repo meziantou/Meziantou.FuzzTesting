@@ -141,6 +141,7 @@ public sealed unsafe class SharedMemory : IDisposable
         // The space is reserved when the file is created: a file system without room for it (a full /dev/shm: 64 MB in a
         // Docker container by default) fails here with an IOException, instead of killing the process with a SIGBUS when
         // a page of the mapping is first written
+#pragma warning disable CA2000 // Disposed by the mapping
         var stream = new FileStream(path, new FileStreamOptions
         {
             Mode = FileMode.Create,
@@ -148,6 +149,7 @@ public sealed unsafe class SharedMemory : IDisposable
             Share = FileShare.ReadWrite | FileShare.Delete,
             PreallocationSize = totalSize,
         });
+#pragma warning restore CA2000
         try
         {
             stream.SetLength(totalSize);
@@ -158,8 +160,7 @@ public sealed unsafe class SharedMemory : IDisposable
             throw;
         }
 
-        var file = MemoryMappedFile.CreateFromFile(stream, mapName: null, totalSize, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false);
-        var view = file.CreateViewAccessor(0, totalSize, MemoryMappedFileAccess.ReadWrite);
+        var (file, view) = Map(stream);
         var memory = new SharedMemory(path, file, view);
         new Span<byte>(memory._pointer, totalSize).Clear();
 
@@ -248,9 +249,10 @@ public sealed unsafe class SharedMemory : IDisposable
     /// <summary>Opens a shared memory file created by <see cref="Create"/>. Used by the agent.</summary>
     public static SharedMemory Open(string path)
     {
+#pragma warning disable CA2000 // Disposed by the mapping
         var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        var file = MemoryMappedFile.CreateFromFile(stream, mapName: null, capacity: 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false);
-        var view = file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite);
+#pragma warning restore CA2000
+        var (file, view) = Map(stream);
         var memory = new SharedMemory(path, file, view);
         if (memory.Header->Magic != SharedMemoryHeader.ExpectedMagic || memory.Header->Version != SharedMemoryHeader.CurrentVersion)
         {
@@ -387,6 +389,23 @@ public sealed unsafe class SharedMemory : IDisposable
         _view.SafeMemoryMappedViewHandle.ReleasePointer();
         _view.Dispose();
         _file.Dispose();
+    }
+
+    /// <summary>Maps the file. The mapping owns <paramref name="stream"/>, which is disposed if it can't be mapped.</summary>
+    private static (MemoryMappedFile File, MemoryMappedViewAccessor View) Map(FileStream stream)
+    {
+        MemoryMappedFile? file = null;
+        try
+        {
+            file = MemoryMappedFile.CreateFromFile(stream, mapName: null, capacity: 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false);
+            return (file, file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite));
+        }
+        catch
+        {
+            file?.Dispose();
+            stream.Dispose();
+            throw;
+        }
     }
 
     private static int Align(int value) => (value + Alignment - 1) & ~(Alignment - 1);

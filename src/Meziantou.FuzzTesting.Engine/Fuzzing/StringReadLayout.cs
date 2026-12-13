@@ -38,6 +38,7 @@ internal sealed record StringReadLayout(string Text, int[] ByteIndexes)
         var text = new StringBuilder(data.Count);
         var indexes = new List<int>(data.Count);
         var span = CollectionsMarshal.AsSpan(data);
+        Span<char> utf16 = stackalloc char[2];
         var position = 0;
         while (position < span.Length)
         {
@@ -51,7 +52,7 @@ internal sealed record StringReadLayout(string Text, int[] ByteIndexes)
                 rune = Rune.ReplacementChar;
             }
 
-            text.Append(rune.ToString());
+            text.Append(utf16[..rune.EncodeToUtf16(utf16)]);
             for (var i = 0; i < rune.Utf16SequenceLength; i++)
             {
                 indexes.Add(rune.Utf16SequenceLength == 1 ? byteIndex : -1);

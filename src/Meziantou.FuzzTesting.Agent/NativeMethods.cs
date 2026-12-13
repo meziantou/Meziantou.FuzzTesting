@@ -16,6 +16,7 @@ internal static partial class NativeMethods
         }
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll")]
     private static partial uint SetErrorMode(uint mode);
 }

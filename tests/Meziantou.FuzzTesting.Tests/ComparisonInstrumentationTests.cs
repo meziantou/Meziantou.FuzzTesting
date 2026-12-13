@@ -104,7 +104,7 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
         // IsMatch("hello", "^[a-z]+-[0-9]{3}$") is false: the edits make it match
         var isMatch = entries.Where(e => e.Kind == CmpKind.RegexMatch && e.Result == 0 && ApplyEdit("hello", e) is { } edited && System.Text.RegularExpressions.Regex.IsMatch(edited, "^[a-z]+-[0-9]{3}$")).ToList();
         Assert.NotEmpty(isMatch);
-        Assert.All(isMatch, e => Assert.True((e.Flags & CmpLogFlags.String) != 0));
+        Assert.All(isMatch, e => Assert.True(e.Flags.HasFlag(CmpLogFlags.String)));
 
         // Match("hello", "x+y") fails too
         Assert.Contains(entries, e => e.Kind == CmpKind.RegexMatch && e.Result == 0 && ApplyEdit("hello", e) is { } edited && edited.Contains("xy", StringComparison.Ordinal));
@@ -121,12 +121,12 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     public void Regex_RecordsLiteralsForTheDictionary()
     {
         var entries = Run(nameof(InstrumentationSamples.Regexes), "hello");
-        var literals = entries.Where(e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0).Select(e => Text(e.GetOperand2())).ToList();
+        var literals = entries.Where(e => e.Flags.HasFlag(CmpLogFlags.DictionaryOnly)).Select(e => Text(e.GetOperand2())).ToList();
         Assert.Equal([" /items", "DELETE", "GET", "POST"], literals.Order(StringComparer.Ordinal));
-        Assert.All(entries.Where(e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0), e => Assert.Equal(0, e.Length1));
+        Assert.All(entries.Where(e => e.Flags.HasFlag(CmpLogFlags.DictionaryOnly)), e => Assert.Equal(0, e.Length1));
 
         // The literals don't push the edits out of the history of the site
-        Assert.Contains(entries, e => e.Kind == CmpKind.RegexMatch && (e.Flags & CmpLogFlags.DictionaryOnly) == 0 && ApplyEdit("hello", e) is { } edited && System.Text.RegularExpressions.Regex.IsMatch(edited, "^(GET|POST|DELETE) /items"));
+        Assert.Contains(entries, e => e.Kind == CmpKind.RegexMatch && !e.Flags.HasFlag(CmpLogFlags.DictionaryOnly) && ApplyEdit("hello", e) is { } edited && System.Text.RegularExpressions.Regex.IsMatch(edited, "^(GET|POST|DELETE) /items"));
     }
 
     private static string? ApplyEdit(string input, CmpLogEntry entry)
@@ -199,10 +199,10 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
 
         // TryGetProperty: an existing name replaced by the missing one, and the quoted name for the dictionary
         Assert.Contains(json, e => Text(e.GetOperand1()) == "other" && Text(e.GetOperand2()) == "name");
-        Assert.Contains(json, e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0 && Text(e.GetOperand2()) == "\"name\":");
+        Assert.Contains(json, e => e.Flags.HasFlag(CmpLogFlags.DictionaryOnly) && Text(e.GetOperand2()) == "\"name\":");
 
         // Deserialize<Person>: the names of the properties
-        Assert.Contains(json, e => (e.Flags & CmpLogFlags.DictionaryOnly) != 0 && Text(e.GetOperand2()) == "\"Name\":");
+        Assert.Contains(json, e => e.Flags.HasFlag(CmpLogFlags.DictionaryOnly) && Text(e.GetOperand2()) == "\"Name\":");
     }
 
     [Fact]

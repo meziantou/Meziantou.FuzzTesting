@@ -96,7 +96,7 @@ public sealed class MetadataTypeResolver : IDisposable
         foreach (var fieldHandle in definition.GetFields())
         {
             var field = definitionReader.GetFieldDefinition(fieldHandle);
-            if ((field.Attributes & System.Reflection.FieldAttributes.Static) != 0)
+            if (field.Attributes.HasFlag(System.Reflection.FieldAttributes.Static))
                 continue;
 
             var signature = definitionReader.GetBlobReader(field.Signature);

@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>Attributes and input API used to write fuzz targets for Meziantou.FuzzTesting.</Description>

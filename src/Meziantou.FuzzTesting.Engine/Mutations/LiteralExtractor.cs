@@ -61,7 +61,7 @@ internal static class LiteralExtractor
         foreach (var handle in reader.FieldDefinitions)
         {
             var field = reader.GetFieldDefinition(handle);
-            if ((field.Attributes & FieldAttributes.HasFieldRVA) == 0)
+            if (!field.Attributes.HasFlag(FieldAttributes.HasFieldRVA))
                 continue;
 
             var size = GetFieldSize(reader, field);

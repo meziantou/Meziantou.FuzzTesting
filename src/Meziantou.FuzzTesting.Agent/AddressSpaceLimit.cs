@@ -62,9 +62,11 @@ internal static partial class AddressSpaceLimit
         public ulong Max;
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("libc", EntryPoint = "getrlimit", SetLastError = true)]
     private static unsafe partial int GetRLimit(int resource, RLimit* limit);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("libc", EntryPoint = "setrlimit", SetLastError = true)]
     private static unsafe partial int SetRLimit(int resource, RLimit* limit);
 }

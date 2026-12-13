@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>Bit-vector constraint solvers (built-in and Z3) used by Meziantou.FuzzTesting.</Description>

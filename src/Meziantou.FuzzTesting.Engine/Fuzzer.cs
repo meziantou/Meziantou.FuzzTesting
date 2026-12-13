@@ -128,7 +128,9 @@ public sealed class Fuzzer : IDisposable
     private readonly string _statsPath;
     private readonly string _statePath;
     private readonly IFuzzExecutor _agent;
+#pragma warning disable CA2213 // Same instance as _agent, which is disposed
     private readonly AgentProcess? _batchAgent;
+#pragma warning restore CA2213
     private readonly int _maxBatchSize;
     private readonly List<BatchItem> _batchItems = [];
     private double _averageExecutionTicks;
@@ -1275,7 +1277,7 @@ public sealed class Fuzzer : IDisposable
         var single = new List<CmpLogEntry>(1);
         foreach (var comparison in comparisons)
         {
-            if (!HaveDifferentOperands(comparison) || (comparison.Flags & CmpLogFlags.DictionaryOnly) != 0 || _spliceAttempts.GetValueOrDefault(comparison.Site) >= MaxSpliceAttemptsPerSite)
+            if (!HaveDifferentOperands(comparison) || comparison.Flags.HasFlag(CmpLogFlags.DictionaryOnly) || _spliceAttempts.GetValueOrDefault(comparison.Site) >= MaxSpliceAttemptsPerSite)
                 continue;
 
             // A default value is usually not set by the input, even when input-to-state finds it there (an empty string is
@@ -2110,7 +2112,9 @@ public sealed class Fuzzer : IDisposable
     private void HandleCrash(ReadOnlySpan<byte> data, CrashInfo crash)
     {
         var seed = _runningSeed is { } running && data.SequenceEqual(running.Data) ? running : null;
+#pragma warning disable CA1508 // False positive: _runningSeed is set by the caller
         var record = _crashes.Add(data, crash, knownInputPath: seed?.RegressionPath);
+#pragma warning restore CA1508
         if (record is null)
             return;
 

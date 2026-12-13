@@ -1,7 +1,6 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- The agent assemblies are in "agent/", not "lib/": they are not references -->
     <NoWarn>$(NoWarn);NU5100</NoWarn>
     <Description>The fuzzing engine of Meziantou.FuzzTesting: agent processes, corpus, mutations, solver, crash detection. Ships the agent.</Description>

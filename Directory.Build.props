@@ -1,11 +1,18 @@
 <Project>
   <PropertyGroup>
     <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
-    <LangVersion>latest</LangVersion>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The SDK (Meziantou.NET.Sdk) only sets it on CI and in Release -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Deterministic>true</Deterministic>
+    <!-- Each target framework runs (and is tested) on its own runtime, not on the latest one -->
+    <RollForward>Minor</RollForward>
+    <!--
+      The JSON files (state of the fuzzer, instrumentation maps) written by an older version must still be readable, and
+      the agent runs with the runtime options of the fuzz target: the serialization must not depend on these switches.
+    -->
+    <EnableDefaultJsonSerializationOptions>false</EnableDefaultJsonSerializationOptions>
+    <!-- The tests run fuzzers with time budgets: only the collections run in parallel, without the code coverage on CI -->
+    <EnableXunitFullParallelization>false</EnableXunitFullParallelization>
+    <EnableCodeCoverage>false</EnableCodeCoverage>
     <Version>1.0.0</Version>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <Authors>Gérald Barré</Authors>
@@ -15,14 +22,12 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>fuzzing;fuzz-testing;fuzzer;coverage;libfuzzer;security;testing</PackageTags>
     <Description>Coverage-guided fuzzing for .NET</Description>
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <!--
-    The CI builds and "dotnet pack" map the source paths to "/_/" (PathMap): the stack traces and PDBs of the packages
+    The CI builds (set by the SDK) and "dotnet pack" map the source paths to "/_/" (PathMap): the stack traces and PDBs of the packages
     don't contain the paths of the build machine. Local builds keep the local paths for the debugger.
   -->
-  <PropertyGroup Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'true' or '$(_IsPacking)' == 'true'">
+  <PropertyGroup Condition="'$(_IsPacking)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>
   <ItemGroup Condition="'$(IsPackable)' == 'true'">

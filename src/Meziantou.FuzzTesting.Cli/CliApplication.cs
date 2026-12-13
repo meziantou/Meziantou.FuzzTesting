@@ -493,7 +493,7 @@ internal sealed class CliApplication
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
         {
-            var inputPath = parseResult.GetValue(input)!;
+            var inputPath = parseResult.GetValue(input);
             if (!File.Exists(inputPath))
                 throw new CliException($"Input '{inputPath}' not found.");
 

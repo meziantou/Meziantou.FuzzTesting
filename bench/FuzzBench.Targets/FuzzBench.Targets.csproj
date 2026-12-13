@@ -1,9 +1,12 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <TargetFrameworks>net10.0</TargetFrameworks>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- The assemblies of the packages must be in the output folder, to be loaded by the agent and instrumented with the include option -->
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- Parsers to fuzz, banned by the SDK -->
+    <AllowPackage_Markdig>true</AllowPackage_Markdig>
+    <AllowPackage_YamlDotNet>true</AllowPackage_YamlDotNet>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Abstractions\Meziantou.FuzzTesting.Abstractions.csproj" />

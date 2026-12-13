@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Meziantou.NET.Sdk">
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <Description>IL rewriter (System.Reflection.Metadata) adding the coverage, comparison and concolic hooks of Meziantou.FuzzTesting.</Description>

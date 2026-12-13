@@ -237,7 +237,7 @@ public sealed class AgentProcess : IFuzzExecutor
         if (count == 0)
             throw new InvalidOperationException("The batch is empty");
 
-        if ((flags & (RunFlags.Mutate | RunFlags.Symbolic | RunFlags.TrackReads)) != 0)
+        if ((flags & (RunFlags.Mutate | RunFlags.Symbolic | RunFlags.TrackReads)) != RunFlags.None)
             throw new ArgumentException("A batch can only record the comparisons", nameof(flags));
 
         EnsureStarted();
@@ -558,7 +558,7 @@ public sealed class AgentProcess : IFuzzExecutor
             RedirectStandardError = true,
             RedirectStandardOutput = true,
             RedirectStandardInput = true,
-            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(_options.TargetAssemblyPath))!,
+            WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(_options.TargetAssemblyPath)),
         };
 
         startInfo.ArgumentList.Add("exec");
@@ -659,7 +659,9 @@ public sealed class AgentProcess : IFuzzExecutor
     private static bool WaitForConnection(NamedPipeServerStream pipe, string pipeName, Process process)
     {
         // Not disposed: the thread may still set it after a timeout below
+#pragma warning disable CA2000 // Dispose objects before losing scope
         var done = new ManualResetEventSlim();
+#pragma warning restore CA2000
         var connected = false;
         var thread = new Thread(() =>
         {

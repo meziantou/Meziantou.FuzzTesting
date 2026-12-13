@@ -56,7 +56,9 @@ public static class InstrumentationCache
         var snapshotDirectory = Path.Combine(cacheDirectory, name);
         var targetFileName = Path.GetFileName(targetPath);
 
+#pragma warning disable CA2000 // Returned to the caller
         var existing = TryOpen(snapshotDirectory, targetFileName, fromCache: true);
+#pragma warning restore CA2000
         if (existing is not null)
             return existing;
 
@@ -64,7 +66,9 @@ public static class InstrumentationCache
         using (AcquireCacheLock(cacheDirectory, log))
         {
             // Another process may have created it while this one was waiting for the lock
+#pragma warning disable CA2000 // Returned to the caller
             existing = TryOpen(snapshotDirectory, targetFileName, fromCache: true);
+#pragma warning restore CA2000
             if (existing is not null)
                 return existing;
 

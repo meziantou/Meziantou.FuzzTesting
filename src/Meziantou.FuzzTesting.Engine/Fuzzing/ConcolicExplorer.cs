@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Runtime;
@@ -46,6 +47,7 @@ public sealed class ConcolicTrace
 /// <param name="ReadIndex">The read of the input the variable comes from.</param>
 /// <param name="ByteIndex">For a byte of a byte array read or an ASCII character of a string read, the index of the byte in the read; otherwise -1 (the integer value of the read).</param>
 /// <param name="DigitCount">For a number parsed from the text of the read, the number of its digits from <paramref name="ByteIndex"/>.</param>
+[StructLayout(LayoutKind.Auto)]
 public readonly record struct ConcolicVariable(int ReadIndex, int ByteIndex, int DigitCount = 0);
 
 /// <summary>A branch outcome to reach: a solver problem (the path to the branch and the negated branch).</summary>

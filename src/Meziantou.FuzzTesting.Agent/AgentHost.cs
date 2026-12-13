@@ -32,7 +32,7 @@ internal sealed unsafe class AgentHost
 
         FuzzTargetInvoker invoker;
         CustomMutator? mutator;
-        SharedMemory memory;
+        SharedMemory? memory = null;
         try
         {
             memory = SharedMemory.Open(_arguments.SharedMemoryPath);
@@ -47,6 +47,7 @@ internal sealed unsafe class AgentHost
         catch (Exception ex)
         {
             _protocol.WriteString(MessageType.Error, ex is FuzzTargetException ? ex.Message : ex.ToString());
+            memory?.Dispose();
             return 2;
         }
 
@@ -102,7 +103,7 @@ internal sealed unsafe class AgentHost
             handled++;
             var flags = (RunFlags)control->RequestFlags;
             ExecutionOutcome outcome;
-            if ((flags & RunFlags.Batch) != 0)
+            if (flags.HasFlag(RunFlags.Batch))
             {
                 outcome = RunBatch(invoker, memory, buffer, flags, mallocLimitBytes);
             }
@@ -111,7 +112,7 @@ internal sealed unsafe class AgentHost
                 var input = memory.Input;
                 input.CopyTo(buffer);
                 var size = input.Length;
-                if ((flags & RunFlags.Mutate) != 0)
+                if (flags.HasFlag(RunFlags.Mutate))
                 {
                     if (!TryMutate(mutator, memory, buffer, ref size, flags))
                         continue;
@@ -182,12 +183,12 @@ internal sealed unsafe class AgentHost
     {
         var control = memory.Control;
         var cmpLog = memory.CmpLog;
-        var fuzzInput = new FuzzInput(data, trackReads: (flags & RunFlags.TrackReads) != 0);
+        var fuzzInput = new FuzzInput(data, trackReads: flags.HasFlag(RunFlags.TrackReads));
 
         // The engine cleared the coverage map before the request: clearing it here would move every line of the
         // map to the cache of this core, and the engine would read them all back
         Coverage.ResetPreviousBlock();
-        if ((flags & RunFlags.CmpLog) != 0)
+        if (flags.HasFlag(RunFlags.CmpLog))
         {
             CmpLogHeader.Reset(cmpLog);
             cmpLog->Enabled = 1;
@@ -200,7 +201,7 @@ internal sealed unsafe class AgentHost
         var start = Stopwatch.GetTimestamp();
         try
         {
-            if ((flags & RunFlags.Symbolic) != 0)
+            if (flags.HasFlag(RunFlags.Symbolic))
             {
                 SymbolicExecution.Run(invoker, fuzzInput, data);
             }
@@ -225,7 +226,7 @@ internal sealed unsafe class AgentHost
         var elapsedTicks = Stopwatch.GetElapsedTime(start).Ticks;
         var allocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
         cmpLog->Enabled = 0;
-        memory.SetReadLog((flags & RunFlags.TrackReads) != 0 ? fuzzInput.Reads : []);
+        memory.SetReadLog(flags.HasFlag(RunFlags.TrackReads) ? fuzzInput.Reads : []);
 
         var largeAllocation = outcome is ExecutionOutcome.Success or ExecutionOutcome.IgnoredException && allocatedBytes > mallocLimitBytes;
         if (largeAllocation || outcome is not (ExecutionOutcome.Success or ExecutionOutcome.IgnoredException))
@@ -270,7 +271,7 @@ internal sealed unsafe class AgentHost
             if (mutator is null)
                 throw new InvalidOperationException("The fuzz target has no custom mutator.");
 
-            size = mutator.Mutate(buffer, size, control->MutationMaxSize, memory.SecondaryInput, (flags & RunFlags.CrossOver) != 0, control->MutationSeed);
+            size = mutator.Mutate(buffer, size, control->MutationMaxSize, memory.SecondaryInput, flags.HasFlag(RunFlags.CrossOver), control->MutationSeed);
         }
         catch (Exception ex)
         {

@@ -246,6 +246,7 @@ public sealed class AssemblyInstrumenter
     }
 
     /// <summary>Instruments one assembly. Returns <see cref="AssemblyInstrumentationResult.NotInstrumented"/> if the file can't be instrumented (native, reference or already instrumented assembly).</summary>
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Public API")]
     public AssemblyInstrumentationResult InstrumentAssembly(string inputPath, string outputPath, InstrumentationOptions? options = null)
     {
         options ??= new InstrumentationOptions();
@@ -364,7 +365,7 @@ public sealed class AssemblyInstrumenter
         // Mixed-mode images are not IL-only. ReadyToRun images aren't either, but they have the IL of every method: the
         // instrumented copy has no native code (see AssemblyRewriter)
         var flags = peReader.PEHeaders.CorHeader!.Flags;
-        if ((flags & (CorFlags.ILOnly | CorFlags.ILLibrary)) == 0 || (flags & CorFlags.NativeEntryPoint) != 0)
+        if ((!flags.HasFlag(CorFlags.ILOnly) && !flags.HasFlag(CorFlags.ILLibrary)) || flags.HasFlag(CorFlags.NativeEntryPoint))
             return false;
 
         foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())

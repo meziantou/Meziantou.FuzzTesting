@@ -97,9 +97,10 @@ public static unsafe class FuzzRuntime
     public static void Attach(string path)
     {
         Detach();
+#pragma warning disable CA2000 // Disposed by the mapping
         var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        var file = MemoryMappedFile.CreateFromFile(stream, mapName: null, capacity: 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false);
-        var view = file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite);
+#pragma warning restore CA2000
+        var (file, view) = Map(stream);
         byte* pointer = null;
         view.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);
         pointer += view.PointerOffset;
@@ -130,6 +131,23 @@ public static unsafe class FuzzRuntime
         if (header->SymbolicSize > 0)
         {
             Symbolic.Attach((SymbolicTraceHeader*)(pointer + header->SymbolicOffset));
+        }
+    }
+
+    /// <summary>Maps the file. The mapping owns <paramref name="stream"/>, which is disposed if it can't be mapped.</summary>
+    private static (MemoryMappedFile File, MemoryMappedViewAccessor View) Map(FileStream stream)
+    {
+        MemoryMappedFile? file = null;
+        try
+        {
+            file = MemoryMappedFile.CreateFromFile(stream, mapName: null, capacity: 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false);
+            return (file, file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.ReadWrite));
+        }
+        catch
+        {
+            file?.Dispose();
+            stream.Dispose();
+            throw;
         }
     }
 

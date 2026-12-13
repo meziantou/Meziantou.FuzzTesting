@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,9 @@ namespace Meziantou.FuzzTesting.Core;
 /// <summary>Messages exchanged on the pipe between the engine and the agent.</summary>
 public enum MessageType : byte
 {
+    /// <summary>Not a message.</summary>
+    None = 0,
+
     /// <summary>Agent → engine: the target is loaded. Payload: <see cref="FuzzTargetInfo"/> (JSON).</summary>
     Ready = 1,
 
@@ -272,7 +276,7 @@ public sealed class ProtocolStream
 
     private readonly Stream _stream;
     private readonly byte[] _header = new byte[HeaderSize];
-    private readonly MemoryStream _writeBuffer = new();
+    private readonly ArrayBufferWriter<byte> _writeBuffer = new();
     private readonly Lock _writeLock = new();
 
     public ProtocolStream(Stream stream)
@@ -284,13 +288,13 @@ public sealed class ProtocolStream
     {
         lock (_writeLock)
         {
-            _writeBuffer.SetLength(0);
+            _writeBuffer.ResetWrittenCount();
             Span<byte> header = stackalloc byte[HeaderSize];
             BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
             header[4] = (byte)type;
             _writeBuffer.Write(header);
             _writeBuffer.Write(payload);
-            _stream.Write(_writeBuffer.GetBuffer(), 0, (int)_writeBuffer.Length);
+            _stream.Write(_writeBuffer.WrittenSpan);
             _stream.Flush();
         }
     }

@@ -228,7 +228,7 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
 
     private ExecutionResult Execute(ReadOnlyMemory<byte> data, RunFlags flags)
     {
-        if ((flags & RunFlags.Symbolic) != 0)
+        if (flags.HasFlag(RunFlags.Symbolic))
             throw new NotSupportedException("Symbolic executions are not supported in process.");
 
         if (_coverageDirty)
@@ -240,9 +240,9 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
         ExecutionCount++;
         var control = _memory.Control;
         var cmpLog = _memory.CmpLog;
-        var fuzzInput = new FuzzInput(data, trackReads: (flags & RunFlags.TrackReads) != 0);
+        var fuzzInput = new FuzzInput(data, trackReads: flags.HasFlag(RunFlags.TrackReads));
         Coverage.ResetPreviousBlock();
-        if ((flags & RunFlags.CmpLog) != 0)
+        if (flags.HasFlag(RunFlags.CmpLog))
         {
             CmpLogHeader.Reset(cmpLog);
             cmpLog->Enabled = 1;
@@ -273,7 +273,7 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
         var allocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
         control->ResponseSequence = control->RequestSequence;
         cmpLog->Enabled = 0;
-        _memory.SetReadLog((flags & RunFlags.TrackReads) != 0 ? fuzzInput.Reads : []);
+        _memory.SetReadLog(flags.HasFlag(RunFlags.TrackReads) ? fuzzInput.Reads : []);
 
         if (exception is null || _invoker.Target.IsIgnoredException(exception))
         {

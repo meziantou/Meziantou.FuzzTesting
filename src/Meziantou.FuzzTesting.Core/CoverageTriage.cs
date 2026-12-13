@@ -55,13 +55,13 @@ public static class CoverageTriage
     public static bool IsInterestingOrClear(Span<byte> map, ReadOnlySpan<byte> virgin, ReadOnlySpan<int> ownerLengths, ReadOnlySpan<ushort> maxOwnerLengths, int inputLength, Span<uint> edgeHits = default)
     {
         if (!maxOwnerLengths.IsEmpty && maxOwnerLengths.Length < map.Length)
-            throw new ArgumentException("The largest owner lengths are smaller than the coverage map");
+            throw new ArgumentException("The largest owner lengths are smaller than the coverage map", nameof(maxOwnerLengths));
 
         if (!edgeHits.IsEmpty && edgeHits.Length < map.Length)
-            throw new ArgumentException("The edge hits are smaller than the coverage map");
+            throw new ArgumentException("The edge hits are smaller than the coverage map", nameof(edgeHits));
 
         if (virgin.Length < map.Length || ownerLengths.Length < map.Length * 8)
-            throw new ArgumentException("The feedback is smaller than the coverage map");
+            throw new ArgumentException("The feedback is smaller than the coverage map", virgin.Length < map.Length ? nameof(virgin) : nameof(ownerLengths));
 
         // The chunks with hits, to clear only them if nothing is interesting: an execution usually hits a small part of the map
         var chunks = GetChunkBuffer(map.Length / ChunkSize);

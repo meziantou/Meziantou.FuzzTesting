@@ -47,6 +47,7 @@ public sealed class CorpusEntry
 
     public bool IsFavored => OwnedFeatureCount > 0;
 
+    [SuppressMessage("Security", "CA5350:Do Not Use Weak Cryptographic Algorithms", Justification = "The name of the file, as in libFuzzer")]
     public static string ComputeId(ReadOnlySpan<byte> data) => Convert.ToHexStringLower(SHA1.HashData(data));
 }
 

@@ -85,10 +85,10 @@ internal sealed class InstrumentedMethod
     {
         var implementation = method.ImplAttributes;
         return body.Instructions.Count > 0
-            && (method.Attributes & MethodAttributes.Abstract) == 0
-            && (method.Attributes & MethodAttributes.PinvokeImpl) == 0
+            && !method.Attributes.HasFlag(MethodAttributes.Abstract)
+            && !method.Attributes.HasFlag(MethodAttributes.PinvokeImpl)
             && (implementation & MethodImplAttributes.CodeTypeMask) == MethodImplAttributes.IL
-            && (implementation & MethodImplAttributes.InternalCall) == 0;
+            && !implementation.HasFlag(MethodImplAttributes.InternalCall);
     }
 
     public ILInstruction? GetOriginalNext(ILInstruction instruction)

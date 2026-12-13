@@ -55,9 +55,9 @@ jobs:
       ARTIFACT_NAME: fuzz-corpus-${{ matrix.target }}
       FUZZ_OUTPUT: fuzz-output/${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
@@ -114,7 +114,7 @@ jobs:
       # Saved even when the fuzzer found a crash (the job fails), so the next run doesn't lose the progress
       - name: Upload the corpus
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: ${{ env.FUZZ_OUTPUT }}/next/
@@ -123,7 +123,7 @@ jobs:
 
       - name: Upload the crashes
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-crashes-${{ matrix.target }}
           path: ${{ env.FUZZ_OUTPUT }}/crashes/

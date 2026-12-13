@@ -37,7 +37,7 @@ jobs:
     outputs:
       version: ${{ steps.compute.outputs.version }}
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0 # the version is computed from the tags
           filter: tree:0
@@ -59,16 +59,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-dotnet@v4.3.1
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 
       - name: Pack
         run: dotnet pack --configuration Release --output artifacts "-p:Version=${{ needs.compute-version.outputs.version }}"
 
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: packages
           path: artifacts/*.nupkg
@@ -84,9 +84,9 @@ jobs:
       id-token: write # Trusted Publishing: get a temporary API key from nuget.org
     steps:
       # Before the download of the packages, as it cleans the folder
-      - uses: actions/checkout@v4.4.0
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-dotnet@v4.3.1
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
 

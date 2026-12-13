@@ -121,6 +121,17 @@ public sealed class CrashAnalyzerTests
     }
 
     [Fact]
+    public void RemoveFuzzerFrames_GenericCall()
+    {
+        // The frames of the generic calls of the invoker, as an exception prints them and as the runtime prints them on a stack overflow
+        var exception = "System.Exception: boom\n   at Lib.A(ReadOnlySpan`1 data)\n   at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.VoidCall`1.Invoke(FuzzInput input)\n   at Meziantou.FuzzTesting.Agent.AgentHost.RunOne()";
+        Assert.Equal("System.Exception: boom\n   at Lib.A(ReadOnlySpan`1 data)", CrashAnalyzer.RemoveFuzzerFrames(exception));
+
+        var stackOverflow = "Stack overflow.\n   at Lib.A(System.ReadOnlySpan`1<Byte>)\n   at Meziantou.FuzzTesting.Core.FuzzTargetInvoker+VoidCall`1[[System.ReadOnlySpan`1[[System.Byte, System.Private.CoreLib]], System.Private.CoreLib]].Invoke(Meziantou.FuzzTesting.FuzzInput)\n   at Meziantou.FuzzTesting.Agent.AgentHost.RunOne()";
+        Assert.Equal("Stack overflow.\n   at Lib.A(System.ReadOnlySpan`1<Byte>)", CrashAnalyzer.RemoveFuzzerFrames(stackOverflow));
+    }
+
+    [Fact]
     public void RemoveFuzzerFrames_ThrownByTheInvoker_KeepsItsFrame()
     {
         var stack = "System.Exception: thrown by the invoker\n   at FuzzTarget_A(Object[], FuzzInput)\n   at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.Invoke(FuzzInput input)";

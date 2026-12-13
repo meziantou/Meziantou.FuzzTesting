@@ -1,17 +1,25 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Reflection.Emit;
 using System.Runtime.ExceptionServices;
 
 namespace Meziantou.FuzzTesting.Core;
 
 /// <summary>Calls a fuzz target with parameters decoded from a <see cref="FuzzInput"/>.</summary>
 /// <remarks>
+/// <para>
 /// The parameters are decoded from the input in declaration order. The last <c>string</c>, <c>byte[]</c> or collection
 /// parameter takes the rest of the input. A <see cref="FuzzInput"/> parameter, if any, must be the last one and gets the
-/// bytes the other parameters didn't use. The call is compiled once, so invoking the target doesn't use reflection.
+/// bytes the other parameters didn't use.
+/// </para>
+/// <para>
+/// The call is bound once: a generic class, instantiated with the types of the parameters, decodes each one with a typed
+/// delegate and calls the target through its function pointer, so invoking the target doesn't use reflection. It
+/// doesn't generate code either: it works when the runtime doesn't support dynamic code, as in a fuzz project with
+/// <c>PublishAot</c>, whose runtimeconfig.json disables it. A target with more parameters than the generic classes is
+/// called with reflection (spans can't be boxed: such a target can't have one).
+/// </para>
 /// </remarks>
-public sealed class FuzzTargetInvoker
+public sealed partial class FuzzTargetInvoker
 {
     private readonly Func<FuzzInput, object?> _invoke;
     private readonly object?[] _decoders;
@@ -71,38 +79,119 @@ public sealed class FuzzTargetInvoker
             decoders[i] = factory.CreateParameterDecoder(parameter, isLast: i == parameters.Length - 1);
         }
 
-        var dynamicMethod = new DynamicMethod("FuzzTarget_" + method.Name, typeof(object), [typeof(object[]), typeof(FuzzInput)], method.Module, skipVisibility: true);
-        var il = dynamicMethod.GetILGenerator();
-        for (var i = 0; i < parameters.Length; i++)
+        var returnType = method.ReturnType;
+        if (returnType.IsByRef || returnType.IsByRefLike || returnType.IsPointer)
+            throw new FuzzTargetException($"Return type '{returnType}' is not supported.");
+
+        var resultConversion = GetResultConversion(returnType);
+        var function = method.MethodHandle.GetFunctionPointer();
+        TargetCall call;
+        if (parameters.Length <= MaxGenericParameterCount)
         {
-            if (parameters[i].ParameterType == typeof(FuzzInput))
+            // The target is called through its function pointer, not with "call": the JIT can't inline it into the
+            // generic call, so the target is always a frame of the stack traces (crash reports and deduplication), even
+            // when it is small and built in Release
+            var argumentDecoders = new Delegate[parameters.Length];
+            for (var i = 0; i < parameters.Length; i++)
             {
-                il.Emit(OpCodes.Ldarg_1);
-                continue;
+                argumentDecoders[i] = GetArgumentDecoder(parameters[i].ParameterType, decoders[i]);
             }
 
-            var decoderType = decoders[i]!.GetType();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldc_I4, i);
-            il.Emit(OpCodes.Ldelem_Ref);
-            il.Emit(OpCodes.Castclass, decoderType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Callvirt, decoderType.GetMethod("Invoke")!);
+            var typeArguments = parameters.Select(p => p.ParameterType).ToList();
+            object?[] constructorArguments;
+            Type callDefinition;
+            if (returnType == typeof(void))
+            {
+                callDefinition = VoidCallDefinitions[parameters.Length];
+                constructorArguments = parameters.Length == 0 ? [function] : [argumentDecoders, function];
+            }
+            else
+            {
+                callDefinition = ResultCallDefinitions[parameters.Length];
+                typeArguments.Add(returnType);
+                constructorArguments = parameters.Length == 0 ? [function, resultConversion] : [argumentDecoders, function, resultConversion];
+            }
+
+            var callType = typeArguments.Count == 0 ? callDefinition : callDefinition.MakeGenericType([.. typeArguments]);
+            call = (TargetCall)Activator.CreateInstance(callType, constructorArguments)!;
+        }
+        else
+        {
+            var spanParameter = parameters.FirstOrDefault(p => p.ParameterType.IsByRefLike);
+            if (spanParameter is not null)
+                throw new FuzzTargetException($"Fuzz target '{target.FullName}' has {parameters.Length} parameters and a '{spanParameter.ParameterType}' parameter: a target with more than {MaxGenericParameterCount} parameters can't have a span parameter. Read some of the values from a FuzzInput parameter instead.");
+
+            var boxingDecoders = new Func<FuzzInput, object?>[parameters.Length];
+            for (var i = 0; i < parameters.Length; i++)
+            {
+                boxingDecoders[i] = decoders[i] is Delegate decoder
+                    ? (Func<FuzzInput, object?>)BoxingDecoderMethod.MakeGenericMethod(parameters[i].ParameterType).Invoke(obj: null, [decoder])!
+                    : IdentityDecoder;
+            }
+
+            call = new ReflectionCall(method, boxingDecoders, resultConversion);
         }
 
-        // The target is called through its function pointer (the last item of the state), not with "call": the JIT
-        // can't inline it into this method, so the target is always a frame of the stack traces (crash reports and
-        // deduplication), even when it is small and built in Release.
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4, parameters.Length);
-        il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Unbox_Any, typeof(IntPtr));
-        il.EmitCalli(OpCodes.Calli, CallingConventions.Standard, method.ReturnType, [.. parameters.Select(p => p.ParameterType)], optionalParameterTypes: null);
-        EmitReturn(il, method.ReturnType);
+        return new FuzzTargetInvoker(target, call.Invoke, decoders);
+    }
 
-        object?[] state = [.. decoders, method.MethodHandle.GetFunctionPointer()];
-        var invoke = (Func<FuzzInput, object?>)dynamicMethod.CreateDelegate(typeof(Func<FuzzInput, object?>), state);
-        return new FuzzTargetInvoker(target, invoke, decoders);
+    private static readonly Func<FuzzInput, FuzzInput> IdentityDecoder = static input => input;
+
+    private static readonly MethodInfo BoxingDecoderMethod = typeof(FuzzTargetInvoker).GetMethod(nameof(CreateBoxingDecoder), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    private static readonly MethodInfo ValueTaskToTaskMethod = typeof(FuzzTargetInvoker).GetMethod(nameof(ValueTaskToTask), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    /// <summary>Returns the decoder of a parameter as a <c>Func&lt;FuzzInput, T&gt;</c>, the type the generic calls take.</summary>
+    private static Delegate GetArgumentDecoder(Type parameterType, object? decoder)
+    {
+        if (decoder is null)
+            return IdentityDecoder; // The FuzzInput parameter
+
+        var delegateType = typeof(Func<,>).MakeGenericType(typeof(FuzzInput), parameterType);
+        var typedDecoder = (Delegate)decoder;
+        if (typedDecoder.GetType() == delegateType)
+            return typedDecoder;
+
+        // A span decoder (ReadOnlySpanDecoder, SpanDecoder): the same method, bound as a Func
+        return Delegate.CreateDelegate(delegateType, typedDecoder.Target, typedDecoder.Method);
+    }
+
+    /// <summary>The conversion of the value returned by the target: a <see cref="ValueTask"/> becomes a <see cref="Task"/>. <see langword="null"/> when the boxed value is returned as is.</summary>
+    private static Func<object?, object?>? GetResultConversion(Type returnType)
+    {
+        if (returnType == typeof(ValueTask))
+            return static result => ((ValueTask)result!).AsTask();
+
+        if (returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(ValueTask<>))
+            return ValueTaskToTaskMethod.MakeGenericMethod(returnType.GetGenericArguments()[0]).CreateDelegate<Func<object?, object?>>();
+
+        return null;
+    }
+
+    private static object ValueTaskToTask<T>(object? result) => ((ValueTask<T>)result!).AsTask();
+
+    private static Func<FuzzInput, object?> CreateBoxingDecoder<T>(Func<FuzzInput, T> decoder) => input => decoder(input);
+
+    /// <summary>Decodes the arguments and calls the target.</summary>
+    private abstract class TargetCall
+    {
+        public abstract object? Invoke(FuzzInput input);
+    }
+
+    /// <summary>The call of a target with more parameters than the generic calls: the arguments are boxed and the target is called with reflection.</summary>
+    private sealed class ReflectionCall(MethodInfo method, Func<FuzzInput, object?>[] decoders, Func<object?, object?>? convert) : TargetCall
+    {
+        public override object? Invoke(FuzzInput input)
+        {
+            var arguments = new object?[decoders.Length];
+            for (var i = 0; i < decoders.Length; i++)
+            {
+                arguments[i] = decoders[i](input);
+            }
+
+            var result = method.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, arguments, culture: null);
+            return convert is null ? result : convert(result);
+        }
     }
 
     /// <summary>Calls the target. Returns the value returned by the target (a <see cref="Task"/> for async targets, including <see cref="ValueTask"/> ones).</summary>
@@ -182,31 +271,5 @@ public sealed class FuzzTargetInvoker
                 asTask.GetAwaiter().GetResult();
                 break;
         }
-    }
-
-    private static void EmitReturn(ILGenerator il, Type returnType)
-    {
-        if (returnType.IsByRef || returnType.IsByRefLike || returnType.IsPointer)
-        {
-            throw new FuzzTargetException($"Return type '{returnType}' is not supported.");
-        }
-
-        if (returnType == typeof(void))
-        {
-            il.Emit(OpCodes.Ldnull);
-        }
-        else if (returnType == typeof(ValueTask) || (returnType.IsGenericType && returnType.GetGenericTypeDefinition() == typeof(ValueTask<>)))
-        {
-            var local = il.DeclareLocal(returnType);
-            il.Emit(OpCodes.Stloc, local);
-            il.Emit(OpCodes.Ldloca, local);
-            il.Emit(OpCodes.Call, returnType.GetMethod(nameof(ValueTask.AsTask), Type.EmptyTypes)!);
-        }
-        else if (returnType.IsValueType)
-        {
-            il.Emit(OpCodes.Box, returnType);
-        }
-
-        il.Emit(OpCodes.Ret);
     }
 }

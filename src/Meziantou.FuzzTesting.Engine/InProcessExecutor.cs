@@ -103,10 +103,19 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
         MallocLimitMB = options.MallocLimitMB ?? (TargetInfo.MallocLimitMB > 0 ? TargetInfo.MallocLimitMB : AgentProcessOptions.DefaultMemoryLimitMB);
         _mallocLimitBytes = MallocLimitMB > 0 ? MallocLimitMB * 1024L * 1024L : long.MaxValue;
         StackSizeKB = options.StackSizeKB ?? (TargetInfo.StackSizeKB > 0 ? TargetInfo.StackSizeKB : 1024);
+        var warnings = new List<string>();
         if (options.MemoryLimitMB is > 0 || TargetInfo.MemoryLimitMB > 0)
         {
-            Warnings = ["The memory limit is not enforced in process: only the malloc limit (per execution) is checked"];
+            warnings.Add("The memory limit is not enforced in process: only the malloc limit (per execution) is checked");
         }
+
+        // The runtime options of the target (its runtimeconfig.json) apply to the agent, not to the process of the fuzzer
+        if (RuntimeFeature.IsDynamicCodeSupported && TargetRuntimeConfig.DisablesDynamicCode(targetPath))
+        {
+            warnings.Add("The target disables dynamic code (PublishAot), but the process of the fuzzer supports it: in process, the code under test doesn't take the paths of native AOT. Run it out of process (without --in-process) to apply the runtime options of the target");
+        }
+
+        Warnings = warnings;
 
         foreach (var warning in Warnings)
         {

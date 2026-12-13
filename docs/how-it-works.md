@@ -13,10 +13,10 @@ dotnet fuzz (engine)                                  agent process
 
 ## Processes
 
-The engine never runs the code under test. It starts an **agent** process (`dotnet Meziantou.FuzzTesting.Agent.dll`, with the runtime version of the target), which loads the instrumented assemblies in its own `AssemblyLoadContext` and runs the target in a loop:
+The engine never runs the code under test. It starts an **agent** process (`dotnet exec Meziantou.FuzzTesting.Agent.dll` with the `runtimeconfig.json` of the target: its runtime version, its frameworks and its runtime options, such as the feature switches of `PublishAot`), which loads the instrumented assemblies in its own `AssemblyLoadContext` and runs the target in a loop:
 
 1. the engine writes the input into the shared memory, clears the coverage map, and increments the request sequence of the control block;
-2. the agent clears the logs, decodes the parameters from the input, and calls the target on a dedicated thread with the configured stack size;
+2. the agent clears the logs, decodes the parameters from the input, and calls the target on a dedicated thread with the configured stack size. The call doesn't generate code, so it works when the options of the target disable dynamic code (`PublishAot`): a generic class, instantiated with the types of the parameters (spans included, `allows ref struct`), calls each decoder through a typed delegate and the target through its function pointer, which keeps the target a frame of the stack traces (it can't be inlined). A target with more than 16 parameters is called with reflection;
 3. the agent writes the result into the control block (success or ignored exception) and increments the response sequence. A result with a message (an exception with its stack trace, a large allocation) is sent on the named pipe first. The stdout and stderr of the agent are captured for the crash reports.
 
 The two processes hand executions over through the shared memory, without a system call when both are busy: each side spins for a short time (200 µs) waiting for the sequence of the other, then blocks on the pipe after setting a flag that asks the other side to wake it up with a message. For a fast target, the latency of waking up a blocked thread was most of the cost of an execution: spinning makes fuzzing several times faster. Spinning uses a core per process, so it is disabled when the workers of `-j` (and their concolic agents) need more cores than the machine has.

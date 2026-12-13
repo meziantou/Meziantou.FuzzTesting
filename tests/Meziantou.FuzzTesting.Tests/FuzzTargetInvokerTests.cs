@@ -104,6 +104,19 @@ internal static class InvokerTargets
 
     [FuzzTarget("CustomName")]
     private static void PrivateTarget(byte value) => LastArguments = [value];
+
+    [FuzzTarget]
+    public static string ReturnsString(string value) => value;
+
+    // The largest generic call: 16 parameters, the last one a span
+    [FuzzTarget]
+    public static void SixteenParameters(byte a, byte b, byte c, byte d, byte e, byte f, byte g, byte h, byte i, byte j, byte k, byte l, byte m, byte n, byte o, ReadOnlySpan<byte> rest)
+        => LastArguments = [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, rest.ToArray()];
+
+    // More parameters than the generic calls: called with reflection
+    [FuzzTarget]
+    public static int SeventeenParameters(byte a, byte b, byte c, byte d, byte e, byte f, byte g, byte h, byte i, byte j, byte k, byte l, byte m, byte n, byte o, byte p, byte q)
+        => q == 0xFF ? throw new InvalidOperationException("reflection " + a) : a + q;
 }
 
 internal static class InvalidTargets
@@ -134,6 +147,10 @@ internal static class InvalidTargets
 
     [FuzzTarget]
     public static Span<byte> ReturnsSpan(int value) => new byte[value];
+
+    [FuzzTarget]
+    public static void SeventeenParametersWithSpan(byte a, byte b, byte c, byte d, byte e, byte f, byte g, byte h, byte i, byte j, byte k, byte l, byte m, byte n, byte o, byte p, ReadOnlySpan<byte> rest)
+        => _ = rest.Length;
 }
 
 internal sealed class InstanceTargets
@@ -288,6 +305,39 @@ public sealed class FuzzTargetInvokerTests
     }
 
     [Fact]
+    public void Exceptions_KeepTheFrameOfTheTarget()
+    {
+        // The target is called through its function pointer: it is not inlined into the call, even when it is small
+        var ex = Assert.Throws<InvalidOperationException>(() => Create("InvokerTargets.Throws").InvokeAndWait(new FuzzInput([1, 0, 0, 0])));
+        Assert.Contains("InvokerTargets.Throws(", ex.StackTrace, StringComparison.Ordinal);
+        Assert.Contains("Meziantou.FuzzTesting.Core.FuzzTargetInvoker.", ex.StackTrace, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SixteenParameters_WithSpan()
+    {
+        var args = Invoke("SixteenParameters", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 99, 100]);
+        Assert.Equal([(byte)1, (byte)2, (byte)3, (byte)4, (byte)5, (byte)6, (byte)7, (byte)8, (byte)9, (byte)10, (byte)11, (byte)12, (byte)13, (byte)14, (byte)15], args[..15]);
+        Assert.Equal([(byte)99, (byte)100], (byte[])args[15]!);
+    }
+
+    [Fact]
+    public void SeventeenParameters_CalledWithReflection()
+    {
+        var invoker = Create("InvokerTargets.SeventeenParameters");
+        Assert.Equal(1 + 0x10, invoker.Invoke(new FuzzInput([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10])));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => invoker.InvokeAndWait(new FuzzInput([7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF])));
+        Assert.Equal("reflection 7", ex.Message);
+    }
+
+    [Fact]
+    public void ReferenceTypeResult_IsReturned()
+    {
+        Assert.Equal("abc", Create("InvokerTargets.ReturnsString").Invoke(new FuzzInput("abc"u8.ToArray())));
+    }
+
+    [Fact]
     public void AsyncTask_IsAwaited()
     {
         var ex = Assert.Throws<InvalidOperationException>(() => Create("InvokerTargets.ThrowsAsync").InvokeAndWait(new FuzzInput([2, 0, 0, 0])));
@@ -333,6 +383,7 @@ public sealed class FuzzTargetInvokerTests
     [InlineData("WrongProvider", "must implement IFuzzValueProvider<System.String>")]
     [InlineData("NotAProviderType", "must implement IFuzzValueProvider<System.Int32>")]
     [InlineData("ReturnsSpan", "is not supported")]
+    [InlineData("SeventeenParametersWithSpan", "can't have a span parameter")]
     public void InvalidTargets_AreRejected(string name, string expectedMessage)
     {
         var ex = Assert.Throws<FuzzTargetException>(() => Create("InvalidTargets." + name));

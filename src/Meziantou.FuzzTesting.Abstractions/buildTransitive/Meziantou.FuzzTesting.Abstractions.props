@@ -13,5 +13,13 @@
       class library: without this, the target fails to load its dependencies (FileNotFoundException on every input).
     -->
     <CopyLocalLockFileAssemblies Condition="'$(CopyLocalLockFileAssemblies)' == ''">true</CopyLocalLockFileAssemblies>
+
+    <!--
+      The agent runs with the runtimeconfig.json of the target: its frameworks and its runtime options, such as the
+      feature switches of PublishAot (no dynamic code, no reflection in System.Text.Json...) or InvariantGlobalization,
+      so the code under test takes the same paths as in the application. The SDK writes this file for an executable, not
+      for a class library: without it, the agent would run a library with the default options.
+    -->
+    <GenerateRuntimeConfigurationFiles Condition="'$(GenerateRuntimeConfigurationFiles)' == ''">true</GenerateRuntimeConfigurationFiles>
   </PropertyGroup>
 </Project>

@@ -259,6 +259,20 @@ By default, only your code is instrumented: the fuzzing project and the projects
 
 The log of `dotnet fuzz run` lists the instrumented assemblies and how many package assemblies were left out.
 
+## Libraries for native AOT
+
+A library used by native AOT applications runs differently there: dynamic code isn't supported, so it takes other code paths (`RuntimeFeature.IsDynamicCodeSupported` is `false`, regular expressions are interpreted rather than compiled, `System.Text.Json` doesn't use reflection by default...). To fuzz these paths, add `PublishAot` to the fuzzing project:
+
+```xml
+<PropertyGroup>
+  <PublishAot>true</PublishAot>
+</PropertyGroup>
+```
+
+The SDK writes the feature switches of native AOT into the `runtimeconfig.json` file of the project (the package of the attributes makes it write one for a class library too), and the agent runs the target with them, on the JIT: the instrumentation, the comparison hooks and concolic execution work as usual. Set only some of the switches instead (`<DynamicCodeSupport>false</DynamicCodeSupport>`, `<JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>`, `<InvariantGlobalization>true</InvariantGlobalization>`...) to choose them one by one.
+
+The target isn't compiled to native code: the failures that only the AOT compiler or the trimmer cause (a member removed by trimming, a generic instantiation that wasn't compiled ahead of time) are not reproduced. The trim and AOT analyzers (`<IsAotCompatible>true</IsAotCompatible>` on the library) report most of them at build time. With `--in-process`, the target runs with the runtime options of the fuzzer, not those of the project: run it out of process (the default).
+
 ## Tips
 
 - One target per entry point, with a narrow scope, finds bugs faster than a target doing everything.

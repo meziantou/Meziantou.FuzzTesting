@@ -70,6 +70,52 @@ public sealed class AbstractionsBuildTests : IDisposable
         Assert.Equal(expected, output.Trim());
     }
 
+    [Fact]
+    public async Task ClassLibrary_WritesTheRuntimeConfig()
+    {
+        // The agent runs with the runtime options of the target: a class library must have a runtimeconfig.json
+        var project = CreateProject("<PublishAot>true</PublishAot>", outputType: "Library");
+        WriteFile("Program.cs", "public static class Targets { }");
+
+        var (exitCode, output) = await RunDotNetAsync("build", project, "-nologo", "-o", Path.Combine(_directory, "out"));
+        Assert.True(exitCode == 0, output);
+
+        using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, "out", "Fuzzing.runtimeconfig.json")));
+        var properties = document.RootElement.GetProperty("runtimeOptions").GetProperty("configProperties");
+        Assert.False(properties.GetProperty("System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported").GetBoolean());
+    }
+
+    [Fact]
+    public async Task PublishAot_ClassLibrary_FuzzedWithTheFeatureSwitchesOfNativeAot()
+    {
+        // The target crashes only when dynamic code is disabled: the agent runs it with the runtime options of native AOT,
+        // and calls it without generating code
+        var project = CreateProject("<PublishAot>true</PublishAot>", outputType: "Library");
+        WriteFile("Program.cs", """
+            using System;
+            using System.Runtime.CompilerServices;
+            using Meziantou.FuzzTesting;
+
+            public static class AotTargets
+            {
+                [FuzzTarget]
+                public static void DynamicCode(int value, ReadOnlySpan<byte> data)
+                {
+                    if (!RuntimeFeature.IsDynamicCodeSupported)
+                        throw new InvalidOperationException("No dynamic code " + (value + data.Length));
+                }
+            }
+            """);
+
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exitCode = await new Cli.CliApplication(output, error).RunAsync(["run", "--project", project, "--output", Path.Combine(_directory, "fuzz"), "--runs", "1000"], TestContext.Current.CancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine(output.ToString());
+        TestContext.Current.TestOutputHelper?.WriteLine(error.ToString());
+        Assert.Equal(Cli.CliApplication.ExitCrash, exitCode);
+        Assert.Contains("==exception== System.InvalidOperationException No dynamic code", output.ToString(), StringComparison.Ordinal);
+    }
+
     private string CreateProject(string properties, string outputType = "Exe")
     {
         var buildTransitive = Path.Combine(TestDirectory.RepositoryRoot, "src", "Meziantou.FuzzTesting.Abstractions", "buildTransitive");

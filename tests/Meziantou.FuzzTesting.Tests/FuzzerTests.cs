@@ -974,19 +974,27 @@ public sealed class FuzzerTests : IDisposable
         // The port is replaced by input-to-state; the mode is empty where it is compared: the entry is joined with the other
         // seed and "strict" inserted after "mode=". Deterministic: the joins have a share of the time otherwise, so the run
         // depends on the load of the machine. The run still depends on the bytes of the sample assembly, which contain the
-        // path of the checkout: on two checkouts, 6 seeds each found it in 1,200 to 160,000 executions.
-        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 400_000, seed: 2);
-        var result = Fuzzer.Run(new FuzzerOptions
+        // path of the checkout and the commit: 1 seed in 60 doesn't find it in 400,000 executions, and which one changes
+        // with each build.
+        const int MaxSeeds = 4;
+        var options = CreateOptions("FuzzingTargets.SectionSettings", maxExecutions: 400_000);
+        FuzzerResult? result = null;
+        for (var seed = 1; seed <= MaxSeeds && result?.StopReason != FuzzerStopReason.Crash; seed++)
         {
-            TargetAssemblyPath = options.TargetAssemblyPath,
-            TargetName = options.TargetName,
-            OutputDirectory = options.OutputDirectory,
-            MaxExecutions = options.MaxExecutions,
-            Seed = options.Seed,
-            StopOnFirstCrash = true,
-            Deterministic = true,
-            Log = options.Log,
-        }, TestContext.Current.CancellationToken);
+            result = Fuzzer.Run(new FuzzerOptions
+            {
+                TargetAssemblyPath = options.TargetAssemblyPath,
+                TargetName = options.TargetName,
+                OutputDirectory = Path.Combine(_directory, "output", seed.ToString(CultureInfo.InvariantCulture)),
+                MaxExecutions = options.MaxExecutions,
+                Seed = seed,
+                StopOnFirstCrash = true,
+                Deterministic = true,
+                Log = options.Log,
+            }, TestContext.Current.CancellationToken);
+        }
+
+        Assert.NotNull(result);
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Found the section settings", Assert.Single(result.Crashes).Crash.Message);
     }

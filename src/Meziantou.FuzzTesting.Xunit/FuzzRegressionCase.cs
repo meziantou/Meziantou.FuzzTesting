@@ -29,8 +29,9 @@ public sealed class FuzzRegressionCase : IXunitSerializable
 
     private const int MaxReportedFailures = 10;
 
-    // The targets of the types with a provider. The provider runs once, and each target enumerates its seeds once, not for each test case.
-    private static readonly ConcurrentDictionary<Type, Lazy<IReadOnlyList<FuzzTargetDescriptor>>> ProvidedTargets = [];
+    // The code that provides the targets and computes their seeds runs once, not for each test case: the descriptors are cached
+    private static readonly ConcurrentDictionary<Type, Lazy<IReadOnlyList<FuzzTargetDescriptor>>> TypeTargets = [];
+    private static readonly ConcurrentDictionary<MethodInfo, FuzzTargetDescriptor> MethodTargets = [];
 
     private string _targetType = "";
     private string _targetMethodName = "";
@@ -119,7 +120,7 @@ public sealed class FuzzRegressionCase : IXunitSerializable
             {
                 _source = Sources.Seed,
                 _seedIndex = i,
-                _seedName = GetSeedName(target.Seeds[i], isProvided: target.Definition is not null),
+                _seedName = target.Seeds[i].DisplayName,
             };
         }
     }
@@ -310,7 +311,7 @@ public sealed class FuzzRegressionCase : IXunitSerializable
     }
 
     private static IReadOnlyList<FuzzTargetDescriptor> GetTargets(Type type)
-        => ProvidedTargets.GetOrAdd(type, static type => new(() => FuzzTargetDiscovery.Discover(type))).Value;
+        => TypeTargets.GetOrAdd(type, static type => new(() => [.. FuzzTargetDiscovery.Discover(type).Select(target => target.Definition is null ? MethodTargets.GetOrAdd(target.Method, target) : target)])).Value;
 
     private static FuzzTargetDescriptor? FindProvidedTarget(Type type, string name)
         => GetTargets(type).FirstOrDefault(target => target.Definition is not null && target.Name == name);
@@ -320,7 +321,7 @@ public sealed class FuzzRegressionCase : IXunitSerializable
         var methods = type.GetMethods(AllMethods).Where(m => m.Name == methodName && m.IsDefined(typeof(FuzzTargetAttribute))).ToList();
         return methods.Count switch
         {
-            1 => FuzzTargetDescriptor.FromMethod(methods[0]),
+            1 => MethodTargets.GetOrAdd(methods[0], FuzzTargetDescriptor.FromMethod),
             0 => null,
             _ => throw new FuzzTargetException($"Several methods '{type.FullName}.{methodName}' are marked with [FuzzTarget]"),
         };
@@ -333,68 +334,17 @@ public sealed class FuzzRegressionCase : IXunitSerializable
         return target ?? throw new FuzzTargetException($"The fuzz target '{type.FullName}.{_targetMethodName}' doesn't exist anymore");
     }
 
-    private static string GetSeedName(FuzzSeedAttribute seed, bool isProvided)
-    {
-        if (seed.Name is not null)
-            return seed.Name;
-
-        var text = seed.Text;
-        if (text is null && isProvided && System.Text.Unicode.Utf8.IsValid(seed.Data))
-        {
-            // The seeds of a provider are always bytes
-            text = Encoding.UTF8.GetString(seed.Data);
-        }
-
-        if (text is not null)
-            return Escape(text.Length <= 32 ? text : text[..(char.IsHighSurrogate(text[31]) ? 31 : 32)]) + (text.Length <= 32 ? "" : "…");
-
-        var hex = Convert.ToHexString(seed.Data.AsSpan(0, Math.Min(seed.Data.Length, 16)));
-        return seed.Data.Length <= 16 ? hex : hex + "…";
-    }
-
-    /// <summary>Escapes the control characters, so the name of the test is a single readable line.</summary>
-    private static string Escape(string text)
-    {
-        if (!text.Any(char.IsControl))
-            return text;
-
-        var result = new StringBuilder(text.Length + 8);
-        foreach (var c in text)
-        {
-            var escaped = c switch
-            {
-                '\r' => "\\r",
-                '\n' => "\\n",
-                '\t' => "\\t",
-                '\0' => "\\0",
-                _ when char.IsControl(c) => "\\u" + ((int)c).ToString("X4", CultureInfo.InvariantCulture),
-                _ => null,
-            };
-
-            if (escaped is null)
-            {
-                result.Append(c);
-            }
-            else
-            {
-                result.Append(escaped);
-            }
-        }
-
-        return result.ToString();
-    }
-
     /// <summary>
     /// The name of the case: <c>&lt;target&gt;/&lt;file&gt;</c>, <c>&lt;target&gt;/Corpus/&lt;file&gt;</c>,
-    /// <c>&lt;target&gt;/[FuzzSeed] &lt;value&gt;</c>, <c>&lt;target&gt;/Seeds[&lt;index&gt;] &lt;value&gt;</c> for a target of a
-    /// provider, or <c>&lt;target&gt;</c> when the case <see cref="RunsAllInputs"/>.
+    /// <c>&lt;target&gt;/[FuzzSeed] &lt;value&gt;</c>, <c>&lt;target&gt;/&lt;member&gt;[&lt;index&gt;] &lt;name&gt;</c> for a seed
+    /// computed by a <see cref="FuzzSeedSourceAttribute"/>, <c>&lt;target&gt;/Seeds[&lt;index&gt;] &lt;value&gt;</c> for a target of
+    /// a provider, or <c>&lt;target&gt;</c> when the case <see cref="RunsAllInputs"/>.
     /// </summary>
     public override string ToString() => _source switch
     {
         Sources.Regression => _targetName + "/" + _relativePath,
         Sources.Corpus => _targetName + "/" + FuzzProjectLayout.CorpusFolderName + "/" + _relativePath,
-        Sources.Seed when _isProvided => string.Create(CultureInfo.InvariantCulture, $"{_targetName}/Seeds[{_seedIndex}] {_seedName}"),
-        Sources.Seed => _targetName + "/[FuzzSeed] " + _seedName,
+        Sources.Seed => _targetName + "/" + _seedName,
         _ => _targetName,
     };
 

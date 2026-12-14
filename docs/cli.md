@@ -218,7 +218,7 @@ MyLib.Fuzzing/
   .fuzz/.instrumented/                         The instrumented assemblies, shared by the targets. Not committed.
 ```
 
-- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the `[FuzzSeed]` values of the target, so the fuzzer starts from the inputs that found bugs before. It prints the directories it looks for (see [Messages](#messages)). A regression that crashes again doesn't stop the run (see [Crashes](#crashes)).
+- `run` loads `Corpus/<Type.Method>/` and `Regressions/<Type.Method>/` as seeds, with the seeds of the target defined in code (`[FuzzSeed]`, `[FuzzSeedSource]`), so the fuzzer starts from the inputs that found bugs before. It prints the directories it looks for (see [Messages](#messages)). A regression that crashes again doesn't stop the run (see [Crashes](#crashes)).
 - `Type` is the simple name of the type, without its namespace (nor its declaring types): `Corpus/MyLib.ParserFuzzTargets.ParseHeader/` is not used. `run` and `list` warn about the subfolders of `Corpus/` and `Regressions/` that match no target.
 - The folder doesn't depend on how the target is given to `--target` (`ParseHeader`, `ParserFuzzTargets.ParseHeader` or `MyLib.ParserFuzzTargets.ParseHeader`) nor on its name (`[FuzzTarget("header")]`). Targets with the same method name in different types (`JsonTargets.Parse`, `XmlTargets.Parse`) have their own folders, but types with the same name in different namespaces (`A.Parsers.Parse`, `B.Parsers.Parse`) share them: `run` and `list` warn about it.
 - Hidden files and folders (starting with `.`) and the crash reports (`*.txt`) are not inputs.

@@ -23,6 +23,10 @@ public sealed class RegressionTests
     [FuzzRegressionTheory(typeof(SampleProvider), OneCasePerTarget = true)]
     public void AllTargets(FuzzRegressionCase c) => c.Run();
 
+    // All the targets of a type, whose methods are private
+    [FuzzRegressionTheory(typeof(SeedSourceTargets))]
+    public void PrivateTargets(FuzzRegressionCase c) => c.Run();
+
     [Fact]
     public void Cases_OfAProvider()
     {
@@ -125,10 +129,55 @@ public sealed class RegressionTests
     }
 
     [Fact]
-    public void InvalidProviderTarget_Fails()
+    public void Cases_OfSeedSources_AreNamed()
     {
-        var exception = Assert.Throws<Core.FuzzTargetException>(Assert.Single(GetTargetCases(typeof(FailingProvider), "invalid")).Run);
-        Assert.Contains("is not supported", exception.Message, StringComparison.Ordinal);
+        var cases = new FuzzRegressionTheoryAttribute(typeof(SeedSourceTargets)).GetCases();
+        Assert.Equal(
+        [
+            "csv-reader/[FuzzSeed] attribute",
+            "csv-reader/ReaderSeeds[0] simple",
+            "csv-reader/ReaderSeeds[1] unpaired surrogate",
+            "csv-writer/GetWriterSeeds[0] a",
+            "csv-writer/GetWriterSeeds[1] b",
+            "csv-writer/GetWriterSeeds[2] c",
+        ], cases.Select(c => c.ToString()));
+        Assert.Equal([(byte)',', (byte)'a', 0xED, 0xA0, 0x80], cases[2].GetInput());
+
+        // The method of a target
+        Assert.Equal(3, new FuzzRegressionTheoryAttribute(typeof(SeedSourceTargets), "Writer").GetCases().Count);
+        Assert.Empty(new FuzzRegressionTheoryAttribute(typeof(SeedSourceTargets)) { IncludeSeeds = false }.GetCases());
+
+        // The seeds are computed once, not for each test case, nor when they aren't used
+        foreach (var c in cases)
+        {
+            c.Run();
+        }
+
+        Assert.Equal(1, SeedSourceTargets.SeedReads);
+    }
+
+    [Fact]
+    public void ReintroducedBug_FoundByANamedSeed()
+    {
+        using var bugs = new ReintroducedBugs();
+        foreach (var outOfProcess in new[] { false, true })
+        {
+            var attribute = new FuzzRegressionTheoryAttribute(typeof(SeedSourceTargets), "Reader") { OneCasePerTarget = true, OutOfProcess = outOfProcess };
+            var exception = Assert.Throws<FuzzRegressionException>(Assert.Single(attribute.GetCases()).Run);
+            Assert.Contains("The input csv-reader/ReaderSeeds[1] unpaired surrogate crashes", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("Invalid text", exception.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void InvalidSeedSource_Fails()
+    {
+        var exception = Assert.Throws<Core.FuzzTargetException>(() => new FuzzRegressionTheoryAttribute(typeof(InvalidSeedSourceTargets)).GetCases());
+        Assert.Contains("InvalidSeedSourceTargets.DoesNotExist' of [FuzzSeedSource] on fuzz target", exception.Message, StringComparison.Ordinal);
+
+        // When the test runs, with one case per target: the discovery of the tests doesn't read the seeds
+        exception = Assert.Throws<Core.FuzzTargetException>(Assert.Single(GetTargetCases(typeof(InvalidSeedSourceTargets), name: null)).Run);
+        Assert.Contains("doesn't exist", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -281,6 +330,7 @@ public sealed class RegressionTests
             .. GetCases(nameof(SampleTargets.ParseNumber)),
             .. new FuzzRegressionTheoryAttribute(typeof(SampleProvider), "records").GetCases(),
             .. GetTargetCases(typeof(SampleProvider), "records"),
+            .. new FuzzRegressionTheoryAttribute(typeof(SeedSourceTargets), "Reader").GetCases(),
         ];
         foreach (var c in cases)
         {

@@ -58,6 +58,7 @@ internal static class Program
                 {
                     _ = FuzzTargetInvoker.Create(target);
                     _ = CustomMutator.Create(target);
+                    target.ValidateInputSources();
                 }
                 catch (FuzzTargetException ex)
                 {

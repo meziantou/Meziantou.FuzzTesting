@@ -81,7 +81,19 @@ internal sealed unsafe class AgentHost
             var stackSizeKB = _arguments.StackSizeKB > 0 ? _arguments.StackSizeKB : attribute.StackSizeKB > 0 ? attribute.StackSizeKB : DefaultStackSizeKB;
             var mallocLimitMB = _arguments.MallocLimitMB != 0 ? _arguments.MallocLimitMB : attribute.MallocLimitMB;
 
-            var info = FuzzTargetInfo.Create(invoker.Target, mutator);
+            FuzzTargetInfo info;
+            try
+            {
+                // Runs the code that computes the seeds and the dictionary
+                info = FuzzTargetInfo.Create(invoker.Target, mutator);
+            }
+            catch (Exception ex)
+            {
+                _protocol.WriteString(MessageType.Error, ex is FuzzTargetException ? ex.Message : ex.ToString());
+                WaitForRead(pipe);
+                return 2;
+            }
+
             if (_arguments.AddressSpaceLimitMB > 0)
             {
                 info.AgentMemoryLimitError = AddressSpaceLimit.TryApply(_arguments.AddressSpaceLimitMB * 1024 * 1024, reservedBytes: (long)stackSizeKB * 1024);

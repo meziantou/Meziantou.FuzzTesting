@@ -154,19 +154,25 @@ public sealed class LosslessUtf8EncodingTests
     [ThreadStatic]
     private static string[]? s_values;
 
-    private static void Run(Delegate method, byte[] data)
-        => FuzzTargetInvoker.Create(FuzzTargetDescriptor.FromDefinition(typeof(LosslessUtf8EncodingTests), new FuzzTargetDefinition("lossless", method))).InvokeAndWait(new FuzzInput(data));
+    [FuzzTarget]
+    private static void LosslessParameters(string a, [LosslessStrings] string b, [LosslessStrings] string c) => s_values = [a, b, c];
+
+    [FuzzTarget]
+    private static void LosslessCollection(string a, [LosslessStrings] string[] values) => s_values = [a, .. values];
+
+    private static void Run(string method, byte[] data)
+        => FuzzTargetInvoker.Create(FuzzTargetDiscovery.Find(typeof(LosslessUtf8EncodingTests).Assembly, method)).InvokeAndWait(new FuzzInput(data));
 
     private static void AssertValues(params int[][] expected) => Assert.Equal(expected, s_values!.Select(value => value.Select(c => (int)c).ToArray()));
 
     [Fact]
-    public void Attribute_OnAParameter()
+    public void Attribute_OnAParameter_OfAPrivateTarget()
     {
         byte[] data = [0xFF, (byte)'\\', 0, 0xFE, (byte)'\\', 0, 0xFD];
-        Run((string a, [LosslessStrings] string b, [LosslessStrings] string c) => s_values = [a, b, c], data);
+        Run(nameof(LosslessParameters), data);
         AssertValues([0xFFFD], [0xDCFE], [0xDCFD]);
 
-        Run((string a, [LosslessStrings] string[] values) => s_values = [a, .. values], data);
+        Run(nameof(LosslessCollection), data);
         AssertValues([0xFFFD], [0xDCFE], [0xDCFD]);
     }
 
@@ -179,14 +185,14 @@ public sealed class LosslessUtf8EncodingTests
         var type = assembly.DefineDynamicModule("LosslessStrings").DefineType("Targets", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
         var builder = type.DefineMethod("Target", MethodAttributes.Public | MethodAttributes.Static, typeof(string), [typeof(string), typeof(string)]);
         builder.DefineParameter(2, ParameterAttributes.None, "b").SetCustomAttribute(new CustomAttributeBuilder(typeof(LosslessStringsAttribute).GetConstructor([typeof(bool)])!, [false]));
+        builder.SetCustomAttribute(new CustomAttributeBuilder(typeof(FuzzTargetAttribute).GetConstructor([])!, []));
         var il = builder.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)])!);
         il.Emit(OpCodes.Ret);
 
-        var method = type.CreateType().GetMethod("Target")!.CreateDelegate<Func<string, string, string>>();
-        var invoker = FuzzTargetInvoker.Create(FuzzTargetDescriptor.FromDefinition(typeof(LosslessUtf8EncodingTests), new FuzzTargetDefinition("lossless", method)));
+        var invoker = FuzzTargetInvoker.Create(FuzzTargetDescriptor.FromMethod(type.CreateType().GetMethod("Target")!));
         Assert.Equal([0xDCFF, 0xFFFD], ((string)invoker.Invoke(new FuzzInput([0xFF, (byte)'\\', 0, 0xFE]))!).Select(c => (int)c));
     }
 }

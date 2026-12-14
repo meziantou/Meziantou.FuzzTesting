@@ -12,12 +12,7 @@ namespace Meziantou.FuzzTesting;
 /// {
 ///     [FuzzTargetProvider]
 ///     public static IEnumerable&lt;FuzzTargetDefinition&gt; Targets =>
-///     [
-///         new("csv-reader", ReadCsv) { Seeds = GetCsvSeeds(), Dictionary = ["\""u8.ToArray()] },
-///         .. MyFuzzTargets.All.Select(t => new FuzzTargetDefinition(t.Name, data => t.Run(data)) { Seeds = t.GetSeeds() }),
-///     ];
-///
-///     private static void ReadCsv(CsvDialect dialect, string text) => CsvReader.Read(text, dialect);
+///         MyFuzzTargets.All.Select(t => new FuzzTargetDefinition(t.Name, data => t.Run(data)) { Seeds = t.GetSeeds() });
 /// }
 /// </code>
 /// </example>

@@ -34,9 +34,9 @@ internal static class SymbolicExecution
         try
         {
             RegisterInputMemory(input, data);
-            var parameters = invoker.Target.Parameters;
-            var nodes = new int[parameters.Count];
-            for (var i = 0; i < parameters.Count; i++)
+            var parameters = invoker.Target.Method.GetParameters();
+            var nodes = new int[parameters.Length];
+            for (var i = 0; i < parameters.Length; i++)
             {
                 var (start, length) = reads[i].GetOffsetAndLength(input.Reads.Length);
                 if (length != 1)
@@ -58,9 +58,7 @@ internal static class SymbolicExecution
                 }
             }
 
-            // The arguments of an instance method (the lambda of a FuzzTargetDefinition) include the instance
-            var method = invoker.Target.Method;
-            Symbolic.SetArguments(nodes, Symbolic.GetMethodKey(method.Name, method.GetParameters().Length + (method.IsStatic ? 0 : 1)));
+            Symbolic.SetArguments(nodes, Symbolic.GetMethodKey(invoker.Target.Method.Name, parameters.Length));
             invoker.InvokeAndWait(arguments);
         }
         finally

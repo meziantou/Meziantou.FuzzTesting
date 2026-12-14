@@ -2,7 +2,7 @@
 
 Coverage-guided fuzzing for .NET.
 
-- Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from, or return a list of targets from a `[FuzzTargetProvider]`, with typed parameters too (for the projects that keep their targets in a list, e.g. to run them with libFuzzer too).
+- Write fuzz targets as `[FuzzTarget]` methods, with typed parameters (`int`, `string`, `byte[]`, enums, lists…) or a `FuzzInput` to read values from. Seeds and dictionaries can be computed by code (`[FuzzSeedSource]`, `[FuzzDictionary]`). For the targets generated from a list (e.g. to run them with libFuzzer too), a `[FuzzTargetProvider]` returns them at run time.
 - The code under test runs **out of process**: exceptions, stack overflows, out-of-memory, hangs, `Environment.FailFast` and access violations are reported as crashes, and fuzzing continues. Executions are handed over through shared memory, without a system call per execution, in batches: up to a million executions per second for a fast target. `--in-process` runs the target in the fuzzer process instead, when isolation matters less than speed.
 - Coverage comes from **IL rewriting** (System.Reflection.Metadata): edge coverage with hit counts, like AFL and libFuzzer, plus the transitions of the state variables (enum fields and locals, like SGFuzz), the values of the counters (`count++`, like IJON) and, with `--value-profile`, the distance of the comparison operands. Packages and assemblies of the shared framework (`--include System.Text.Json`) can be instrumented too.
 - **libFuzzer-style mutations**, plus mutations that know the structure of the input (the values the target read) or the lines and tokens of text inputs, and **custom mutators** (`IFuzzMutator`, like `LLVMFuzzerCustomMutator`/`CustomCrossOver`) for formats with signatures, compression or a grammar.
@@ -102,7 +102,7 @@ dotnet fuzz selftest
 
 ## Documentation
 
-- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, lossless strings, `FuzzInput`, targets defined at run time, limits, seeds, custom mutators, regression tests, tips.
+- [Writing fuzz targets](docs/writing-fuzz-targets.md): the attribute, typed parameters, lossless strings, `FuzzInput`, limits, seeds and dictionaries, targets defined at run time, custom mutators, regression tests, tips.
 - [Command-line reference](docs/cli.md): `list`, `run`, `repro`, `promote`, `minimize`, `cmin`, `coverage`, `selftest`, project layout.
 - [Continuous fuzzing with GitHub Actions](docs/continuous-fuzzing.md): a nightly workflow that resumes from the corpus of the previous run, stored as an artifact.
 - [Fuzz and fix with an agent](skills/fuzz-and-fix/SKILL.md): a Claude Code skill that runs the fuzzer in rounds and starts one fix session (own worktree and branch) per bug it finds. Copy `skills/fuzz-and-fix/` to `~/.claude/skills/` (all your projects) or `.claude/skills/` of a repository, then run `/fuzz-and-fix`.

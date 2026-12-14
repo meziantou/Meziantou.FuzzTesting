@@ -10,8 +10,8 @@ namespace Meziantou.FuzzTesting.Xunit;
 /// <summary>
 /// A theory that runs the inputs of one or several fuzz targets as test cases, one per input (or one per target, see
 /// <see cref="OneCasePerTarget"/>): the files of <c>Regressions/&lt;Type.Method&gt;/</c> and
-/// <c>Corpus/&lt;Type.Method&gt;/</c> (copied to the output by the package), and the <see cref="FuzzSeedAttribute"/> values or
-/// the <see cref="FuzzTargetDefinition.Seeds"/>. The test method takes a <see cref="FuzzRegressionCase"/> and calls
+/// <c>Corpus/&lt;Type.Method&gt;/</c> (copied to the output by the package), and the seeds defined in code
+/// (<see cref="FuzzSeedAttribute"/>, <see cref="FuzzSeedSourceAttribute"/>, <see cref="FuzzTargetDefinition.Seeds"/>). The test method takes a <see cref="FuzzRegressionCase"/> and calls
 /// <see cref="FuzzRegressionCase.Run"/>.
 /// </summary>
 /// <example>
@@ -21,8 +21,8 @@ namespace Meziantou.FuzzTesting.Xunit;
 ///     [FuzzRegressionTheory(typeof(ParserTargets), nameof(ParserTargets.Parse))]
 ///     public void Regressions(FuzzRegressionCase c) => c.Run();
 ///
-///     // All the targets of a [FuzzTargetProvider]
-///     [FuzzRegressionTheory(typeof(CsvTargets), nameof(CsvTargets.Targets), OneCasePerTarget = true)]
+///     // All the targets of a type, private methods included
+///     [FuzzRegressionTheory(typeof(CsvTargets), OneCasePerTarget = true)]
 ///     public void CsvRegressions(FuzzRegressionCase c) => c.Run();
 /// }
 /// </code>
@@ -71,7 +71,7 @@ public sealed class FuzzRegressionTheoryAttribute : TheoryAttribute, IDataAttrib
     /// <summary>Run the inputs of <see cref="CorpusDirectory"/>. Default: <see langword="true"/>.</summary>
     public bool IncludeCorpus { get; set; } = true;
 
-    /// <summary>Run the <see cref="FuzzSeedAttribute"/> values, or the <see cref="FuzzTargetDefinition.Seeds"/> of the targets of a provider. Default: <see langword="true"/>.</summary>
+    /// <summary>Run the seeds defined in code: <see cref="FuzzSeedAttribute"/>, <see cref="FuzzSeedSourceAttribute"/>, and the <see cref="FuzzTargetDefinition.Seeds"/> of the targets of a provider. Default: <see langword="true"/>.</summary>
     public bool IncludeSeeds { get; set; } = true;
 
     /// <summary>

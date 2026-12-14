@@ -30,8 +30,10 @@ public sealed class CliTests : IDisposable
         // The targets of a provider
         Assert.Contains("Samples.Targets.ProviderTargets.provided-header(ReadOnlySpan<byte>)", output, StringComparison.Ordinal);
 
-        Assert.Contains("Samples.Targets.ProviderTargets.typed-record(bool, byte, string)", output, StringComparison.Ordinal);
-        Assert.Contains("Samples.Targets.ProviderTargets.typed-equations(byte, string)", output, StringComparison.Ordinal);
+        Assert.Contains("typed-record: Samples.Targets.TypedTargets.ReadRecord(bool, byte, string)", output, StringComparison.Ordinal);
+
+        // The code that computes its seeds throws, but doesn't run
+        Assert.Contains("throwing-seed-source: Samples.Targets.TypedTargets.ThrowingSeedSource(string)", output, StringComparison.Ordinal);
 
         // Its value provider writes to the standard output when it is created: the list is still valid
         Assert.Contains("Samples.Targets.CrashTargets.NoisyProvider(int)", output, StringComparison.Ordinal);
@@ -65,7 +67,7 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task TypedProviderTarget_Run_ThenRepro()
+    public async Task PrivateTypedTarget_WithSeedSourceAndDictionary_Run_ThenRepro()
     {
         var outputDirectory = _directory.GetPath("output");
         var (exitCode, output, _) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "typed-record", "--output", outputDirectory, "--runs", "2000000", "--seed", "1");
@@ -74,10 +76,18 @@ public sealed class CliTests : IDisposable
 
         var crash = Assert.Single(Directory.GetFiles(Path.Combine(outputDirectory, "crashes"), "exception-*"), f => !f.EndsWith(".txt", StringComparison.Ordinal));
         AssertNoFuzzerFrames(File.ReadAllText(crash + ".txt"));
-        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "ProviderTargets.typed-record", crash);
+        (exitCode, output, _) = await RunAsync("repro", "--assembly", _directory.SamplesPath, "--target", "TypedTargets.ReadRecord", crash);
         Assert.Equal(CliApplication.ExitCrash, exitCode);
-        Assert.Contains("at Samples.Targets.ProviderTargets.ReadRecord(", output, StringComparison.Ordinal);
+        Assert.Contains("at Samples.Targets.TypedTargets.ReadRecord(", output, StringComparison.Ordinal);
         AssertNoFuzzerFrames(output);
+    }
+
+    [Fact]
+    public async Task ThrowingSeedSource_IsAnError()
+    {
+        var (exitCode, _, error) = await RunAsync("run", "--assembly", _directory.SamplesPath, "--target", "throwing-seed-source", "--output", _directory.GetPath("output"), "--runs", "10");
+        Assert.Equal(CliApplication.ExitError, exitCode);
+        Assert.Contains("The member 'Samples.Targets.TypedTargets.GetThrowingSeeds' of [FuzzSeedSource] on fuzz target 'Samples.Targets.TypedTargets.ThrowingSeedSource' threw: System.InvalidOperationException: Cannot compute the seeds", error, StringComparison.Ordinal);
     }
 
     [Fact]

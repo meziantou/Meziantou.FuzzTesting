@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace Meziantou.FuzzTesting.Xunit.Tests;
 
@@ -15,14 +16,16 @@ public static class SampleProvider
     [
         new("records", ReadRecords) { Seeds = [[0, .. "x,y\n"u8], [1, 0xFF, 0xFE]] },
         new("nested", SampleTargets.ParseNested) { IgnoredExceptions = [typeof(FormatException)], StackSizeKB = 256, MaxLength = 32 * 1024 },
-        new("no-inputs", (string text) => { }),
+        new("no-inputs", _ => { }),
     ];
 
     [FuzzTargetProvider]
-    private static List<FuzzTargetDefinition> GetLargeTargets() => [new("many-seeds", (int value, string text) => { }) { Seeds = GetManySeeds() }];
+    private static List<FuzzTargetDefinition> GetLargeTargets() => [new("many-seeds", _ => { }) { Seeds = GetManySeeds() }];
 
-    private static void ReadRecords(bool strict, string text)
+    private static void ReadRecords(ReadOnlySpan<byte> data)
     {
+        var text = Encoding.UTF8.GetString(data.IsEmpty ? data : data[1..]);
+
         // Fixed bug: an assertion failed, and the caller ignored the exception
         try
         {
@@ -52,14 +55,14 @@ public static class FailingProvider
     [FuzzTargetProvider]
     public static IEnumerable<FuzzTargetDefinition> Targets =>
     [
-        new("too-long", (string text) => { }) { MaxLength = 4, Seeds = ["1234"u8.ToArray(), "12345"u8.ToArray()] },
-        new("too-long-default", (string text) => { }) { Seeds = [new byte[4096], new byte[4097]] },
+        new("too-long", _ => { }) { MaxLength = 4, Seeds = ["1234"u8.ToArray(), "12345"u8.ToArray()] },
+        new("too-long-default", _ => { }) { Seeds = [new byte[4096], new byte[4097]] },
         new("assertions", CheckTwice) { Seeds = [[0], [1], [2], [3]] },
-        new("invalid", (object value) => { }) { Seeds = [[0]] },
     ];
 
-    private static void CheckTwice(byte value)
+    private static void CheckTwice(ReadOnlySpan<byte> data)
     {
+        var value = data[0];
         Trace.Assert(value != 1, "value is 1");
         try
         {

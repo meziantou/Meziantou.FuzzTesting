@@ -47,6 +47,46 @@ public static class CrashTargets
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static int Recurse(int value) => Recurse(value + 1) + 1;
 
+    /// <summary>
+    /// A stack overflow on a machine whose exception handling uses more stack. The size of the registers Windows saves on
+    /// the stack depends on the CPU: an exception handler that runs before the one of the runtime uses 16 KB instead.
+    /// </summary>
+    [FuzzTarget]
+    public static unsafe void StackOverflowWithLargeHandler(int depth)
+    {
+        if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            throw new PlatformNotSupportedException();
+
+        // Machine code: a managed handler can't run, as the overflow is in managed code
+        ReadOnlySpan<byte> code =
+        [
+            0x48, 0x8B, 0x01,                                     // mov rax, [rcx] (EXCEPTION_POINTERS.ExceptionRecord)
+            0x81, 0x38, 0xFD, 0x00, 0x00, 0xC0,                   // cmp dword ptr [rax], STATUS_STACK_OVERFLOW
+            0x75, 0x24,                                           // jne end
+            0x48, 0x83, 0x8C, 0x24, 0x00, 0xF0, 0xFF, 0xFF, 0x00, // or qword ptr [rsp - 4096], 0
+            0x48, 0x83, 0x8C, 0x24, 0x00, 0xE0, 0xFF, 0xFF, 0x00, // or qword ptr [rsp - 8192], 0
+            0x48, 0x83, 0x8C, 0x24, 0x00, 0xD0, 0xFF, 0xFF, 0x00, // or qword ptr [rsp - 12288], 0
+            0x48, 0x83, 0x8C, 0x24, 0x00, 0xC0, 0xFF, 0xFF, 0x00, // or qword ptr [rsp - 16384], 0
+            0x31, 0xC0,                                           // end: xor eax, eax (EXCEPTION_CONTINUE_SEARCH)
+            0xC3,                                                 // ret
+        ];
+
+        const uint MemCommitAndReserve = 0x3000;
+        const uint PageExecuteReadWrite = 0x40;
+        var handler = VirtualAlloc(null, (nuint)code.Length, MemCommitAndReserve, PageExecuteReadWrite);
+        code.CopyTo(new Span<byte>(handler, code.Length));
+        _ = AddVectoredExceptionHandler(first: 1, handler);
+        Recurse(depth);
+    }
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern unsafe void* VirtualAlloc(void* address, nuint size, uint allocationType, uint protection);
+
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern unsafe void* AddVectoredExceptionHandler(uint first, void* handler);
+
     [FuzzTarget]
     public static void MutualRecursion(int depth) => Ping(depth);
 

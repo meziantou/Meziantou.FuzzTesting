@@ -92,10 +92,7 @@ internal sealed unsafe class AgentHost
 
             // Run the target on a thread with a known stack size: stack overflows happen at a known depth
             var exitCode = 0;
-            var thread = new Thread(() => exitCode = RunLoop(invoker, mutator, memory, mallocLimitMB > 0 ? mallocLimitMB * 1024 * 1024 : long.MaxValue), maxStackSize: stackSizeKB * 1024)
-            {
-                Name = "Fuzz target",
-            };
+            var thread = TargetThread.Create(() => exitCode = RunLoop(invoker, mutator, memory, mallocLimitMB > 0 ? mallocLimitMB * 1024 * 1024 : long.MaxValue), stackSizeKB);
 
             thread.Start();
             thread.Join();

@@ -36,7 +36,7 @@ public abstract class TargetToolOptions
     /// </summary>
     public string? InstrumentationCacheDirectory { get; init; }
 
-    internal AgentProcessOptions CreateAgentOptions(string targetAssemblyPath, string? workDirectory, int maxInputLength, int blockTraceSize = 0) => new()
+    internal AgentProcessOptions CreateAgentOptions(string targetAssemblyPath, string? workDirectory, int maxInputLength, int blockTraceSize = 0, int agentCount = 1, Action<string>? log = null) => new()
     {
         TargetAssemblyPath = targetAssemblyPath,
         TargetName = TargetName,
@@ -48,7 +48,8 @@ public abstract class TargetToolOptions
         MallocLimitMB = MallocLimitMB,
         StackSizeKB = StackSizeKB,
         BlockTraceSize = blockTraceSize,
-        Log = Log,
+        SpinWaitMicroseconds = AgentProcessOptions.GetDefaultSpinWaitMicroseconds(agentCount),
+        Log = log ?? Log,
     };
 
     internal string GetTargetAssemblyPath()

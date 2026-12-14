@@ -188,5 +188,5 @@ With `-j N`, N engines run in the same process, each with its own agent, random 
 ## Tools
 
 - `minimize` runs the crashing input with chunks removed (from half the input down to single bytes), then with bytes replaced by simpler ones, and keeps a change when the crash has the same kind and hash.
-- `cmin` runs every input, then takes the inputs from the smallest to the largest, keeping those that add a feature.
+- `cmin` runs every input, on several agents in parallel, then takes the inputs from the smallest to the largest, keeping those that add a feature.
 - `coverage` instruments the target with the block trace (one bit per block, set by `Coverage.HitTraced`), runs the inputs, and maps the blocks to source lines with the `*.fuzzmap.json` files.

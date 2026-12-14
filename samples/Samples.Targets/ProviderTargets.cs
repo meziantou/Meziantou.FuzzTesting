@@ -27,7 +27,14 @@ public static class ProviderTargets
     [FuzzTargetProvider]
     public static IEnumerable<FuzzTargetDefinition> TypedTargets =>
     [
-        new("typed-record", ReadRecord) { Seeds = [[0, 1, .. "a,b"u8]], MaxLength = 256 },
+        new("typed-record", ReadRecord)
+        {
+            Seeds = [[0, 1, .. "a,b"u8]],
+
+            // No coverage leads to the bytes of a surrogate: without this entry, finding the bug is a matter of luck
+            Dictionary = [LosslessUtf8Encoding.Instance.GetBytes("\uD800")],
+            MaxLength = 256,
+        },
         new("typed-equations", (byte mode, string text) =>
         {
             // Like FuzzingTargets.StringEquations, with the text decoded before the target runs

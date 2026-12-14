@@ -27,39 +27,23 @@ public static class FuzzTargetDiscovery
         var result = new List<FuzzTargetDescriptor>();
         foreach (var type in types)
         {
-            if (type is null)
-                continue;
-
-            foreach (var method in type.GetMethods(AllMethods))
+            if (type is not null)
             {
-                var attribute = method.GetCustomAttribute<FuzzTargetAttribute>();
-                if (attribute is not null)
-                {
-                    result.Add(new FuzzTargetDescriptor(method, attribute));
-                }
-
-                if (method.IsDefined(typeof(FuzzTargetProviderAttribute)))
-                {
-                    if (!method.IsStatic || method.GetParameters().Length > 0 || method.ContainsGenericParameters)
-                        throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{method.Name}' must be a static method without parameters.");
-
-                    AddProvidedTargets(result, type, method.Name, method.ReturnType, () => method.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null));
-                }
-            }
-
-            foreach (var property in type.GetProperties(AllMethods))
-            {
-                if (!property.IsDefined(typeof(FuzzTargetProviderAttribute)))
-                    continue;
-
-                var getter = property.GetMethod;
-                if (getter is null || !getter.IsStatic || property.GetIndexParameters().Length > 0)
-                    throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{property.Name}' must be a static property with a getter.");
-
-                AddProvidedTargets(result, type, property.Name, property.PropertyType, () => getter.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null));
+                AddTargets(result, type);
             }
         }
 
+        result.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName));
+        return result;
+    }
+
+    /// <summary>Lists the targets declared by <paramref name="type"/>: its methods marked with <see cref="FuzzTargetAttribute"/>, and the targets returned by its providers.</summary>
+    /// <exception cref="FuzzTargetException">A provider is not a static member returning targets, or it threw.</exception>
+    public static IReadOnlyList<FuzzTargetDescriptor> Discover(Type type)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        var result = new List<FuzzTargetDescriptor>();
+        AddTargets(result, type);
         result.Sort((a, b) => string.CompareOrdinal(a.FullName, b.FullName));
         return result;
     }
@@ -92,6 +76,38 @@ public static class FuzzTargetDiscovery
         };
     }
 
+    private static void AddTargets(List<FuzzTargetDescriptor> result, Type type)
+    {
+        foreach (var method in type.GetMethods(AllMethods))
+        {
+            var attribute = method.GetCustomAttribute<FuzzTargetAttribute>();
+            if (attribute is not null)
+            {
+                result.Add(new FuzzTargetDescriptor(method, attribute));
+            }
+
+            if (method.IsDefined(typeof(FuzzTargetProviderAttribute)))
+            {
+                if (!method.IsStatic || method.GetParameters().Length > 0 || method.ContainsGenericParameters)
+                    throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{method.Name}' must be a static method without parameters.");
+
+                AddProvidedTargets(result, type, method.Name, method.ReturnType, () => method.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null));
+            }
+        }
+
+        foreach (var property in type.GetProperties(AllMethods))
+        {
+            if (!property.IsDefined(typeof(FuzzTargetProviderAttribute)))
+                continue;
+
+            var getter = property.GetMethod;
+            if (getter is null || !getter.IsStatic || property.GetIndexParameters().Length > 0)
+                throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{property.Name}' must be a static property with a getter.");
+
+            AddProvidedTargets(result, type, property.Name, property.PropertyType, () => getter.Invoke(obj: null, BindingFlags.DoNotWrapExceptions, binder: null, parameters: null, culture: null));
+        }
+    }
+
     private static void AddProvidedTargets(List<FuzzTargetDescriptor> result, Type type, string memberName, Type returnType, Func<object?> getTargets)
     {
         if (!typeof(IEnumerable<FuzzTargetDefinition>).IsAssignableFrom(returnType))
@@ -106,7 +122,7 @@ public static class FuzzTargetDiscovery
                 if (definition is null)
                     throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' returned null.");
 
-                var target = new FuzzTargetDescriptor(type, definition);
+                var target = new FuzzTargetDescriptor(type, definition) { ProviderName = memberName };
                 if (result.Exists(other => string.Equals(other.FullName, target.FullName, StringComparison.Ordinal)))
                     throw new FuzzTargetException($"The fuzz target provider '{type.FullName}.{memberName}' returned the target '{definition.Name}', but '{type.FullName}' already has a target with this name.");
 

@@ -397,6 +397,22 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     }
 
     [Fact]
+    public void StringReadLayout_LosslessString()
+    {
+        // "a", 0xFF (invalid: one char), U+D800 as 3 bytes (1 char), "😀" (4 bytes: 2 chars), a truncated sequence (2 chars), "b"
+        byte[] data = [(byte)'a', 0xFF, 0xED, 0xA0, 0x80, 0xF0, 0x9F, 0x98, 0x80, 0xE2, 0x82, (byte)'b'];
+        var input = new FuzzInput(data, trackReads: true);
+        var text = input.ReadRemainingString(LosslessUtf8Encoding.Instance);
+        var read = Assert.Single(input.Reads.ToArray());
+        Assert.Equal(FuzzInputReadKind.RemainingString, read.Kind);
+
+        var layout = StringReadLayout.Decode(data, read);
+        Assert.Equal("a\uDCFF\uD800😀\uDCE2\uDC82b".ToCharArray(), text.ToCharArray());
+        Assert.Equal(text.ToCharArray(), layout.Text.ToCharArray());
+        Assert.Equal(new[] { 0, 1, -1, -1, -1, 9, 10, 11 }, layout.ByteIndexes);
+    }
+
+    [Fact]
     public void StringReadLayout_UnescapesBackslashes()
     {
         // ReadString: "\\" is one backslash, "\" followed by another byte ends the string

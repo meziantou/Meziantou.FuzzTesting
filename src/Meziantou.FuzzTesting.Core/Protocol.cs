@@ -167,10 +167,13 @@ public sealed class FuzzTargetInfo
     /// <summary>Why the target can't be fuzzed (unsupported parameter...), when listing targets.</summary>
     public string? Error { get; set; }
 
-    /// <summary>The inputs given with <see cref="FuzzSeedAttribute"/> or <see cref="FuzzTargetDefinition.Seeds"/> (not when the targets are listed).</summary>
+    /// <summary>The inputs given with <see cref="FuzzSeedAttribute"/>, <see cref="FuzzSeedSourceAttribute"/> or <see cref="FuzzTargetDefinition.Seeds"/> (not when the targets are listed).</summary>
     public byte[][] Seeds { get; set; } = [];
 
-    /// <summary>The tokens of <see cref="FuzzTargetDefinition.Dictionary"/> (not when the targets are listed).</summary>
+    /// <summary>The name of each of the <see cref="Seeds"/> (<see cref="FuzzTargetSeed.DisplayName"/>).</summary>
+    public string[] SeedNames { get; set; } = [];
+
+    /// <summary>The tokens of <see cref="FuzzDictionaryAttribute"/> or <see cref="FuzzTargetDefinition.Dictionary"/> (not when the targets are listed).</summary>
     public byte[][] Dictionary { get; set; } = [];
 
     /// <summary>The type of the custom mutator (<see cref="FuzzMutatorAttribute"/>), if any.</summary>
@@ -210,6 +213,7 @@ public sealed class FuzzTargetInfo
             StackSizeKB = attribute.StackSizeKB,
             IgnoredExceptions = attribute.IgnoredExceptions?.Select(t => t.FullName ?? t.Name).ToArray() ?? [],
             Seeds = includeInputs ? [.. target.Seeds.Select(s => s.Data)] : [],
+            SeedNames = includeInputs ? [.. target.Seeds.Select(s => s.DisplayName)] : [],
             Dictionary = includeInputs ? [.. target.Dictionary] : [],
             ProcessId = Environment.ProcessId,
             RuntimeVersion = Environment.Version.ToString(),

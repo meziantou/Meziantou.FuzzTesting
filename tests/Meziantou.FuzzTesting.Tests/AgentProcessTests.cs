@@ -343,6 +343,51 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
         Assert.Equal(ExecutionStatus.Success, agent.Run([255]).Status);
     }
 
+    [Theory]
+    [InlineData(nameof(CrashTargets.SwallowedAssert))]
+    [InlineData(nameof(CrashTargets.SwallowedAssertOnAnotherThread))]
+    public void Run_SwallowedAssert_IsACrash(string target)
+    {
+        using var agent = Start(target);
+        Assert.Equal(ExecutionStatus.Success, agent.Run([0]).Status);
+
+        string? hash = null;
+        for (var i = 0; i < 5; i++)
+        {
+            var crash = agent.Run([1]).Crash!;
+            Assert.Equal(CrashKind.Exception, crash.Kind);
+            Assert.Equal("Meziantou.FuzzTesting.Agent.DebugAssertException", crash.ExceptionType);
+            Assert.Contains("value must not be 1 or 2", crash.Message, StringComparison.Ordinal);
+
+            // The stack of the assertion, down to the code of the target
+            Assert.Contains("Samples.Targets.CrashTargets.Check", crash.Frames);
+            Assert.Contains("Samples.Targets.CrashTargets.TryCheck", crash.Frames);
+            Assert.Contains(crash.Frames, frame => frame.Contains(target, StringComparison.Ordinal));
+            Assert.DoesNotContain("AgentHost", crash.StackTrace, StringComparison.Ordinal);
+            hash ??= crash.Hash;
+            Assert.Equal(hash, crash.Hash);
+
+            // Not reported again by the next execution
+            Assert.Equal(ExecutionStatus.Success, agent.Run([0]).Status);
+        }
+    }
+
+    [Fact]
+    public void Run_SwallowedAssert_IsReportedInsteadOfTheNextException()
+    {
+        using var agent = Start(nameof(CrashTargets.SwallowedAssert));
+        Assert.Equal("Meziantou.FuzzTesting.Agent.DebugAssertException", agent.Run([2]).Crash!.ExceptionType);
+    }
+
+    [Fact]
+    public void Run_AssertAfterTheEndOfTheExecution_IsNotReportedByTheNextOne()
+    {
+        using var agent = Start(nameof(CrashTargets.AssertAfterTheEnd));
+        Assert.Equal(ExecutionStatus.Success, agent.Run([1]).Status);
+        Assert.Equal(ExecutionStatus.Success, agent.Run([0]).Status);
+        Assert.Equal(ExecutionStatus.Success, agent.Run([0]).Status);
+    }
+
     [Fact]
     public void Run_Timeout_KillsAndRestarts()
     {

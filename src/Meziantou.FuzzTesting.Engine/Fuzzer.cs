@@ -621,7 +621,7 @@ public sealed class Fuzzer : IDisposable
         {
             if (TargetInfo.Seeds.Length > 0)
             {
-                _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seeds: seeds of the target ([FuzzSeed] or FuzzTargetDefinition.Seeds, {TargetInfo.Seeds.Length} input(s))"));
+                _log(string.Create(CultureInfo.InvariantCulture, $"INFO: Seeds: seeds of the target ([FuzzSeed], [FuzzSeedSource] or FuzzTargetDefinition.Seeds, {TargetInfo.Seeds.Length} input(s))"));
             }
 
             CheckProjectLayout(projectDirectory, folderName);
@@ -634,7 +634,7 @@ public sealed class Fuzzer : IDisposable
             .DistinctBy(file => file.Path, StringComparer.Ordinal)
             .Select(file => (Name: Path.GetFileName(file.Path), Length: TryGetSeedLength(file) ?? -1, File: (SeedFile?)file, Data: (byte[]?)null))
             .Where(seed => seed.Length >= 0)
-            .Concat(TargetInfo.Seeds.Select((data, index) => (Name: "[FuzzSeed] " + index.ToString(CultureInfo.InvariantCulture), Length: (long)data.Length, File: (SeedFile?)null, Data: (byte[]?)data)))
+            .Concat(TargetInfo.Seeds.Select((data, index) => (Name: TargetInfo.SeedNames[index], Length: (long)data.Length, File: (SeedFile?)null, Data: (byte[]?)data)))
             .OrderBy(seed => seed.File is { IsRegression: true } ? 0 : 1)
             .ThenBy(seed => seed.Length)
             .ThenBy(seed => seed.Name, StringComparer.Ordinal)

@@ -92,6 +92,46 @@ public sealed class FuzzerTests : IDisposable
     }
 
     [Fact]
+    public void SeedSourceAndDictionary_AreLoaded()
+    {
+        var result = Fuzzer.Run(CreateOptions("typed-record"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        var crash = Assert.Single(result.Crashes).Crash;
+        Assert.Equal("Unpaired surrogate", crash.Message);
+        Assert.Equal("Samples.Targets.TypedTargets.ReadRecord", crash.Frames[0]);
+        Assert.Contains(_log, line => line.Contains("Max length: 256", StringComparison.Ordinal));
+        Assert.Contains(_log, line => line.Contains("INFO: Seeds: seeds of the target", StringComparison.Ordinal) && line.Contains("2 input(s)", StringComparison.Ordinal));
+        Assert.Equal(2, result.Stats.ManualDictionarySize);
+    }
+
+    [Fact]
+    public void SeedSource_OfAnotherType_IsNamedInTheLog()
+    {
+        var dictionary = Path.Combine(_directory, "tokens.dict");
+        File.WriteAllText(dictionary, "\"\\xFF\\xFE\"\n\"from the file\"\n");
+        var options = CreateOptions("seed-source");
+        options.DictionaryFiles.Add(dictionary);
+        var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+
+        Assert.Equal("Found the computed seed", Assert.Single(result.Crashes).Crash.Message);
+        Assert.Contains(_log, line => line.Contains("the seed Seeds[1] the bug", StringComparison.Ordinal));
+
+        // FF FE, "," and U+D800 from two [FuzzDictionary], and the new token of the file
+        Assert.Equal(4, result.Stats.ManualDictionarySize);
+    }
+
+    [Fact]
+    public void TypedStringParameter_Equations_AreFound_WithConcolicExecution()
+    {
+        // The byte and the characters of the string parameter are symbolic.
+        var result = Fuzzer.Run(CreateConcolicOptions(concolic: true, "typed-equations", maxExecutions: 100_000), TestContext.Current.CancellationToken);
+        Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+        Assert.Equal("Solved the equations", Assert.Single(result.Crashes).Crash.Message);
+        Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+    }
+
+    [Fact]
     public void ProviderTarget_IgnoredExceptions_AreNotCrashes()
     {
         var result = Fuzzer.Run(CreateOptions("provided-ignored", maxExecutions: 5_000), TestContext.Current.CancellationToken);

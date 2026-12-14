@@ -10,7 +10,7 @@ The progress of the fuzzer is its corpus: the inputs that reached new code. `dot
 2. Fuzz for a fixed time with `--max-time`, with this corpus and state in the output directory.
 3. Minimize the corpus with `cmin`, so it doesn't grow forever, and upload it with the state as an artifact for the next run, even when a crash was found.
 
-The seed inputs of the project (`Corpus/<Type.Method>/`, `Regressions/<Type.Method>/` and the `[FuzzSeed]` values) are always loaded too: they come from the repository, not from the artifact.
+The seed inputs of the project (`Corpus/<Type.Method>/`, `Regressions/<Type.Method>/` and the seeds defined in code) are always loaded too: they come from the repository, not from the artifact.
 
 The state matters most for the length: without it, `lim` restarts at the size of the largest corpus input, often much shorter than the limit reached before (`cmin` and the smaller inputs with the same coverage remove the large ones), and it takes minutes to grow back on a slow target. What is not kept between runs: the statistics, the number of times each corpus entry was chosen and the inputs it found (for its weight), the success rates of the mutators and the random seed. They are rebuilt quickly from the corpus.
 

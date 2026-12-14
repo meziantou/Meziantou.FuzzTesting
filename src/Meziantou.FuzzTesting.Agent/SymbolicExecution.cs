@@ -48,6 +48,10 @@ internal static class SymbolicExecution
                 {
                     Symbolic.RegisterInputBytes(bytes, start);
                 }
+                else if (arguments[i] is string text && read.Kind is FuzzInputReadKind.String or FuzzInputReadKind.RemainingString)
+                {
+                    Symbolic.RegisterInputString(text, start);
+                }
                 else if (TryGetStackWidth(type, out var stackWidth) && TryGetIntegerType(read.Kind, out var width, out var signed))
                 {
                     nodes[i] = Symbolic.CreateInputValue(start, width, signed, stackWidth);

@@ -17,7 +17,7 @@ public static class SampleTargets
     [FuzzSeed("-17", Name = "negative")]
     public static void ParseNumber(string text) => NumberParser.Parse(text);
 
-    [FuzzTarget(IgnoredExceptions = [typeof(FormatException)], StackSizeKB = 256)]
+    [FuzzTarget(IgnoredExceptions = [typeof(FormatException)], StackSizeKB = 256, MaxLength = 32 * 1024)]
     public static void ParseNested(ReadOnlySpan<byte> data) => ParseGroup(data, 0, depth: 0);
 
     /// <summary>

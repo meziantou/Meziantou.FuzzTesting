@@ -252,6 +252,7 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
         control->RequestSequence++;
         Exception? exception = null;
         var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
+        var assertions = AssertionScope.Start();
         var start = Stopwatch.GetTimestamp();
         Volatile.Write(ref _deadline, start + _timeoutTicks);
         try
@@ -268,6 +269,11 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
         {
             // The watchdog reported the timeout and is ending the process
             Thread.Sleep(System.Threading.Timeout.Infinite);
+        }
+
+        if (exception is not OutOfMemoryException)
+        {
+            exception = assertions.GetReportedException(_invoker.Target, exception);
         }
 
         var allocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
@@ -306,6 +312,7 @@ public sealed unsafe class InProcessExecutor : IFuzzExecutor
         AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
         Trace.Listeners.Clear();
         Trace.Listeners.AddRange(_previousTraceListeners);
+        AssertionScope.End();
         FuzzRuntime.Detach();
         _memory.Dispose();
 

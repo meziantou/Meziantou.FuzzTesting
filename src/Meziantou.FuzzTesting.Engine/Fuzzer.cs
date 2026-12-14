@@ -389,7 +389,7 @@ public sealed class Fuzzer : IDisposable
         // The target runs on the thread of the loop: give it the stack size of the target, like the agent does
         FuzzerResult? result = null;
         ExceptionDispatchInfo? exception = null;
-        var thread = new Thread(() =>
+        var thread = TargetThread.Create(() =>
         {
             try
             {
@@ -399,10 +399,7 @@ public sealed class Fuzzer : IDisposable
             {
                 exception = ExceptionDispatchInfo.Capture(ex);
             }
-        }, maxStackSize: inProcess.StackSizeKB * 1024)
-        {
-            Name = "Fuzz target",
-        };
+        }, inProcess.StackSizeKB);
 
         thread.Start();
         thread.Join();

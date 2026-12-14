@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
@@ -418,6 +419,25 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
 
         Assert.Equal(ExecutionStatus.Crash, agent.Run([3, 0, 0, 0]).Status);
         Assert.Equal(3, agent.ProcessStartCount);
+    }
+
+    [Theory]
+    [InlineData(256)]
+    [InlineData(1024)]
+    public void Run_StackOverflow_ExceptionHandlingNeedsMoreStack(int stackSizeKB)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64, "The target needs Windows x64");
+
+        using var agent = AgentProcess.Start(new AgentProcessOptions
+        {
+            TargetAssemblyPath = SamplesPath,
+            TargetName = "CrashTargets." + nameof(CrashTargets.StackOverflowWithLargeHandler),
+            StackSizeKB = stackSizeKB,
+        });
+        var result = agent.Run([1, 0, 0, 0]);
+        Assert.Equal(CrashKind.StackOverflow, result.Crash!.Kind);
+        Assert.Contains("Samples.Targets.CrashTargets.Recurse (recursive)", result.Crash.Frames);
+        Assert.Contains("Samples.Targets.CrashTargets.StackOverflowWithLargeHandler", result.Crash.Frames);
     }
 
     [Fact]

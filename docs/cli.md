@@ -248,7 +248,7 @@ Selects a minimal set of inputs with the same coverage as all the inputs, like l
 dotnet fuzz cmin -t ParseHeader .fuzz/ParserFuzzTargets.ParseHeader/corpus other-corpus -o merged-corpus
 ```
 
-The output directory is required and must not be one of the inputs. `-v` lists the instrumented assemblies.
+The output directory is required and must not be one of the inputs. The inputs run in parallel, on one agent per core by default: use `--jobs 1` (`-j`) when the target can't run several times at once (e.g. it uses a fixed port or file), or a lower number to use less memory. The number of agents doesn't change the selection when the coverage of the target only depends on the input. `-v` lists the instrumented assemblies.
 
 ## `coverage`
 

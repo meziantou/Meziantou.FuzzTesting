@@ -128,6 +128,24 @@ public sealed class ToolsTests : IDisposable
     }
 
     [Fact]
+    public void CorpusMinimizer_ParallelJobsSelectTheSameInputs()
+    {
+        // With duplicates, and inputs that crash ("FUZZ")
+        var values = Enumerable.Range(0, 60).Select(i => (i % 6) switch { 0 => "F" + i, 1 => "FU" + i, 2 => "FUZ" + i, 3 => "FUZZ" + (i % 4), 4 => "abcd" + i, _ => "FUxy" }).ToArray();
+        var corpus = WriteInputs("corpus", values);
+        var sequential = Run(jobs: 1);
+        var parallel = Run(jobs: 4);
+
+        Assert.True(sequential.CrashCount > 1);
+        Assert.Equal(sequential.CrashCount, parallel.CrashCount);
+        Assert.Equal(sequential.InputCount, parallel.InputCount);
+        Assert.Equal(sequential.FeatureCount, parallel.FeatureCount);
+        Assert.Equal(sequential.SelectedFiles.Select(Path.GetFileName), parallel.SelectedFiles.Select(Path.GetFileName));
+
+        CorpusMinimizerResult Run(int jobs) => CorpusMinimizer.Run(new CorpusMinimizerOptions { TargetAssemblyPath = _targetPath, TargetName = "MagicBytes", Inputs = [corpus], OutputDirectory = Path.Combine(_directory, "merged" + jobs), Jobs = jobs, Log = Log }, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public void Coverage_ReportsCoveredBlocksAndLines()
     {
         var inputs = WriteInputs("corpus", "abcd", "Fxyz");

@@ -525,10 +525,12 @@ internal sealed class CliApplication
     {
         var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories (e.g. corpus directories to merge).", Arity = ArgumentArity.OneOrMore };
         var output = new Option<string>("--output", "-o") { Description = "The directory where the selected inputs are written. It must not be one of the inputs.", Required = true };
+        var jobs = new Option<int>("--jobs", "-j") { Description = "Number of agents running the inputs in parallel (default: 0, one per core).", DefaultValueFactory = _ => 0 };
         var command = new Command("cmin", "Select a minimal set of inputs with the same coverage (corpus minimization or merge).");
         AddTargetSourceOptions(command);
         command.Options.Add(_target);
         command.Options.Add(output);
+        command.Options.Add(jobs);
         command.Options.Add(_include);
         command.Options.Add(_exclude);
         command.Options.Add(_verbose);
@@ -537,6 +539,10 @@ internal sealed class CliApplication
 
         command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
         {
+            var jobCount = parseResult.GetValue(jobs);
+            if (jobCount < 0)
+                throw new CliException("--jobs must be 0 (one agent per core) or more.");
+
             var outputDirectory = Path.GetFullPath(parseResult.GetValue(output)!);
             var inputPaths = parseResult.GetValue(inputs) ?? [];
             if (inputPaths.Any(i => string.Equals(Path.GetFullPath(i).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), outputDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)))
@@ -549,6 +555,7 @@ internal sealed class CliApplication
                 TargetName = parseResult.GetValue(_target),
                 Inputs = inputPaths,
                 OutputDirectory = outputDirectory,
+                Jobs = jobCount == 0 ? Environment.ProcessorCount : jobCount,
                 Instrumentation = CreateInstrumentationOptions(parseResult, instrumentComparisons: false),
                 InstrumentationCacheDirectory = GetInstrumentationCacheDirectory(parseResult, outputDirectory: null),
                 Verbose = parseResult.GetValue(_verbose),

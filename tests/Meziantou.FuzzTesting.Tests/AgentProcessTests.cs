@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using Meziantou.FuzzTesting.Core;
@@ -29,6 +30,26 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
             Timeout = timeout,
             RecycleMemoryThreshold = recycleThreshold,
         });
+    }
+
+    [Fact]
+    public void Pipe_AgentWritesAndClosesBeforeTheConnectionIsAccepted_MessageIsRead()
+    {
+        // The agent connects, writes its error and exits before the engine accepts the connection: the message must still
+        // be read (on macOS, applying buffer sizes to the accepted socket failed once the peer was closed)
+        var pipeName = "mzfz-test-" + Guid.NewGuid().ToString("N")[..10];
+        using var server = AgentProcess.CreatePipe(pipeName);
+        using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
+        {
+            client.Connect(TimeSpan.FromSeconds(10));
+            new ProtocolStream(client).WriteString(MessageType.Error, "target not found");
+        }
+
+        server.WaitForConnection();
+        var message = new ProtocolStream(server).Read();
+        Assert.NotNull(message);
+        Assert.Equal(MessageType.Error, message.Value.Type);
+        Assert.Equal("target not found", message.Value.GetString());
     }
 
     [Fact]

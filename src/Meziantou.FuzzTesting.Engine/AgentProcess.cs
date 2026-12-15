@@ -551,13 +551,7 @@ public sealed class AgentProcess : IFuzzExecutor
         ResetControl();
         _coverageDirty = true;
         var pipeName = "mzfz-" + Guid.NewGuid().ToString("N")[..20];
-        // Synchronous pipe: the reads and writes of each execution are blocking calls. With an asynchronous pipe, a
-        // synchronous read waits for a completion dispatched by the thread pool, and stalls for seconds (reported as a
-        // timeout) when the thread pool is busy, e.g. with parallel workers or tests.
-        // The buffers matter on Windows: without them, a write blocks until the other side reads. A wake can be sent to a
-        // side that doesn't read it (see ExecutionControl): the agent would be blocked on the wake, and the engine on the
-        // exit message, forever.
-        _pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None, PipeBufferSize, PipeBufferSize);
+        _pipe = CreatePipe(pipeName);
 
         var startInfo = new ProcessStartInfo(DotNetHost.Path)
         {
@@ -660,6 +654,22 @@ public sealed class AgentProcess : IFuzzExecutor
         throw new InvalidOperationException((timedOut ? "The agent did not start in time." : "The agent exited before loading the target.") + Environment.NewLine + GetOutput());
     }
 
+    internal static NamedPipeServerStream CreatePipe(string pipeName)
+    {
+        // Synchronous pipe: the reads and writes of each execution are blocking calls. With an asynchronous pipe, a
+        // synchronous read waits for a completion dispatched by the thread pool, and stalls for seconds (reported as a
+        // timeout) when the thread pool is busy, e.g. with parallel workers or tests.
+        // The buffers matter on Windows: without them, a write blocks until the other side reads. A wake can be sent to a
+        // side that doesn't read it (see ExecutionControl): the agent would be blocked on the wake, and the engine on the
+        // exit message, forever.
+        // Not on Unix, where the pipe is a socket that always has kernel buffers: there, WaitForConnection applies the
+        // sizes to the accepted socket, and macOS rejects it (EINVAL) once the agent has closed its end. An agent that
+        // writes its error (the target is not found) and exits before the connection is accepted would be reported as
+        // exiting without a message.
+        var bufferSize = OperatingSystem.IsWindows() ? PipeBufferSize : 0;
+        return new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.None, bufferSize, bufferSize);
+    }
+
     /// <summary>
     /// Waits for the agent to connect to the pipe, on a dedicated thread (not the thread pool, which may be busy).
     /// Returns <see langword="false"/> if the agent exited first (or was killed by the startup timeout).
@@ -709,8 +719,10 @@ public sealed class AgentProcess : IFuzzExecutor
                 }
 
                 // The agent may have connected, written its message (the target is not found) and exited before this
-                // loop saw the connection: the message is still in the pipe. A read of our own connection finds nothing.
-                return done.Wait(1000) && connected;
+                // loop saw the connection: the message is still in the pipe. Its connection is accepted before ours
+                // (queued first), so the wait returns quickly; the bound is generous for a loaded machine, where the
+                // thread may not have run yet.
+                return done.Wait(TimeSpan.FromSeconds(10)) && connected;
             }
         }
 

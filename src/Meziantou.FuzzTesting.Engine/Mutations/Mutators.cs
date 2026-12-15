@@ -31,9 +31,21 @@ public static class Mutators
 
     /// <summary>
     /// <see cref="Default"/>, without the text mutators when the environment variable <c>MEZIANTOU_FUZZ_TEXT</c> is
-    /// <c>off</c> (to measure them with the benchmark).
+    /// <c>off</c>, and without <see cref="UnicodeMutator"/> when <c>MEZIANTOU_FUZZ_UNICODE</c> is <c>off</c> (to measure them
+    /// with the benchmark).
     /// </summary>
-    internal static IReadOnlyList<IMutator> ForFuzzing => Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_TEXT") == "off" ? [.. Default.Where(m => !IsTextMutator(m))] : Default;
+    internal static IReadOnlyList<IMutator> ForFuzzing
+    {
+        get
+        {
+            var withoutText = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_TEXT") == "off";
+            var withoutUnicode = Environment.GetEnvironmentVariable("MEZIANTOU_FUZZ_UNICODE") == "off";
+            if (!withoutText && !withoutUnicode)
+                return Default;
+
+            return [.. Default.Where(m => !(withoutText && IsTextMutator(m)) && !(withoutUnicode && m is UnicodeMutator))];
+        }
+    }
 
     public static IReadOnlyList<IMutator> Default { get; } =
     [
@@ -55,6 +67,7 @@ public static class Mutators
         new DictionaryMutator("CmpDict", c => c.CmpDictionary),
         new DictionaryMutator("PersAutoDict", c => c.PersistentAutoDictionary),
         new TypedFieldMutator(),
+        new UnicodeMutator(),
     ];
 
     internal static int Insert(Span<byte> data, int size, int maxSize, int index, ReadOnlySpan<byte> bytes)
@@ -372,6 +385,12 @@ public sealed class DictionaryMutator : IMutator
 /// </summary>
 public sealed class TypedFieldMutator : IMutator
 {
+    /// <summary>Values of a <c>char</c> that the code handling text often gets wrong, tried in addition to <see cref="Mutators.InterestingValues"/>.</summary>
+    internal static readonly char[] InterestingChars =
+    [
+        '\0', '\x7F', '\x80', '\xFF', '\u0130', '\u2028', '\uD800', '\uDBFF', '\uDC00', '\uDFFF', '\uFEFF', '\uFFFD', '\uFFFE', '\uFFFF',
+    ];
+
     public string Name => "TypedField";
 
     public int Mutate(Span<byte> data, int size, int maxSize, MutationContext context)
@@ -404,7 +423,15 @@ public sealed class TypedFieldMutator : IMutator
                     buffer.Clear();
                     field.CopyTo(buffer);
                     var value = BinaryPrimitives.ReadInt64LittleEndian(buffer);
-                    value = context.NextBool() ? Mutators.InterestingValues[context.Next(Mutators.InterestingValues.Length)] : value + context.Next(33) - 16;
+                    if (read.Kind == FuzzInputReadKind.Char && context.Next(3) == 0)
+                    {
+                        value = InterestingChars[context.Next(InterestingChars.Length)];
+                    }
+                    else
+                    {
+                        value = context.NextBool() ? Mutators.InterestingValues[context.Next(Mutators.InterestingValues.Length)] : value + context.Next(33) - 16;
+                    }
+
                     BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
                     buffer[..field.Length].CopyTo(field);
                     return size;
@@ -495,5 +522,115 @@ public sealed class TypedFieldMutator : IMutator
         }
 
         return [.. result];
+    }
+}
+
+/// <summary>
+/// Inserts a character that the code handling text often gets wrong (see <see cref="EdgeCases"/>) between two characters
+/// of a string read by the target (read log). A mutator of its own, so the mutator scheduling stops choosing it when it
+/// finds nothing: a target that only looks up keywords doesn't lose the mutations that find them.
+/// </summary>
+public sealed class UnicodeMutator : IMutator
+{
+    /// <summary>
+    /// Characters that the code handling text often gets wrong, encoded in UTF-8. Byte mutations rarely produce one: most
+    /// are several bytes, and no coverage leads to them when the code doesn't compare them (a missing check is the bug).
+    /// </summary>
+    internal static readonly byte[][] EdgeCases =
+    [
+        "\0"u8.ToArray(),
+        "\uFEFF"u8.ToArray(),      // Byte order mark, zero width no-break space
+        "\uFFFD"u8.ToArray(),      // Replacement character
+        "\uFFFE"u8.ToArray(),      // Noncharacters
+        "\uFFFF"u8.ToArray(),
+        "\U0001F600"u8.ToArray(),  // Surrogate pair
+        "\U0010FFFF"u8.ToArray(),  // Last code point
+        "\u200B"u8.ToArray(),      // Zero width space
+        "\u202E"u8.ToArray(),      // Right-to-left override
+        "\u2028"u8.ToArray(),      // Line separator
+        "\u0085"u8.ToArray(),      // Next line
+        "\u00A0"u8.ToArray(),      // No-break space
+        "\u0301"u8.ToArray(),      // Combining acute accent
+        "\u0130"u8.ToArray(),      // İ: its lowercase is "i" in the Turkish culture, one byte shorter in UTF-8
+        "\u00DF"u8.ToArray(),      // ß: its full uppercase is "SS", two characters
+        "\uFB03"u8.ToArray(),      // ﬃ: its full uppercase is "FFI", three characters
+
+        // The strings decoded with LosslessUtf8Encoding only: UTF-8 decodes them to U+FFFD
+        [0xED, 0xA0, 0x80],         // U+D800, unpaired high surrogate
+        [0xED, 0xAF, 0xBF],         // U+DBFF
+        [0xED, 0xB0, 0x80],         // U+DC00, unpaired low surrogate
+        [0xED, 0xBF, 0xBF],         // U+DFFF
+        [0xED, 0xB0, 0x80, 0xED, 0xA0, 0x80], // Low then high surrogate: a pair in the wrong order
+        [0xC0, 0x80],               // Overlong NUL: U+DCC0 U+DC80
+    ];
+
+    /// <summary>The number of <see cref="EdgeCases"/> that are valid UTF-8, first.</summary>
+    internal const int ValidEdgeCaseCount = 16;
+
+    public string Name => "Unicode";
+
+    public int Mutate(Span<byte> data, int size, int maxSize, MutationContext context)
+    {
+        var reads = context.ReadLog;
+        if (!context.IsReadLogValid || reads is null)
+            return -1;
+
+        // A string read, chosen uniformly (reservoir sampling)
+        var count = 0;
+        FuzzInputRead chosen = default;
+        foreach (var read in reads)
+        {
+            if (read.Kind is FuzzInputReadKind.String or FuzzInputReadKind.RemainingString && read.Offset + read.Length <= size && context.Next(++count) == 0)
+            {
+                chosen = read;
+            }
+        }
+
+        return count == 0 ? -1 : Insert(data, size, maxSize, chosen, context);
+    }
+
+    /// <summary>
+    /// Inserts one of <see cref="EdgeCases"/> between two characters of a string read: not in a UTF-8 sequence, an
+    /// escaped backslash or after the terminator. The surrogates only in the strings decoded with <see cref="LosslessUtf8Encoding"/>.
+    /// </summary>
+    internal static int Insert(Span<byte> data, int size, int maxSize, FuzzInputRead read, MutationContext context)
+    {
+        if (read.Offset > size)
+            return -1;
+
+        var value = EdgeCases[context.Next(read.IsLosslessString ? EdgeCases.Length : ValidEdgeCaseCount)];
+        var field = data.Slice(read.Offset, Math.Min(read.Length, size - read.Offset));
+
+        // Pick a character boundary uniformly (reservoir sampling)
+        var boundaries = 0;
+        var chosen = 0;
+        var i = 0;
+        while (true)
+        {
+            if (i >= field.Length || (field[i] & 0xC0) != 0x80)
+            {
+                if (context.Next(++boundaries) == 0)
+                {
+                    chosen = i;
+                }
+            }
+
+            if (i >= field.Length)
+                break;
+
+            if (read.Kind == FuzzInputReadKind.String && field[i] == (byte)'\\' && i + 1 < field.Length)
+            {
+                if (field[i + 1] != (byte)'\\')
+                    break; // The terminator
+
+                i += 2;
+                continue;
+            }
+
+            i++;
+        }
+
+        context.LastDictionaryWord = value;
+        return Mutators.Insert(data, size, maxSize, read.Offset + chosen, value);
     }
 }

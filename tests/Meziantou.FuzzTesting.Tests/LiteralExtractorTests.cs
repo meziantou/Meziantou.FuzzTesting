@@ -25,6 +25,14 @@ public sealed class LiteralExtractorTests
         Assert.All(literals, literal => Assert.InRange(Encoding.UTF8.GetByteCount(literal), 1, LiteralExtractor.MaxLiteralLength));
     }
 
+
+    [Fact]
+    public void Extract_UnpairedSurrogate_IsEncodedLosslessly()
+    {
+        // TypedTargets has the token "\uD800": UTF-8 would give U+FFFD
+        var literals = LiteralExtractor.Extract(typeof(TypedTargets).Assembly.Location);
+        Assert.Contains(literals, literal => literal.AsSpan().SequenceEqual(new byte[] { 0xED, 0xA0, 0x80 }));
+    }
     [Theory]
     [InlineData("admin", true)]
     [InlineData("=", true)]

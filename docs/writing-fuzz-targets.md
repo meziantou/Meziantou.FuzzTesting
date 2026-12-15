@@ -113,6 +113,7 @@ public static void Parse(ParserOptions options, [LosslessStrings] string text) =
 - `[assembly: LosslessStrings]` applies to the parameters of all the targets of the assembly. `[LosslessStrings(false)]` on a parameter restores the default decoding.
 - The reads of `FuzzInput` don't depend on the attribute, give them the encoding: `input.ReadRemainingString(LosslessUtf8Encoding.Instance)`, `input.ReadString(encoding: LosslessUtf8Encoding.Instance)`.
 - `LosslessUtf8Encoding.Instance.GetBytes(text)` writes a seed for a text with unpaired surrogates; `GetString(bytes)` decodes it.
+- The fuzzer encodes the unpaired surrogates of the string literals and of the operands of the string comparisons the same way, so a comparison with `"\uD800"` can be solved, and inserts unpaired surrogates in the lossless strings (see `Unicode` in [How it works](how-it-works.md#mutations)). Code that handles text from callers it doesn't trust should be fuzzed with `[assembly: LosslessStrings]`.
 
 ### FuzzInput
 

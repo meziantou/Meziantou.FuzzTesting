@@ -358,6 +358,77 @@ public sealed class MutatorTests
         }
     }
 
+
+    [Fact]
+    public void Unicode_EdgeCases_ValidUtf8First()
+    {
+        var cases = UnicodeMutator.EdgeCases;
+        Assert.All(cases.Take(UnicodeMutator.ValidEdgeCaseCount), value => Assert.True(System.Text.Unicode.Utf8.IsValid(value)));
+        Assert.All(cases.Skip(UnicodeMutator.ValidEdgeCaseCount), value => Assert.False(System.Text.Unicode.Utf8.IsValid(value)));
+        Assert.All(cases, value => Assert.DoesNotContain((byte)'\\', value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Unicode_InsertsBetweenCharactersOfVariableLengthString(bool lossless)
+    {
+        // "aé\\b", the terminator, then an int
+        byte[] input = [(byte)'a', 0xC3, 0xA9, (byte)'\\', (byte)'\\', (byte)'b', (byte)'\\', 0, 42, 0, 0, 0];
+        var read = new FuzzInputRead(0, 8, FuzzInputReadKind.String, Minimum: lossless ? 1 : 0);
+        var encoding = lossless ? LosslessUtf8Encoding.Instance : null;
+        var inserted = new HashSet<string>(StringComparer.Ordinal);
+        for (var seed = 0; seed < 500; seed++)
+        {
+            var data = new byte[64];
+            input.CopyTo(data, 0);
+            var context = new MutationContext(new Random(seed));
+            var size = UnicodeMutator.Insert(data, input.Length, data.Length, read, context);
+            Assert.True(size > input.Length);
+
+            // The characters of the string are kept, with one more value between two of them, and the int after it
+            var fuzzInput = new FuzzInput(data[..size]);
+            var text = fuzzInput.ReadString(encoding: encoding);
+            Assert.Equal(42, fuzzInput.ReadInt32());
+            var value = (encoding ?? System.Text.Encoding.UTF8).GetString(context.LastDictionaryWord!);
+            var index = text.IndexOf(value, StringComparison.Ordinal);
+            Assert.True(index >= 0, text);
+            Assert.Equal("a\u00E9\\b", text.Remove(index, value.Length));
+            inserted.Add(value);
+        }
+
+        // The surrogates only in the strings decoded with LosslessUtf8Encoding
+        Assert.Equal(lossless, inserted.Contains("\uD800"));
+        Assert.Contains("\0", inserted);
+    }
+    [Fact]
+    public void Unicode_OnlyStringReads()
+    {
+        // No string read: not applicable
+        var context = new MutationContext(new Random(1))
+        {
+            ReadLog = [new FuzzInputRead(0, 4, FuzzInputReadKind.Int32), new FuzzInputRead(4, 4, FuzzInputReadKind.RemainingBytes)],
+            IsReadLogValid = true,
+        };
+        Assert.Equal(-1, new UnicodeMutator().Mutate(new byte[16], 8, 16, context));
+
+        // The bytes before the string read are kept
+        context.ReadLog = [new FuzzInputRead(0, 4, FuzzInputReadKind.Int32), new FuzzInputRead(4, 4, FuzzInputReadKind.RemainingString)];
+        for (var seed = 0; seed < 50; seed++)
+        {
+            context = new MutationContext(new Random(seed)) { ReadLog = context.ReadLog, IsReadLogValid = true };
+            var data = new byte[16];
+            new byte[] { 1, 2, 3, 4, (byte)'a', (byte)'b', (byte)'c', (byte)'d' }.CopyTo(data, 0);
+            var size = new UnicodeMutator().Mutate(data, 8, 16, context);
+            Assert.True(size > 8);
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, data[..4]);
+        }
+
+        // Without a valid read log
+        context.IsReadLogValid = false;
+        Assert.Equal(-1, new UnicodeMutator().Mutate(new byte[16], 8, 16, context));
+    }
+
     [Fact]
     public void EncodeVariableLength_RoundTrips()
     {

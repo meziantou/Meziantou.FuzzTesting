@@ -9,7 +9,9 @@ namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 /// <summary>
 /// Input-to-state correspondence (RedQueen): when an operand of a comparison comes from the input, replacing it by
 /// the other operand makes the comparison go the other way. Operands are searched in the input (little/big endian,
-/// ASCII decimal, raw bytes) and at the offsets of the values read by the target (read log).
+/// ASCII decimal, raw bytes) and at the offsets of the values read by the target (read log). An integer operand is also
+/// searched in the characters of the strings read by the target, and replaced by the encoding of the other one: a
+/// character that is not ASCII is several bytes of UTF-8 (or of <see cref="LosslessUtf8Encoding"/> for a surrogate).
 /// </summary>
 public static class InputToState
 {
@@ -88,6 +90,7 @@ public static class InputToState
         private readonly int _maxSize;
         private readonly int _maxCandidates;
         private readonly HashSet<ulong> _hashes = [];
+        private readonly Dictionary<int, StringReadLayout> _layouts = [];
 
         public Generator(byte[] input, IReadOnlyList<FuzzInputRead> reads, int maxSize, int maxCandidates)
         {
@@ -125,6 +128,8 @@ public static class InputToState
 
             // ASCII decimal
             ReplaceAll(Encoding.ASCII.GetBytes(from.ToString(CultureInfo.InvariantCulture)), Encoding.ASCII.GetBytes(to.ToString(CultureInfo.InvariantCulture)));
+
+            AddCharacter(from, to);
 
             // Values read by the target, including values read past the end of the input (zeros)
             foreach (var read in _reads)
@@ -178,6 +183,48 @@ public static class InputToState
                     var value = isString && read.Kind is FuzzInputReadKind.String or FuzzInputReadKind.VariableLengthBytes ? TypedFieldMutator.EncodeVariableLength(to, terminate: true) : to;
                     Splice(read.Offset, 0, value);
                     Splice(read.Offset, 0, [.. terminator, .. value]);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The characters equal to <paramref name="from"/> in the strings read by the target are replaced by the bytes of
+        /// <paramref name="to"/>: a comparison with a character that is not ASCII (<c>c == 'é'</c>) needs several bytes, which
+        /// the replacement of one byte can't give.
+        /// </summary>
+        private void AddCharacter(long from, long to)
+        {
+            if (from is < 0 or > char.MaxValue || to is < 0 or > char.MaxValue || from == to)
+                return;
+
+            for (var readIndex = 0; readIndex < _reads.Count && !IsFull; readIndex++)
+            {
+                var read = _reads[readIndex];
+                if (read.Kind is not (FuzzInputReadKind.String or FuzzInputReadKind.RemainingString) || read.Length == 0 || read.Offset >= _input.Length)
+                    continue;
+
+                var replacement = ConcolicExplorer.EncodeCharacter((char)to, read);
+                if (replacement is null)
+                    continue;
+
+                if (!_layouts.TryGetValue(readIndex, out var layout))
+                {
+                    layout = StringReadLayout.Decode(_input, read);
+                    _layouts[readIndex] = layout;
+                }
+
+                var occurrences = 0;
+                for (var i = 0; i < layout.Text.Length && occurrences < MaxOccurrences; i++)
+                {
+                    var (start, length) = layout.ByteRanges[i];
+
+                    // Not half of a surrogate pair: its bytes are those of the pair
+                    var isPair = i + 1 < layout.ByteRanges.Length && layout.ByteRanges[i + 1].Start < 0;
+                    if (layout.Text[i] != from || start < 0 || isPair)
+                        continue;
+
+                    Splice(read.Offset + start, length, replacement);
+                    occurrences++;
                 }
             }
         }

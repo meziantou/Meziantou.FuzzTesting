@@ -37,6 +37,7 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     {
         // The agent connects, writes its error and exits before the engine accepts the connection: the message must still
         // be read (on macOS, applying buffer sizes to the accepted socket failed once the peer was closed)
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows, the data of a client that closes before the connection is accepted is lost: the agent waits for the engine to read its message instead (see AgentHost.WaitForRead)");
         var pipeName = "mzfz-test-" + Guid.NewGuid().ToString("N")[..10];
         using var server = AgentProcess.CreatePipe(pipeName);
         using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))

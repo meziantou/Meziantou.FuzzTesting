@@ -47,8 +47,12 @@ public sealed class ConcolicTrace
 /// <param name="ReadIndex">The read of the input the variable comes from.</param>
 /// <param name="ByteIndex">For a byte of a byte array read or an ASCII character of a string read, the index of the byte in the read; otherwise -1 (the integer value of the read).</param>
 /// <param name="DigitCount">For a number parsed from the text of the read, the number of its digits from <paramref name="ByteIndex"/>.</param>
+/// <param name="ByteCount">
+/// For a character of a string read that is decoded from several bytes (a UTF-8 sequence, an escaped backslash...), their number
+/// from <paramref name="ByteIndex"/>: the variable is the character (16 bits), written back with as many bytes as it needs.
+/// </param>
 [StructLayout(LayoutKind.Auto)]
-public readonly record struct ConcolicVariable(int ReadIndex, int ByteIndex, int DigitCount = 0);
+public readonly record struct ConcolicVariable(int ReadIndex, int ByteIndex, int DigitCount = 0, int ByteCount = 0);
 
 /// <summary>A branch outcome to reach: a solver problem (the path to the branch and the negated branch).</summary>
 public sealed class ConcolicTarget
@@ -196,7 +200,7 @@ public sealed class ConcolicExplorer
 
         var bytes = input.ToArray();
         var values = new Dictionary<int, long>();
-        var numbers = new List<(int Offset, int Length, string Text)>();
+        var splices = new List<(int Offset, int Length, byte[] Bytes, int ReadIndex)>();
         foreach (var (id, value) in model)
         {
             if (!target.Variables.TryGetValue(id, out var variable) || (uint)variable.ReadIndex >= (uint)reads.Count)
@@ -216,7 +220,17 @@ public sealed class ConcolicExplorer
                 if (offset + variable.DigitCount > bytes.Length || (text.Length != variable.DigitCount && read.Kind != FuzzInputReadKind.RemainingString))
                     return null;
 
-                numbers.Add((offset, variable.DigitCount, text));
+                splices.Add((offset, variable.DigitCount, Encoding.ASCII.GetBytes(text), variable.ReadIndex));
+            }
+            else if (variable.ByteCount > 0)
+            {
+                // A character decoded from several bytes: its new encoding replaces them
+                var offset = read.Offset + variable.ByteIndex;
+                var encoded = EncodeCharacter((char)value, read);
+                if (encoded is null || variable.ByteIndex + variable.ByteCount > read.Length || offset + variable.ByteCount > bytes.Length)
+                    return null;
+
+                splices.Add((offset, variable.ByteCount, encoded, variable.ReadIndex));
             }
             else if (variable.ByteIndex >= 0)
             {
@@ -237,14 +251,37 @@ public sealed class ConcolicExplorer
             }
         }
 
-        // From the end: a number of another length moves the bytes after it, in the remaining string (the last read, so the
-        // integer fields re-encoded below don't move)
-        foreach (var (offset, length, text) in numbers.OrderByDescending(number => number.Offset))
+        // From the end: a number or a character of another length moves the bytes after it. The integer fields re-encoded
+        // below must not move: only those before it can change
+        var lastValue = values.Count == 0 ? -1 : values.Keys.Max();
+        foreach (var (offset, length, replacement, readIndex) in splices.OrderByDescending(splice => splice.Offset))
         {
-            bytes = [.. bytes.AsSpan(0, offset), .. Encoding.ASCII.GetBytes(text), .. bytes.AsSpan(offset + length)];
+            if (replacement.Length != length && readIndex < lastValue)
+                return null;
+
+            bytes = [.. bytes.AsSpan(0, offset), .. replacement, .. bytes.AsSpan(offset + length)];
         }
 
         return values.Count == 0 ? bytes : InputFields.Apply(bytes, reads, values);
+    }
+
+    /// <summary>The bytes of a character in a string read, or <see langword="null"/> for a surrogate the decoding of the read can't give.</summary>
+    internal static byte[]? EncodeCharacter(char value, FuzzInputRead read)
+    {
+        byte[] bytes;
+        if (char.IsSurrogate(value))
+        {
+            if (!read.IsLosslessString)
+                return null;
+
+            bytes = LosslessUtf8Encoding.Instance.GetBytes(value.ToString());
+        }
+        else
+        {
+            bytes = Encoding.UTF8.GetBytes(value.ToString());
+        }
+
+        return read.Kind == FuzzInputReadKind.String ? Mutations.TypedFieldMutator.EncodeVariableLength(bytes, terminate: false) : bytes;
     }
 
     private static IEnumerable<int> GetOtherOutcomes(SymbolicBranch branch)
@@ -584,7 +621,8 @@ public sealed class ConcolicExplorer
         }
 
         // Character Left of a string read, whose value is Right: a 7-bit variable for the byte it comes from (so that the solution is ASCII,
-        // one byte per character), or its value when it doesn't come from one byte (multi-byte UTF-8 sequence, escaped backslash...)
+        // one byte per character), a 16-bit variable for the bytes it comes from (multi-byte UTF-8 sequence, escaped backslash...), or its
+        // value for half of a surrogate pair
         private SolverExpression CreateCharacter(SymbolicNode node, int readIndex, FuzzInputRead read)
         {
             var value = SolverExpression.Constant(unchecked((ulong)node.Right) & BitVector.Mask(node.Width), node.Width);
@@ -595,8 +633,20 @@ public sealed class ConcolicExplorer
             }
 
             var index = node.Left;
-            if (index >= layout.Text.Length || layout.Text[index] != node.Right || layout.ByteIndexes[index] < 0)
+            if (index >= layout.Text.Length || layout.Text[index] != node.Right)
                 return value;
+
+            if (layout.ByteIndexes[index] < 0)
+            {
+                var (start, length) = layout.ByteRanges[index];
+                var isPair = index + 1 < layout.ByteRanges.Length && layout.ByteRanges[index + 1].Start < 0;
+                if (start < 0 || isPair || node.Width < 16)
+                    return value;
+
+                var character = new ConcolicVariable(readIndex, start, ByteCount: length);
+                var characterId = GetOrAddVariable(character, () => new SolverVariable(0, 16) { CurrentValue = layout.Text[index], Name = $"read{readIndex}[{start}..{start + length}]" });
+                return SolverExpression.Variable(characterId, 16).Resize(node.Width, signed: false);
+            }
 
             var byteIndex = layout.ByteIndexes[index];
             var source = new ConcolicVariable(readIndex, byteIndex);

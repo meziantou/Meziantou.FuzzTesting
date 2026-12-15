@@ -443,11 +443,38 @@ public static unsafe partial class CmpLog
             return;
         }
 
-        var status = Utf8.FromUtf16(operand, new Span<byte>(destination, CmpLogEntry.MaxOperandLength), out _, out var bytesWritten, replaceInvalidSequences: true, isFinalBlock: true);
-        length = (byte)bytesWritten;
-        if (status == System.Buffers.OperationStatus.DestinationTooSmall)
+        // UTF-8, except that an unpaired surrogate is three bytes (WTF-8), like LosslessUtf8Encoding: a target that decodes
+        // its strings with it gets the surrogate, instead of U+FFFD
+        var output = new Span<byte>(destination, CmpLogEntry.MaxOperandLength);
+        var chars = operand.AsSpan();
+        var written = 0;
+        while (true)
         {
-            flags |= truncatedFlag;
+            var status = Utf8.FromUtf16(chars, output[written..], out var charsRead, out var bytesWritten, replaceInvalidSequences: false, isFinalBlock: true);
+            written += bytesWritten;
+            if (status == System.Buffers.OperationStatus.DestinationTooSmall)
+            {
+                flags |= truncatedFlag;
+                break;
+            }
+
+            if (status != System.Buffers.OperationStatus.InvalidData)
+                break;
+
+            if (output.Length - written < 3)
+            {
+                flags |= truncatedFlag;
+                break;
+            }
+
+            var surrogate = chars[charsRead];
+            output[written] = 0xED;
+            output[written + 1] = (byte)(0x80 | ((surrogate >> 6) & 0x3F));
+            output[written + 2] = (byte)(0x80 | (surrogate & 0x3F));
+            written += 3;
+            chars = chars[(charsRead + 1)..];
         }
+
+        length = (byte)written;
     }
 }

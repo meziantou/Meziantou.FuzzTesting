@@ -239,6 +239,8 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     [Theory]
     [InlineData(new byte[] { (byte)'a', (byte)'b', (byte)':', (byte)'c', (byte)'d' })]
     [InlineData(new byte[] { 0xFF, 0xFF, (byte)':', (byte)'c', (byte)'d', 0xC3, 0xA9 })] // Invalid UTF-8 bytes (one U+FFFD each), and "é" (2 bytes, not symbolic)
+    [InlineData(new byte[] { 0xC3, 0xA9, (byte)'b', (byte)':', (byte)'c', (byte)'d' })] // key[0] is "é" (2 bytes): written back as one byte
+    [InlineData(new byte[] { 0xC3, 0x83, (byte)'b', (byte)':', 0x1E, (byte)'d' })] // key[0] + value[0] == 'k' + 'v' already, with "Ã" (2 bytes) for key[0]
     public void Explore_StringCharacters(byte[] seed)
     {
         var original = typeof(SymbolicSamples).GetMethod(nameof(SymbolicSamples.Strings))!;
@@ -426,6 +428,16 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         Assert.Equal(new[] { 0, -1, 3 }, layout.ByteIndexes);
     }
 
+
+    [Fact]
+    public void StringReadLayout_ByteRanges()
+    {
+        // ReadString: "a", "\\" (escaped: 2 bytes), "é" (2 bytes), "😀" (4 bytes: 2 chars), then the terminator
+        byte[] data = [(byte)'a', (byte)'\\', (byte)'\\', 0xC3, 0xA9, 0xF0, 0x9F, 0x98, 0x80, (byte)'\\', 0];
+        var layout = StringReadLayout.Decode(data, new FuzzInputRead(0, data.Length, FuzzInputReadKind.String));
+        Assert.Equal("a\\\u00E9\U0001F600", layout.Text);
+        Assert.Equal(new (int, int)[] { (0, 1), (1, 2), (3, 2), (5, 4), (-1, 0) }, layout.ByteRanges);
+    }
     [Fact]
     public void ApplyModel_WritesIntegerAndBytes()
     {
@@ -452,6 +464,51 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         var target = CreateTarget(problem, new Dictionary<int, ConcolicVariable> { [0] = new(0, -1) });
         var result = ConcolicExplorer.ApplyModel([1], reads, target, new Dictionary<int, ulong> { [0] = 0x01020304 });
         Assert.Equal(new byte[] { 4, 3, 2, 1 }, result);
+    }
+
+    [Theory]
+    [InlineData('p', new byte[] { (byte)'a', (byte)'p', (byte)'b' })]
+    [InlineData('\u00FC', new byte[] { (byte)'a', 0xC3, 0xBC, (byte)'b' })]
+    [InlineData('\u20AC', new byte[] { (byte)'a', 0xE2, 0x82, 0xAC, (byte)'b' })]
+    [InlineData('\uD800', null)] // UTF-8 decodes no bytes to an unpaired surrogate
+    public void ApplyModel_MultiByteCharacter_IsWrittenWithTheBytesItNeeds(char value, byte[]? expected)
+    {
+        // "aéb": é is the bytes 1 and 2
+        var reads = new[] { new FuzzInputRead(0, 4, FuzzInputReadKind.RemainingString) };
+        var problem = new SolverProblem();
+        problem.Variables.Add(new SolverVariable(0, 16));
+        var target = CreateTarget(problem, new Dictionary<int, ConcolicVariable> { [0] = new(0, 1, ByteCount: 2) });
+        var result = ConcolicExplorer.ApplyModel([(byte)'a', 0xC3, 0xA9, (byte)'b'], reads, target, new Dictionary<int, ulong> { [0] = value });
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void ApplyModel_MultiByteCharacter_LosslessSurrogate()
+    {
+        var reads = new[] { new FuzzInputRead(0, 2, FuzzInputReadKind.RemainingString, Minimum: 1) };
+        var problem = new SolverProblem();
+        problem.Variables.Add(new SolverVariable(0, 16));
+        var target = CreateTarget(problem, new Dictionary<int, ConcolicVariable> { [0] = new(0, 0, ByteCount: 2) });
+        var result = ConcolicExplorer.ApplyModel([0xC3, 0xA9], reads, target, new Dictionary<int, ulong> { [0] = 0xD800 });
+        Assert.Equal(new byte[] { 0xED, 0xA0, 0x80 }, result);
+    }
+
+    [Fact]
+    public void ApplyModel_MultiByteCharacter_BeforeAnIntegerField_KeepsItsLength()
+    {
+        // "é" then the terminator, then an int: the int is re-encoded at its offset, the string can't get shorter or longer
+        var reads = new[] { new FuzzInputRead(0, 4, FuzzInputReadKind.String), new FuzzInputRead(4, 4, FuzzInputReadKind.Int32) };
+        byte[] input = [0xC3, 0xA9, (byte)'\\', 0, 1, 0, 0, 0];
+        var problem = new SolverProblem();
+        problem.Variables.Add(new SolverVariable(0, 16));
+        problem.Variables.Add(new SolverVariable(1, 32));
+        var target = CreateTarget(problem, new Dictionary<int, ConcolicVariable> { [0] = new(0, 0, ByteCount: 2), [1] = new(1, -1) });
+        Assert.Null(ConcolicExplorer.ApplyModel(input, reads, target, new Dictionary<int, ulong> { [0] = 'p', [1] = 42 }));
+
+        var result = ConcolicExplorer.ApplyModel(input, reads, target, new Dictionary<int, ulong> { [0] = '\u00FC', [1] = 42 })!;
+        var fuzzInput = new FuzzInput(result);
+        Assert.Equal("\u00FC", fuzzInput.ReadString());
+        Assert.Equal(42, fuzzInput.ReadInt32());
     }
 
     private static ConcolicTarget CreateTarget(SolverProblem problem, Dictionary<int, ConcolicVariable> variables)

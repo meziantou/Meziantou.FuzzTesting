@@ -20,7 +20,7 @@ internal static class LiteralExtractor
     /// <summary>The literals with a space longer than this are messages (exceptions, logs).</summary>
     private const int MaxLengthWithSpace = 16;
 
-    /// <summary>Returns the literals of the assembly, encoded in UTF-8. Returns nothing for a file without metadata.</summary>
+    /// <summary>Returns the literals of the assembly, encoded in UTF-8 (<see cref="LosslessUtf8Encoding"/>). Returns nothing for a file without metadata.</summary>
     public static List<byte[]> Extract(string assemblyPath)
     {
         var result = new List<byte[]>();
@@ -46,7 +46,8 @@ internal static class LiteralExtractor
             var value = reader.GetUserString(handle);
             if (IsToken(value))
             {
-                result.Add(Encoding.UTF8.GetBytes(value));
+                // An unpaired surrogate is encoded like LosslessUtf8Encoding decodes it: UTF-8 would replace it by U+FFFD
+                result.Add(LosslessUtf8Encoding.Instance.GetBytes(value));
             }
         }
     }

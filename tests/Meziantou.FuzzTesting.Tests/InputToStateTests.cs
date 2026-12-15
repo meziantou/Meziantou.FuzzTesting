@@ -73,6 +73,63 @@ public sealed unsafe class InputToStateTests
         Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("AFC"u8));
     }
 
+
+    [Fact]
+    public void Character_NotAscii_IsEncodedInUtf8()
+    {
+        // s[1] == 'é': the byte 0xE9 alone is invalid UTF-8, the character is C3 A9
+        var candidates = Candidates("ax"u8.ToArray(), [Integer('x', '\u00E9')], [new FuzzInputRead(0, 2, FuzzInputReadKind.RemainingString)]);
+        Assert.Contains(candidates, c => new FuzzInput(c).ReadRemainingString() == "a\u00E9");
+    }
+
+    [Fact]
+    public void Character_MultiByte_IsReplacedWhole()
+    {
+        var candidates = Candidates("a\u20ACb"u8.ToArray(), [Integer('\u20AC', 'x')], [new FuzzInputRead(0, 5, FuzzInputReadKind.RemainingString)]);
+        Assert.Contains(candidates, c => c.AsSpan().SequenceEqual("axb"u8));
+    }
+
+    [Fact]
+    public void Character_InVariableLengthString_KeepsTheValuesAfterIt()
+    {
+        // "ax" then the terminator, then an int: the string gets longer, the int is still read
+        byte[] input = [(byte)'a', (byte)'x', (byte)'\\', 0, 42, 0, 0, 0];
+        var reads = new[] { new FuzzInputRead(0, 4, FuzzInputReadKind.String), new FuzzInputRead(4, 4, FuzzInputReadKind.Int32) };
+        var candidates = Candidates(input, [Integer('x', '\u20AC')], reads);
+        Assert.Contains(candidates, c =>
+        {
+            var fuzzInput = new FuzzInput(c);
+            return fuzzInput.ReadString() == "a\u20AC" && fuzzInput.ReadInt32() == 42;
+        });
+
+        // A backslash is escaped
+        candidates = Candidates(input, [Integer('x', '\\')], reads);
+        Assert.Contains(candidates, c =>
+        {
+            var fuzzInput = new FuzzInput(c);
+            return fuzzInput.ReadString() == "a\\" && fuzzInput.ReadInt32() == 42;
+        });
+    }
+
+    [Fact]
+    public void Character_Surrogate_OnlyInLosslessString()
+    {
+        // UTF-8 decodes no bytes to an unpaired surrogate: no candidate for it
+        var utf8 = Candidates("ax"u8.ToArray(), [Integer('x', 0xD800)], [new FuzzInputRead(0, 2, FuzzInputReadKind.RemainingString)]);
+        Assert.DoesNotContain(utf8, c => c.AsSpan().IndexOf(new byte[] { 0xED, 0xA0, 0x80 }) >= 0);
+
+        var lossless = Candidates("ax"u8.ToArray(), [Integer('x', 0xD800)], [new FuzzInputRead(0, 2, FuzzInputReadKind.RemainingString, Minimum: 1)]);
+        Assert.Contains(lossless, c => new FuzzInput(c).ReadRemainingString(LosslessUtf8Encoding.Instance) == "a\uD800");
+    }
+
+    [Fact]
+    public void Character_HalfOfSurrogatePair_IsNotReplaced()
+    {
+        // "😀" is one character of 4 bytes: replacing its high surrogate would leave an unpaired low surrogate
+        var input = "\U0001F600"u8.ToArray();
+        var candidates = Candidates(input, [Integer(0xD83D, 'x')], [new FuzzInputRead(0, input.Length, FuzzInputReadKind.RemainingString, Minimum: 1)]);
+        Assert.DoesNotContain(candidates, c => new FuzzInput(c).ReadRemainingString(LosslessUtf8Encoding.Instance).StartsWith('x'));
+    }
     [Fact]
     public void AsciiDecimal_IsReplaced()
     {

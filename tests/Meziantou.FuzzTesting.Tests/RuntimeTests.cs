@@ -322,6 +322,30 @@ public sealed unsafe class RuntimeTests : IDisposable
         Assert.Equal(0, entry.Result);
     }
 
+
+    [Fact]
+    public void StringCmp_UnpairedSurrogate_IsEncodedLosslessly()
+    {
+        // UTF-8 would give U+FFFD: a target that decodes its strings with LosslessUtf8Encoding gets the surrogate
+        Header->Enabled = 1;
+        CmpLog.StringEquals("a\uD800b\uDFFF", "\U0001F600", 7);
+        var entry = Assert.Single(CmpLogHeader.ReadEntries(Header));
+        Assert.Equal(new byte[] { (byte)'a', 0xED, 0xA0, 0x80, (byte)'b', 0xED, 0xBF, 0xBF }, entry.GetOperand1());
+        Assert.Equal("\U0001F600"u8.ToArray(), entry.GetOperand2());
+        Assert.Equal(CmpLogFlags.String, entry.Flags);
+    }
+
+    [Fact]
+    public void StringCmp_UnpairedSurrogate_IsTruncatedWhole()
+    {
+        // The surrogate doesn't fit: the operand stops before it
+        Header->Enabled = 1;
+        var value = new string('x', CmpLogEntry.MaxOperandLength - 2) + "\uD800";
+        CmpLog.StringEquals(value, "y", 7);
+        var entry = Assert.Single(CmpLogHeader.ReadEntries(Header));
+        Assert.Equal(CmpLogEntry.MaxOperandLength - 2, entry.Length1);
+        Assert.True(entry.Flags.HasFlag(CmpLogFlags.Operand1Truncated));
+    }
     [Fact]
     public void Cmp_LongOperandsAreTruncated()
     {

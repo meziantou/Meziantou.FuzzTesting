@@ -362,6 +362,11 @@ public static class InstrumentationSamples
         return result.ToString();
     }
 
+    // Fast on an input without 'a', exponential on many 'a' followed by another character, and without a match timeout
+    private static readonly System.Text.RegularExpressions.Regex BacktrackingRegex = new("^(?:a|aa)+a{40}$", System.Text.RegularExpressions.RegexOptions.None, System.Text.RegularExpressions.Regex.InfiniteMatchTimeout);
+
+    public static bool BacktrackingRegexIsMatch(string value) => BacktrackingRegex.IsMatch(value);
+
     public static string[] AllMethodNames { get; } =
     [
         nameof(Branches), nameof(Loops), nameof(Switch), nameof(Exceptions), nameof(LoopWithTryFinally), nameof(Async),

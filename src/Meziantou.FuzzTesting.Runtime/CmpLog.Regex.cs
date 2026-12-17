@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace Meziantou.FuzzTesting.Runtime;
 
 // Wrappers for Regex. The operands of a regex test (the pattern and the input) are of no use to input-to-state: the
-// wrappers generate inputs that flip the result, check them with the real regex, and record each one as an edit of
+// wrappers generate inputs that flip the result, check them with the pattern (with a match timeout), and record each one as an edit of
 // the input (a part of the input and its replacement, at most CmpLogEntry.MaxOperandLength bytes each), that input-to-state applies.
 // They also record the literals of the pattern for the dictionary (DictionaryOnly entries), a few per call: a site keeps
 // its last CmpLogHeader.DefaultHistoryLength entries, the literals must not push the edits out.
@@ -18,7 +18,11 @@ public static unsafe partial class CmpLog
     /// <summary>The dictionary words recorded by one call (the literals of a regex, the property names of a JSON type).</summary>
     internal const int MaxDictionaryWordsPerCall = 4;
 
+    private const int MaxRegexCacheSize = 256;
+    private static readonly TimeSpan RegexCandidateTimeout = TimeSpan.FromMilliseconds(100);
+
     private static readonly ConcurrentDictionary<(string Pattern, RegexOptions Options), Regex> RegexCache = new();
+    private static readonly ConcurrentDictionary<(string Pattern, RegexOptions Options), byte> SlowRegexes = new();
     private static readonly ConcurrentDictionary<int, int> RegexLiteralPositions = new();
 
     public static bool RegexIsMatch(string input, string pattern, int site)
@@ -173,10 +177,7 @@ public static unsafe partial class CmpLog
         if (CanRecord(site))
         {
             // The collection is lazy: test the regex once instead of evaluating all the matches
-            if (TryIsMatch(regex, input) is { } isMatch)
-            {
-                RecordRegex(regex, null, regex.Options, input, isMatch, site);
-            }
+            RecordRegexSearch(regex.ToString(), regex.Options, input, site);
         }
 
         return result;
@@ -200,10 +201,7 @@ public static unsafe partial class CmpLog
         var result = regex.EnumerateMatches(input);
         if (CanRecord(site))
         {
-            if (TryIsMatch(regex, input) is { } isMatch)
-            {
-                RecordRegex(regex, null, regex.Options, input.ToString(), isMatch, site);
-            }
+            RecordRegexSearch(regex.ToString(), regex.Options, input.ToString(), site);
         }
 
         return result;
@@ -220,7 +218,7 @@ public static unsafe partial class CmpLog
         return result;
     }
 
-    /// <summary>Records a lazy search (Matches, EnumerateMatches): the regex is tested once.</summary>
+    /// <summary>Records a lazy search (Matches, EnumerateMatches): the regex is tested once, with a match timeout.</summary>
     private static void RecordRegexSearch(string pattern, RegexOptions options, string input, int site)
     {
         try
@@ -255,13 +253,20 @@ public static unsafe partial class CmpLog
 
         try
         {
-            regex ??= GetRegex(pattern!, options);
-            pattern ??= regex.ToString();
+            pattern ??= regex!.ToString();
             RecordRegexLiterals(pattern, options, site);
+
+            // The candidates are checked with a copy of the regex that has a match timeout, never with the regex of the
+            // target: a regex without a timeout can be fast on the inputs of the target and backtrack for minutes on a
+            // generated candidate ("^(?:a|aa)+a{40}$" on 41 'a' and a 'b'). A pattern that timed out is not checked again.
+            if (SlowRegexes.ContainsKey((pattern, options)))
+                return;
+
+            var checker = GetRegex(pattern, options);
             var recorded = 0;
-            foreach (var candidate in GetRegexCandidates(regex, pattern, options, input, result))
+            foreach (var candidate in GetRegexCandidates(checker, pattern, options, input, result))
             {
-                if (candidate == input || regex.IsMatch(candidate) == result)
+                if (candidate == input || checker.IsMatch(candidate) == result)
                     continue;
 
                 if (!TryGetEdit(input, candidate, out var from, out var to))
@@ -271,6 +276,15 @@ public static unsafe partial class CmpLog
                 if (++recorded >= MaxRegexCandidates)
                     break;
             }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            if (SlowRegexes.Count >= MaxRegexCacheSize)
+            {
+                SlowRegexes.Clear();
+            }
+
+            SlowRegexes.TryAdd((pattern!, options), 0);
         }
         catch (Exception)
         {
@@ -322,12 +336,12 @@ public static unsafe partial class CmpLog
         if (RegexCache.TryGetValue((pattern, options), out var regex))
             return regex;
 
-        if (RegexCache.Count >= 256)
+        if (RegexCache.Count >= MaxRegexCacheSize)
         {
             RegexCache.Clear();
         }
 
-        regex = new Regex(pattern, options & ~RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        regex = new Regex(pattern, options & ~RegexOptions.Compiled, RegexCandidateTimeout);
         RegexCache[(pattern, options)] = regex;
         return regex;
     }

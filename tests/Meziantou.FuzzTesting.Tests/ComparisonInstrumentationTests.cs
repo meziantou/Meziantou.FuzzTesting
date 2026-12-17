@@ -120,6 +120,16 @@ public sealed unsafe class ComparisonInstrumentationTests : IClassFixture<Instru
     }
 
     [Fact]
+    public void Regex_WithoutTimeout_DoesNotBacktrackOnTheCandidates()
+    {
+        // A generated match followed by the input ("aaa...ab") backtracks exponentially with the regex of the target. The
+        // class is unsafe, so the test can't be async: a background thread bounds the run without blocking a task
+        var thread = new Thread(() => Run(nameof(InstrumentationSamples.BacktrackingRegexIsMatch), "b")) { IsBackground = true };
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(30)), "Recording the regex took more than 30 seconds");
+    }
+
+    [Fact]
     public void Regex_RecordsLiteralsForTheDictionary()
     {
         var entries = Run(nameof(InstrumentationSamples.Regexes), "hello");

@@ -46,10 +46,19 @@ public unsafe struct CmpLogHeader
     /// <summary>Returns the recorded entries of all slots.</summary>
     public static List<CmpLogEntry> ReadEntries(CmpLogHeader* header)
     {
-        var result = new List<CmpLogEntry>();
         var hits = GetHits(header);
         var entries = GetEntries(header);
         var historyLength = header->HistoryLength;
+
+        // The engine keeps some of these lists (input-to-state), so they are allocated with the exact size: a list that
+        // grows by doubling keeps up to half of its capacity unused, and the log can have thousands of entries of 268 bytes
+        var total = 0;
+        foreach (var hit in hits)
+        {
+            total += (int)Math.Min((uint)hit, (uint)historyLength);
+        }
+
+        var result = new List<CmpLogEntry>(total);
         for (var slot = 0; slot < hits.Length; slot++)
         {
             var count = Math.Min((uint)hits[slot], (uint)historyLength);

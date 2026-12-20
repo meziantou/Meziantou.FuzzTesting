@@ -272,4 +272,78 @@ public sealed unsafe class InputToStateTests
         CmpDictionaryBuilder.Add(dictionary, [Integer(-42, 0, size: 8)]);
         Assert.Contains(dictionary.Words, w => w.Length == 8 && BitConverter.ToInt64(w) == -42);
     }
+
+    private static List<CmpLogEntry> Comparisons(int count, int capacity = 0)
+    {
+        var comparisons = new List<CmpLogEntry>(Math.Max(count, capacity));
+        for (var i = 0; i < count; i++)
+        {
+            comparisons.Add(Integer(i, i + 1));
+        }
+
+        return comparisons;
+    }
+
+    [Fact]
+    public void Queue_DropsTheOldestEntriesBeyondTheComparisonBudget()
+    {
+        // A corpus whose inputs have many comparisons each: the queue keeps a bounded number of comparisons, not 1024 logs
+        var queue = new InputToStateQueue<CorpusEntry>(maxLength: 1024, maxComparisons: 100);
+        var entries = Enumerable.Range(0, 5).Select(i => new CorpusEntry([(byte)i], [i])).ToArray();
+        foreach (var entry in entries)
+        {
+            queue.Enqueue(entry, Comparisons(40));
+        }
+
+        Assert.Equal(2, queue.Count);
+        Assert.Equal(80, queue.ComparisonCount);
+        Assert.True(queue.TryDequeue(out var first));
+        Assert.Same(entries[3], first.Item);
+        Assert.Equal(40, queue.ComparisonCount);
+        Assert.True(queue.TryDequeue(out var second));
+        Assert.Same(entries[4], second.Item);
+        Assert.Equal(0, queue.ComparisonCount);
+        Assert.False(queue.TryDequeue(out _));
+    }
+
+    [Fact]
+    public void Queue_DropsTheOldestEntriesBeyondTheLength()
+    {
+        var queue = new InputToStateQueue<CorpusEntry>(maxLength: 2, maxComparisons: 1000);
+        var entries = Enumerable.Range(0, 3).Select(i => new CorpusEntry([(byte)i], [i])).ToArray();
+        foreach (var entry in entries)
+        {
+            queue.Enqueue(entry, Comparisons(1));
+        }
+
+        Assert.Equal(2, queue.Count);
+        Assert.Equal(2, queue.ComparisonCount);
+        Assert.True(queue.TryDequeue(out var first));
+        Assert.Same(entries[1], first.Item);
+    }
+
+    [Fact]
+    public void Queue_KeepsTheComparisonsWithoutTheFreeSpaceOfTheList()
+    {
+        var queue = new InputToStateQueue<CorpusEntry>(maxLength: 16, maxComparisons: 1000);
+        queue.Enqueue(new CorpusEntry([1], [1]), Comparisons(3, capacity: 32768));
+
+        Assert.True(queue.TryDequeue(out var item));
+        Assert.Equal(3, item.Comparisons.Count);
+        Assert.Equal(3, item.Comparisons.Capacity);
+    }
+
+    [Fact]
+    public void Queue_TruncatesAnEntryWithMoreComparisonsThanTheBudget()
+    {
+        var queue = new InputToStateQueue<CorpusEntry>(maxLength: 16, maxComparisons: 10);
+        queue.Enqueue(new CorpusEntry([1], [1]), Comparisons(5));
+        queue.Enqueue(new CorpusEntry([2], [2]), Comparisons(25));
+
+        Assert.Equal(1, queue.Count);
+        Assert.Equal(10, queue.ComparisonCount);
+        Assert.True(queue.TryDequeue(out var item));
+        Assert.Equal([2], item.Item.Data);
+        Assert.Equal(Enumerable.Range(0, 10), item.Comparisons.Select(c => (int)c.Integer1));
+    }
 }

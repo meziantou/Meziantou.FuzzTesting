@@ -30,8 +30,10 @@ public sealed class Fuzzer : IDisposable
     // Input-to-state gets at most this share of the executions, so the mutations and the solver keep running
     private const double InputToStateBudget = 0.25;
 
-    // The entries waiting for input-to-state: the oldest are dropped beyond this number
+    // The entries waiting for input-to-state: the oldest are dropped beyond this number, or beyond this number of
+    // comparisons in all (about 17 MB, see InputToStateQueue). The queues of the mutants have the same comparison limit.
     private const int MaxInputToStateQueueLength = 1024;
+    private const int MaxInputToStateQueueComparisons = 1 << 16;
 
     // A comparison (site and operands) is used by input-to-state for at most this number of entries: the inputs found by
     // input-to-state have the same comparisons as their parent, and would otherwise give the same candidates forever
@@ -156,8 +158,8 @@ public sealed class Fuzzer : IDisposable
     private long _peakMemoryMB;
     private FuzzerStopReason? _stopReason;
     private CancellationToken _cancellationToken;
-    private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons)> _inputToStateQueue = new();
-    private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _mutantInputToStateQueue = new();
+    private readonly InputToStateQueue<CorpusEntry> _inputToStateQueue = new(MaxInputToStateQueueLength, MaxInputToStateQueueComparisons);
+    private readonly InputToStateQueue<(CorpusEntry Parent, byte[] Data, int Depth)> _mutantInputToStateQueue = new(MaxMutantInputToStateQueueLength, MaxInputToStateQueueComparisons);
     private readonly Dictionary<int, int> _spliceAttempts = [];
     private readonly Dictionary<int, (CorpusEntry Entry, List<CmpLogEntry> Comparisons, long NextExecution)> _spliceRetries = [];
     private readonly Queue<(CorpusEntry Entry, List<CmpLogEntry> Comparisons, List<int> Sites)> _spliceQueue = new();
@@ -167,7 +169,7 @@ public sealed class Fuzzer : IDisposable
 
     // The candidates of a second replacement (depth 1 and more) wait in their own queue, run before the sampled mutants:
     // these come much more often, and would push them out of the queue before they run
-    private readonly Queue<(CorpusEntry Parent, byte[] Data, List<CmpLogEntry> Comparisons, int Depth)> _chainedInputToStateQueue = new();
+    private readonly InputToStateQueue<(CorpusEntry Parent, byte[] Data, int Depth)> _chainedInputToStateQueue = new(MaxMutantInputToStateQueueLength, MaxInputToStateQueueComparisons);
 
     // The duration of input-to-state on the mutants, the second replacements and the chained ones (Stopwatch ticks)
     private long _mutantInputToStateCost;
@@ -759,18 +761,17 @@ public sealed class Fuzzer : IDisposable
 
     private void FuzzOne()
     {
-        if (_inputToStateQueue.Count > 0 && _stats.InputToStateExecutions <= _executions * InputToStateBudget)
+        if (_stats.InputToStateExecutions <= _executions * InputToStateBudget && _inputToStateQueue.TryDequeue(out var queued))
         {
-            var pending = _inputToStateQueue.Dequeue();
-            RunInputToState(pending.Entry, pending.Comparisons);
+            RunInputToState(queued.Item, queued.Comparisons);
             return;
         }
 
         if ((_chainedInputToStateQueue.Count > 0 || _mutantInputToStateQueue.Count > 0) && _stats.InputToStateExecutions <= _executions * InputToStateBudget && HasMutantInputToStateBudget())
         {
-            var pending = _chainedInputToStateQueue.Count > 0 ? _chainedInputToStateQueue.Dequeue() : _mutantInputToStateQueue.Dequeue();
+            var (pending, comparisons) = _chainedInputToStateQueue.TryDequeue(out var chained) ? chained : _mutantInputToStateQueue.TryDequeue(out var mutant) ? mutant : default;
             var start = GetClock();
-            RunInputToState(pending.Parent, pending.Data, readLog: null, pending.Comparisons, MaxMutantInputToStateCandidates, pending.Depth);
+            RunInputToState(pending.Parent, pending.Data, readLog: null, comparisons, MaxMutantInputToStateCandidates, pending.Depth);
             _mutantInputToStateCost += GetClock() - start;
             return;
         }
@@ -1112,7 +1113,8 @@ public sealed class Fuzzer : IDisposable
     /// <summary>Queues the comparisons of an entry for input-to-state, except the ones already used for other entries.</summary>
     private void EnqueueInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
     {
-        var selected = new List<CmpLogEntry>(comparisons.Count);
+        // Not sized for all the comparisons: the list is kept until the entry runs, and most comparisons are not selected
+        var selected = new List<CmpLogEntry>();
         var keys = new HashSet<ulong>();
         foreach (var comparison in comparisons)
         {
@@ -1131,12 +1133,7 @@ public sealed class Fuzzer : IDisposable
         if (selected.Count == 0)
             return;
 
-        if (_inputToStateQueue.Count >= MaxInputToStateQueueLength)
-        {
-            _inputToStateQueue.Dequeue();
-        }
-
-        _inputToStateQueue.Enqueue((entry, selected));
+        _inputToStateQueue.Enqueue(entry, selected);
     }
 
     /// <summary>Queues a mutated input that found nothing, with its sampled comparisons, for input-to-state.</summary>
@@ -1152,12 +1149,7 @@ public sealed class Fuzzer : IDisposable
     private void QueueMutantInputToState(CorpusEntry parent, byte[] data, List<CmpLogEntry> comparisons, int depth)
     {
         var queue = depth > 0 ? _chainedInputToStateQueue : _mutantInputToStateQueue;
-        if (queue.Count >= MaxMutantInputToStateQueueLength)
-        {
-            queue.Dequeue();
-        }
-
-        queue.Enqueue((parent, data, comparisons, depth));
+        queue.Enqueue((parent, data, depth), comparisons);
     }
 
     /// <summary>Identifies a comparison by its site and its operands (FNV-1a).</summary>
@@ -1301,7 +1293,8 @@ public sealed class Fuzzer : IDisposable
             _spliceQueue.Dequeue();
         }
 
-        _spliceQueue.Enqueue((entry, comparisons, sites));
+        // Only the comparisons of the sites are used: the list of the entry can have the whole comparison log
+        _spliceQueue.Enqueue((entry, comparisons.FindAll(c => sites.Contains(c.Site)), sites));
     }
 
     private bool HasSpliceBudget()
@@ -1463,7 +1456,7 @@ public sealed class Fuzzer : IDisposable
             }
             else if (attempts < MaxSpliceAttemptsPerSite)
             {
-                _spliceRetries[site] = (entry, comparisons, _executions + (SpliceRetryExecutions << (attempts - 1)));
+                _spliceRetries[site] = (entry, comparisons.FindAll(c => c.Site == site), _executions + (SpliceRetryExecutions << (attempts - 1)));
             }
         }
 

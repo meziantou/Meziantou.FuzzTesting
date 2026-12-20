@@ -205,6 +205,25 @@ public sealed unsafe class RuntimeTests : IDisposable
     }
 
     [Fact]
+    public void CmpLog_ReadEntries_ListHasTheExactCapacity()
+    {
+        // The engine keeps some of these lists: a list grown by doubling would keep up to half of its capacity unused
+        Header->Enabled = 1;
+        for (var site = 0; site < 40; site++)
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                CmpLog.Compare4(i, 0, site, (int)CmpKind.Equal);
+            }
+        }
+
+        CmpLog.Compare4(1, 2, 40, (int)CmpKind.Equal);
+        var entries = CmpLogHeader.ReadEntries(Header);
+        Assert.Equal((40 * CmpLogHeader.DefaultHistoryLength) + 1, entries.Count);
+        Assert.Equal(entries.Count, entries.Capacity);
+    }
+
+    [Fact]
     public void CmpLog_KeyLookup_StopsRecordingWhenTheHistoryOfTheSiteIsFull()
     {
         // A lookup in a loop: only the first calls of the execution do the work (and keep their entries)

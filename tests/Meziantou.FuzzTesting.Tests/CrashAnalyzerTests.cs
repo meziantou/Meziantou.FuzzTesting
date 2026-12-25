@@ -176,6 +176,31 @@ public sealed class CrashAnalyzerTests
     }
 
     [Fact]
+    public void CrashesInTheCodeOfTheFuzzer_DifferentHashes()
+    {
+        // The fuzzer fuzzes its own code (fuzz/SelfFuzz)
+        const string Tail = "\n   at SelfFuzz.Targets.Run(String text)\n   at Meziantou.FuzzTesting.Core.FuzzTargetInvoker.Invoke(FuzzInput input)\n   at Meziantou.FuzzTesting.Agent.AgentHost.RunOne()";
+        var solver = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "a", "System.Exception: a\n   at Meziantou.FuzzTesting.Solver.BitVector.Inverse(UInt64 value)" + Tail);
+        var regex = CrashAnalyzer.FromException(CrashKind.Exception, "System.Exception", "a", "System.Exception: a\n   at Meziantou.FuzzTesting.Runtime.RegexGenerator.Parser.Parse()" + Tail);
+        Assert.Equal(["Meziantou.FuzzTesting.Solver.BitVector.Inverse", "SelfFuzz.Targets.Run"], solver.Frames);
+        Assert.Equal(["Meziantou.FuzzTesting.Runtime.RegexGenerator.Parser.Parse", "SelfFuzz.Targets.Run"], regex.Frames);
+        Assert.NotEqual(solver.Hash, regex.Hash);
+    }
+
+    [Theory]
+    [InlineData("Meziantou.FuzzTesting.Runtime.CmpLog.Int32Parse(String s)")]
+    [InlineData("Meziantou.FuzzTesting.Runtime.CmpLogJson.Parse(String s)")]
+    [InlineData("Meziantou.FuzzTesting.Runtime.Symbolic.Call()")]
+    [InlineData("Meziantou.FuzzTesting.FuzzInput.ReadString()")]
+    [InlineData("Meziantou.FuzzTesting.Core.FuzzTargetInvoker+VoidCall`1.Invoke(Meziantou.FuzzTesting.FuzzInput)")]
+    [InlineData("Meziantou.FuzzTesting.Engine.InProcessExecutor.Run(ReadOnlySpan`1 data)")]
+    [InlineData("Meziantou.FuzzTesting.Xunit.FuzzRegressionCase.Run()")]
+    public void ExceptionFrames_SkipTheHooksAndTheHosts(string frame)
+    {
+        Assert.Equal(["Lib.A"], CrashAnalyzer.GetExceptionFrames("System.Exception: boom\n   at " + frame + "\n   at Lib.A()"));
+    }
+
+    [Fact]
     public void StackOverflow_RepeatedFormat()
     {
         var output = """

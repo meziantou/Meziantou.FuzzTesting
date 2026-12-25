@@ -249,6 +249,16 @@ public sealed class InstrumentDirectoryTests : IDisposable
     }
 
     [Theory]
+    [InlineData("System.*.Json", "System.Text.Json", true)]
+    [InlineData("Microsoft.*.Abstractions", "Microsoft.Extensions.Logging.Abstractions", true)]
+    [InlineData("Microsoft.*.Abstractions", "Microsoft.Extensions.Logging", false)]
+    public void Include_FrameworkPatternWithAWildcardInTheMiddle(string include, string assemblyName, bool expected)
+    {
+        Assert.True(AssemblyInstrumenter.NamesFrameworkAssemblies(include));
+        Assert.Equal(expected, AssemblyInstrumenter.IsIncluded(assemblyName, new InstrumentationOptions { Include = { include } }, AssemblyOrigin.Package));
+    }
+
+    [Theory]
     [InlineData("abc", "abc", true)]
     [InlineData("abc", "ABC", true)]
     [InlineData("abc", "a*", true)]
@@ -261,6 +271,9 @@ public sealed class InstrumentDirectoryTests : IDisposable
     [InlineData("a.b.c", "a.*.d", false)]
     [InlineData("", "*", true)]
     [InlineData("", "", true)]
+    [InlineData("*", "*?", true)]
+    [InlineData("a.*.b", "a.*", true)]
+    [InlineData("a.*", "a.*.b", false)]
     public void GlobMatching(string value, string pattern, bool expected)
     {
         Assert.Equal(expected, Glob.IsMatch(value, pattern));

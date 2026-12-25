@@ -126,6 +126,8 @@ Z3 comes from the `Meziantou.Z3` package, which is created by hand with [`eng/z3
 
 To measure a change of the fuzzing strategies, run the [benchmark](bench/README.md): it compares versions of the fuzzer on open-source parsers and planted bugs.
 
+The fuzzer also fuzzes its own code: see [Self-fuzzing](fuzz/README.md).
+
 The solution:
 
 | Project | Content |

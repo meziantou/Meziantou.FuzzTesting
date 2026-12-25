@@ -163,6 +163,28 @@ public sealed unsafe class RuntimeTests : IDisposable
     }
 
     [Fact]
+    public void Chars_LongOperand_IsTruncatedWithoutBeingCopied()
+    {
+        // The rest of a text, compared with a short prefix: copying it at each comparison makes a linear parser quadratic
+        var text = "//é" + new string('a', 100_000);
+        Header->Enabled = 1;
+        CmpLog.CharsStartsWithComparison(text, "//", StringComparison.Ordinal, 1);
+        CmpLogHeader.Reset(Header);
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        var result = CmpLog.CharsStartsWithComparison(text, "//", StringComparison.Ordinal, 1);
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+        Assert.True(result);
+        Assert.InRange(allocated, 0, 1000);
+        var entry = Assert.Single(CmpLogHeader.ReadEntries(Header));
+        Assert.Equal(CmpLogFlags.String | CmpLogFlags.Operand1Truncated, entry.Flags);
+        Assert.Equal(CmpLogEntry.MaxOperandLength, entry.Length1);
+        Assert.Equal(System.Text.Encoding.UTF8.GetBytes(text)[..CmpLogEntry.MaxOperandLength], new ReadOnlySpan<byte>(entry.Operand1, entry.Length1).ToArray());
+        Assert.Equal("//"u8.ToArray(), new ReadOnlySpan<byte>(entry.Operand2, entry.Length2).ToArray());
+    }
+
+    [Fact]
     public void Compare8_And_Native()
     {
         Header->Enabled = 1;

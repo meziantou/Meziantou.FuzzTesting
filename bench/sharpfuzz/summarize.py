@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the tables of the SharpFuzz comparison from the results of compare.sh (bench/sharpfuzz/results)."""
+"""Prints the table of the SharpFuzz comparison from the results of compare.sh (bench/sharpfuzz/results)."""
 import json, re, statistics, sys
 from pathlib import Path
 
@@ -10,13 +10,6 @@ names = {"sharpfuzz": "SharpFuzz", "dotnetfuzz": "dotnet fuzz"}
 def runs(fuzzer, target):
     folder = results / fuzzer / target
     return sorted(folder.iterdir(), key=lambda p: int(p.name)) if folder.exists() else []
-
-def coverage(run):
-    match = re.search(r": (\d+)/(\d+) \(", (run / "run.txt").read_text())
-    return (int(match[1]), int(match[2])) if match else None
-
-def duration(run):
-    return int(re.search(r"ms=(\d+)", (run / "run.txt").read_text())[1]) / 1000
 
 def found(fuzzer, run):
     log = (run / "fuzz.log").read_text(errors="replace")
@@ -32,22 +25,9 @@ def fmt(n):
     return "∞" if n is None else f"{n / 1000:.1f}k" if n >= 10_000 else f"{n:,}"
 
 targets = sorted({p.name for f in fuzzers for p in (results / f).iterdir()})
-print("| Target | " + " | ".join(names[f] for f in fuzzers) + " | Ratio |")
-print("| --- | " + " | ".join("---:" for _ in fuzzers) + " | ---: |")
-for target in (t for t in targets if t.startswith("LibraryTargets")):
-    medians = []
-    cells = []
-    for f in fuzzers:
-        values = [c for c in (coverage(r) for r in runs(f, target)) if c]
-        blocks = [c[0] for c in values]
-        median = statistics.median(blocks)
-        medians.append(median)
-        cells.append(f"{median:,.0f} / {values[0][1]:,} ({min(blocks):,}–{max(blocks):,}), {statistics.median(duration(r) for r in runs(f, target)):.0f} s")
-    print(f"| {target} | " + " | ".join(cells) + f" | {medians[1] / medians[0]:.2f}× |")
-print()
 print("| Target | " + " | ".join(names[f] for f in fuzzers) + " |")
 print("| --- | " + " | ".join("---:" for _ in fuzzers) + " |")
-for target in (t for t in targets if t.startswith("PlantedBugs")):
+for target in targets:
     cells = []
     for f in fuzzers:
         values = [found(f, r) for r in runs(f, target)]

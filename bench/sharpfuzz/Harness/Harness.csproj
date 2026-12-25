@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="SharpFuzz" Version="2.3.0" />
-    <!-- The same benchmark targets as dotnet fuzz, built for it (with their packages) -->
+    <!-- The same benchmark targets as dotnet fuzz, built for it -->
     <Reference Include="/work/targets/FuzzBench.Targets.dll" />
     <Reference Include="/work/targets/Meziantou.FuzzTesting.Abstractions.dll" />
   </ItemGroup>

@@ -82,10 +82,14 @@ public static unsafe partial class CmpLog
 
     /// <summary>Records a comparison of two strings (stored as UTF-8).</summary>
     public static void String(string? operand1, string? operand2, int site, CmpKind kind, bool result, StringComparison comparison = StringComparison.Ordinal)
+        => String(operand1.AsSpan(), operand2.AsSpan(), site, kind, result, comparison);
+
+    /// <summary>Records a comparison of two texts (stored as UTF-8). Only the characters that fit in the entry are read: the operands can be the rest of a long text.</summary>
+    public static void String(ReadOnlySpan<char> operand1, ReadOnlySpan<char> operand2, int site, CmpKind kind, bool result, StringComparison comparison = StringComparison.Ordinal)
     {
         if (FuzzRuntime.ValueProfileEnabled && HasPrefixProfile(kind))
         {
-            PrefixProfile(site, operand1.AsSpan().CommonPrefixLength(operand2));
+            PrefixProfile(site, operand1.CommonPrefixLength(operand2));
         }
 
         var entry = Allocate(site);
@@ -104,19 +108,6 @@ public static unsafe partial class CmpLog
 
         CopyString(operand1, entry->Operand1, out entry->Length1, ref entry->Flags, CmpLogFlags.Operand1Truncated);
         CopyString(operand2, entry->Operand2, out entry->Length2, ref entry->Flags, CmpLogFlags.Operand2Truncated);
-    }
-
-    public static void String(ReadOnlySpan<char> operand1, ReadOnlySpan<char> operand2, int site, CmpKind kind, bool result, StringComparison comparison = StringComparison.Ordinal)
-    {
-        if (FuzzRuntime.ValueProfileEnabled && HasPrefixProfile(kind))
-        {
-            PrefixProfile(site, operand1.CommonPrefixLength(operand2));
-        }
-
-        if (!IsEnabled)
-            return;
-
-        String(operand1.ToString(), operand2.ToString(), site, kind, result, comparison);
     }
 
     // Wrappers for string methods. The first parameter of instance methods is the instance.
@@ -435,18 +426,11 @@ public static unsafe partial class CmpLog
         }
     }
 
-    private static void CopyString(string? operand, byte* destination, out byte length, ref CmpLogFlags flags, CmpLogFlags truncatedFlag)
+    private static void CopyString(ReadOnlySpan<char> chars, byte* destination, out byte length, ref CmpLogFlags flags, CmpLogFlags truncatedFlag)
     {
-        if (operand is null)
-        {
-            length = 0;
-            return;
-        }
-
         // UTF-8, except that an unpaired surrogate is three bytes (WTF-8), like LosslessUtf8Encoding: a target that decodes
         // its strings with it gets the surrogate, instead of U+FFFD
         var output = new Span<byte>(destination, CmpLogEntry.MaxOperandLength);
-        var chars = operand.AsSpan();
         var written = 0;
         while (true)
         {

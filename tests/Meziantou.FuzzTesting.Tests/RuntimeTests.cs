@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using Meziantou.FuzzTesting.Runtime;
@@ -276,6 +277,26 @@ public sealed unsafe class RuntimeTests : IDisposable
         }
 
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
+    public void ParseWrappers_InvalidFormat_DoNotThrowFromTheHook()
+    {
+        // The hooks format sample values with the format of the target: ToString throws for these ones, TryParseExact doesn't
+        const string UnclosedQuote = "yyyy'";
+        Header->Enabled = 1;
+        Assert.False(DateTime.TryParseExact("a", UnclosedQuote, null, DateTimeStyles.None, out _));
+        Assert.False(CmpLog.DateTimeTryParseExact("a", UnclosedQuote, null, DateTimeStyles.None, out _, 1));
+        Assert.False(DateTimeOffset.TryParseExact("a", UnclosedQuote, null, DateTimeStyles.None, out _));
+        Assert.False(CmpLog.DateTimeOffsetTryParseExact("a", UnclosedQuote, null, DateTimeStyles.None, out _, 2));
+        Assert.False(DateOnly.TryParseExact("a", "HH:mm", out _));
+        Assert.False(CmpLog.DateOnlyTryParseExact("a", "HH:mm", out _, 3));
+        Assert.False(TimeOnly.TryParseExact("a", "yyyy", out _));
+        Assert.False(CmpLog.TimeOnlyTryParseExact("a", "yyyy", out _, 4));
+        Assert.False(TimeSpan.TryParseExact("a", "hh:mm", null, out _));
+        Assert.False(CmpLog.TimeSpanTryParseExact("a", "hh:mm", null, out _, 5));
+        Assert.False(Guid.TryParseExact("a", "Z", out _));
+        Assert.False(CmpLog.GuidTryParseExact("a", "Z", out _, 6));
     }
 
     [Fact]

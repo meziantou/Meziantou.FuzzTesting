@@ -9,12 +9,23 @@
   <Import Project="..\..\src\Meziantou.FuzzTesting.Xunit\buildTransitive\Meziantou.FuzzTesting.Xunit.props" />
   <PropertyGroup>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS0436</NoWarn>
+    <NoWarn>$(NoWarn);CS0436;IDE0370</NoWarn>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Core\SharedMemory.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\BranchSolver.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\ConcolicExplorer.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\Corpus.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\InputFields.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\InputToState.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\StringReadLayout.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\MutationContext.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\Mutators.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\TextMutators.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\WordDictionary.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Instrumentation\Glob.cs" LinkBase="UnderTest" />
-    <Compile Include="..\..\src\Meziantou.FuzzTesting.Runtime\RegexGenerator.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Runtime\*.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\BitVector.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\BuiltInSolver.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\SolverExpression.cs" LinkBase="UnderTest" />

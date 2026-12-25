@@ -12,10 +12,10 @@
     <PackageVersion Include="System.Reflection.MetadataLoadContext" Version="11.0.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <!--
-      The oldest version with the APIs of Meziantou.FuzzTesting.Xunit, which depends on it: the xunit.v3 packages require
-      exact versions of each other, so a newer version would break the restore of the test projects on an older xunit.v3
-      (NU1608). The tests of this repository use the latest xunit.v3.
+      The oldest xunit.v3 supported by Meziantou.FuzzTesting.Xunit, which depends on it: the xunit.v3 packages require
+      exact versions of each other, so the restore of the test projects on an older xunit.v3 fails (NU1608). Don't update
+      it with xunit.v3: the tests of this repository use the latest xunit.v3.
     -->
-    <PackageVersion Include="xunit.v3.extensibility.core" Version="3.0.0" />
+    <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.0" />
   </ItemGroup>
 </Project>

@@ -1,0 +1,31 @@
+<Project Sdk="Meziantou.NET.Sdk.Test">
+  <!--
+    The fuzzer fuzzes its own code. The assemblies named Meziantou.FuzzTesting.* are never instrumented (the hooks would
+    call themselves), so the sources under test are compiled into this assembly, whose name must not start with
+    "Meziantou.FuzzTesting.". It also gives access to the internal types, and keeps the copy under test separate from the
+    one that runs the fuzzer. These types exist in the referenced assemblies too: the compiler uses the sources (CS0436).
+  -->
+  <Import Project="..\..\src\Meziantou.FuzzTesting.Abstractions\buildTransitive\Meziantou.FuzzTesting.Abstractions.props" />
+  <Import Project="..\..\src\Meziantou.FuzzTesting.Xunit\buildTransitive\Meziantou.FuzzTesting.Xunit.props" />
+  <PropertyGroup>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS0436</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\WordDictionary.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Instrumentation\Glob.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Runtime\RegexGenerator.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\BitVector.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\BuiltInSolver.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\SolverExpression.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\SolverProblem.cs" LinkBase="UnderTest" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Xunit\Meziantou.FuzzTesting.Xunit.csproj" />
+  </ItemGroup>
+  <Import Project="..\..\src\Meziantou.FuzzTesting.Abstractions\buildTransitive\Meziantou.FuzzTesting.Abstractions.targets" />
+  <Import Project="..\..\src\Meziantou.FuzzTesting.Xunit\buildTransitive\Meziantou.FuzzTesting.Xunit.targets" />
+</Project>

@@ -15,15 +15,16 @@ public static class Glob
         int valueIndex = 0, patternIndex = 0, starIndex = -1, matchIndex = 0;
         while (valueIndex < value.Length)
         {
-            if (patternIndex < pattern.Length && (pattern[patternIndex] == '?' || char.ToUpperInvariant(pattern[patternIndex]) == char.ToUpperInvariant(value[valueIndex])))
-            {
-                valueIndex++;
-                patternIndex++;
-            }
-            else if (patternIndex < pattern.Length && pattern[patternIndex] == '*')
+            // The wildcard first: the value may contain '*' too (an include pattern matched against the default excludes)
+            if (patternIndex < pattern.Length && pattern[patternIndex] == '*')
             {
                 starIndex = patternIndex++;
                 matchIndex = valueIndex;
+            }
+            else if (patternIndex < pattern.Length && (pattern[patternIndex] == '?' || char.ToUpperInvariant(pattern[patternIndex]) == char.ToUpperInvariant(value[valueIndex])))
+            {
+                valueIndex++;
+                patternIndex++;
             }
             else if (starIndex >= 0)
             {

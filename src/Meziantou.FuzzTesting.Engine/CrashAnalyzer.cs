@@ -14,10 +14,21 @@ public static class CrashAnalyzer
     private const int StatusAccessViolation = unchecked((int)0xC0000005);
     private const int StatusFailFast = unchecked((int)0x80131623);
 
-    // Frames of the fuzzing infrastructure, not interesting to deduplicate crashes
+    // Frames of the fuzzing infrastructure, not interesting to deduplicate crashes. The types of the fuzzer that run around
+    // the target are listed one by one, not the whole "Meziantou.FuzzTesting." namespace: when the fuzzer fuzzes its own code
+    // (fuzz/SelfFuzz), the other frames are the code under test, and ignoring them would give all the crashes the same hash.
     private static readonly string[] IgnoredFramePrefixes =
     [
-        "Meziantou.FuzzTesting.",
+        "Meziantou.FuzzTesting.Agent.",
+        "Meziantou.FuzzTesting.Core.",
+        "Meziantou.FuzzTesting.Engine.InProcessExecutor",
+        "Meziantou.FuzzTesting.FuzzInput",
+        "Meziantou.FuzzTesting.LosslessUtf8Encoding",
+        "Meziantou.FuzzTesting.Runtime.CmpLog", // Also CmpLogJson
+        "Meziantou.FuzzTesting.Runtime.Coverage",
+        "Meziantou.FuzzTesting.Runtime.FuzzRuntime",
+        "Meziantou.FuzzTesting.Runtime.Symbolic",
+        "Meziantou.FuzzTesting.Xunit.",
         "FuzzTarget_",
         "DynamicClass.FuzzTarget_",
         "System.Runtime.CompilerServices.TaskAwaiter",

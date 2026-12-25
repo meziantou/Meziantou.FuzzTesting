@@ -10,6 +10,7 @@ on:
       - 'bench/**'
       - 'docs/**'
       - 'eng/**'
+      - 'fuzz/**'
       - 'samples/**'
       - 'skills/**'
       - 'tests/**'

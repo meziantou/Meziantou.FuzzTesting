@@ -486,11 +486,9 @@ public static partial class CmpLog
     private static string?[] DateTimeCandidates(string?[]? formats, IFormatProvider? provider)
     {
         if (formats is { Length: > 0 })
-            return [Format(SampleDate1, formats[0], provider), Format(SampleDate2, formats[0], provider), formats.Length > 1 ? Format(SampleDate1, formats[1], provider) : null];
+            return [FormatSampleExact(SampleDate1, formats[0], provider), FormatSampleExact(SampleDate2, formats[0], provider), formats.Length > 1 ? FormatSampleExact(SampleDate1, formats[1], provider) : null];
 
-        return [SampleDate1.ToString(provider), "2024-01-02", "2024-01-02T03:04:05", SampleDate1.ToString("o", CultureInfo.InvariantCulture)];
-
-        static string? Format(DateTime value, string? format, IFormatProvider? provider) => format is null ? null : value.ToString(format, provider);
+        return [FormatSample(SampleDate1, null, provider), "2024-01-02", "2024-01-02T03:04:05", SampleDate1.ToString("o", CultureInfo.InvariantCulture)];
     }
 
     private static string?[] DateTimeOffsetCandidates(string?[]? formats, IFormatProvider? provider)
@@ -498,34 +496,51 @@ public static partial class CmpLog
         var sample1 = new DateTimeOffset(SampleDate1, TimeSpan.FromHours(2));
         var sample2 = new DateTimeOffset(SampleDate2);
         if (formats is { Length: > 0 })
-            return [Format(sample1, formats[0], provider), Format(sample2, formats[0], provider), formats.Length > 1 ? Format(sample1, formats[1], provider) : null];
+            return [FormatSampleExact(sample1, formats[0], provider), FormatSampleExact(sample2, formats[0], provider), formats.Length > 1 ? FormatSampleExact(sample1, formats[1], provider) : null];
 
-        return [sample1.ToString(provider), "2024-01-02T03:04:05+02:00", "2024-01-02", sample1.ToString("o", CultureInfo.InvariantCulture)];
-
-        static string? Format(DateTimeOffset value, string? format, IFormatProvider? provider) => format is null ? null : value.ToString(format, provider);
+        return [FormatSample(sample1, null, provider), "2024-01-02T03:04:05+02:00", "2024-01-02", sample1.ToString("o", CultureInfo.InvariantCulture)];
     }
 
     private static string?[] DateOnlyCandidates(string? format, IFormatProvider? provider)
     {
         var sample = DateOnly.FromDateTime(SampleDate1);
-        return format is null ? [sample.ToString(provider), "2024-01-02"] : [sample.ToString(format, provider), DateOnly.FromDateTime(SampleDate2).ToString(format, provider)];
+        return format is null ? [FormatSample(sample, null, provider), "2024-01-02"] : [FormatSample(sample, format, provider), FormatSample(DateOnly.FromDateTime(SampleDate2), format, provider)];
     }
 
     private static string?[] TimeOnlyCandidates(string? format, IFormatProvider? provider)
     {
         var sample = TimeOnly.FromDateTime(SampleDate1);
-        return format is null ? [sample.ToString(provider), "03:04:05"] : [sample.ToString(format, provider), TimeOnly.FromDateTime(SampleDate2).ToString(format, provider)];
+        return format is null ? [FormatSample(sample, null, provider), "03:04:05"] : [FormatSample(sample, format, provider), FormatSample(TimeOnly.FromDateTime(SampleDate2), format, provider)];
     }
 
     private static string?[] TimeSpanCandidates(string? format, IFormatProvider? provider)
     {
         var sample = new TimeSpan(1, 2, 3, 4, 5);
-        return format is null ? ["01:02:03", "1.02:03:04", sample.ToString()] : [sample.ToString(format, provider), new TimeSpan(0, 2, 3, 4).ToString(format, provider)];
+        return format is null ? ["01:02:03", "1.02:03:04", sample.ToString()] : [FormatSample(sample, format, provider), FormatSample(new TimeSpan(0, 2, 3, 4), format, provider)];
     }
 
     private static string?[] GuidCandidates(string? format)
-        => format is null ? [SampleGuid.ToString("D"), SampleGuid.ToString("N")] : [SampleGuid.ToString(format)];
+        => format is null ? [SampleGuid.ToString("D"), SampleGuid.ToString("N")] : [FormatSample(SampleGuid, format, provider: null)];
 
     private static string?[] DoubleCandidates(IFormatProvider? provider)
-        => ["1", 1.5.ToString(provider), "-1", "0"];
+        => ["1", FormatSample(1.5, null, provider), "-1", "0"];
+
+    private static string? FormatSampleExact(IFormattable value, string? format, IFormatProvider? provider)
+        => format is null ? null : FormatSample(value, format, provider);
+
+    /// <summary>
+    /// Formats a sample value with the format of the target, or returns <see langword="null"/> if it is invalid: TryParseExact
+    /// returns <see langword="false"/> for most of the formats that make ToString throw.
+    /// </summary>
+    private static string? FormatSample(IFormattable value, string? format, IFormatProvider? provider)
+    {
+        try
+        {
+            return value.ToString(format, provider);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 }

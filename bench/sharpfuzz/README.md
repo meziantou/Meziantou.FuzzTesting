@@ -1,6 +1,6 @@
 # Comparison with SharpFuzz
 
-The targets of the [benchmark](../README.md), fuzzed by [SharpFuzz](https://github.com/Metalnem/sharpfuzz) 2.3.0 with libFuzzer ([libfuzzer-dotnet](https://github.com/Metalnem/libfuzzer-dotnet)) and by `dotnet fuzz`, with the same budgets of executions, in the same Linux container.
+The planted bugs of the [benchmark](../README.md), fuzzed by [SharpFuzz](https://github.com/Metalnem/sharpfuzz) 2.3.0 with libFuzzer ([libfuzzer-dotnet](https://github.com/Metalnem/libfuzzer-dotnet)) and by `dotnet fuzz`, with the same budgets of executions, in the same Linux container.
 
 ## Running
 
@@ -14,13 +14,15 @@ docker run --rm -v "$PWD/bench/sharpfuzz:/work" sharpfuzz-cmp /work/compare.sh 5
 python3 bench/sharpfuzz/summarize.py
 ```
 
-[`compare.sh`](compare.sh) publishes the [harness](Harness/Program.cs) (it calls the same target methods, from the same build) and instruments the targets and the parsers with `sharpfuzz`. Then it runs each target with both fuzzers: `libfuzzer-dotnet -runs=N -seed=S` (with the seed file of [`seeds`](seeds) for `JsonProperty`, the value of its `[FuzzSeed]`), and `dotnet fuzz run --runs N --seed S`. The coverage of both corpora is measured the same way, with `dotnet fuzz coverage` (blocks of the parser). For the planted bugs, the harness prints the number of executions when the target throws: libFuzzer only prints it every power of two.
+[`compare.sh`](compare.sh) publishes the [harness](Harness/Program.cs) (it calls the same target methods, from the same build) and instruments the targets with `sharpfuzz`. Then it runs each target with both fuzzers: `libfuzzer-dotnet -runs=N -seed=S` (with the seed file of [`seeds`](seeds) for `JsonProperty`, the value of its `[FuzzSeed]`), and `dotnet fuzz run --runs N --seed S`. The harness prints the number of executions when the target throws: libFuzzer only prints it every power of two.
+
+The coverage targets of the benchmark are not compared anymore: their parsers are now those of the shared framework, and SharpFuzz instruments the assemblies of the output folder, where the framework isn't. The coverage below was measured when they were NuGet packages: check out c1598f5 to run it again.
 
 ## Results
 
 Linux arm64 container (Docker on Apple Silicon, 15 CPUs), 5 seeds, 5 runs at a time, December 2026.
 
-Blocks of the parser covered by the corpus after 300,000 executions (median, min–max), and the duration of the run (`dotnet fuzz` 9cdd9ae):
+Blocks of the parser covered by the corpus after 300,000 executions (median, min–max), measured with `dotnet fuzz coverage` for both fuzzers, and the duration of the run (`dotnet fuzz` 9cdd9ae, with the former coverage targets):
 
 | Target | SharpFuzz | dotnet fuzz | Ratio |
 | --- | ---: | ---: | ---: |

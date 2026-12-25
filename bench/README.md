@@ -6,7 +6,7 @@ Measures whether a change of the fuzzing strategies (mutations, scheduling, solv
 
 [`benchmark.json`](benchmark.json) lists the targets of [`FuzzBench.Targets`](FuzzBench.Targets) (the name doesn't start with `Meziantou.FuzzTesting`, whose assemblies are never instrumented):
 
-- **Coverage targets** (`LibraryTargets`): open-source parsers, of text formats (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning) and binary formats (Google.Protobuf, System.Formats.Cbor, MessagePack, and System.Formats.Asn1, an assembly of the shared framework), instrumented with `--include`. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
+- **Coverage targets** (`LibraryTargets`): parsers of the .NET shared framework, of text formats (JSON, regular expressions, the expressions of `DataTable`, HTTP headers, mail addresses, type names) and binary formats (ASN.1, ECMA-335 metadata, ZIP, TAR), instrumented with `--include`. They don't use NuGet packages: a vulnerability published for a package would break the build of the repository (NU1903). The version of the parsers is the one of the installed .NET 10 runtime, so compare configurations run on the same machine, not the coverage of two machines. The score is the number of features (edges and hit counts) reached in a fixed number of executions. Exceptions are caught: a parser that throws on invalid input is not a bug here.
 - **Bug targets** (`PlantedBugs`): a bug behind a condition that each strategy of the fuzzer is meant to solve: a magic string compared in pieces (`Version`), a sequence of keywords found in a hash table (`KeywordSequence`), conditions in several sections of a file (`Ini`), a property of a nested JSON object with a seed (`JsonProperty`), a checksum (`Checksum`), affine conditions on bytes (`AffineBytes`), two equations on two integers (`CoupledEquations`), a state machine whose progress is in an enum, not in the code that runs (`TransactionStateMachine`), equations on the characters of a key and a value split from a string (`KeyValueEquations`), equations on two numbers parsed from text with `int.TryParse` (`ParsedEquations`). The score is the number of executions to find the bug, at most the budget of the target.
 
 A fixed number of executions, rather than a duration, makes the results independent of the load of the machine. The executions per second are reported, but they depend on the load.
@@ -61,6 +61,8 @@ To compare strategies without rebuilding, the engine reads these environment var
 
 macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, December 2026. Each change is measured against the version before it, or with its experiment switch.
 
+These results were measured with the former coverage targets, parsers of NuGet packages (YamlDotNet, Tomlyn, Markdig, HtmlAgilityPack, Newtonsoft.Json, Acornima, NuGet.Versioning, Google.Protobuf, System.Formats.Cbor, MessagePack) and Asn1: their coverage can't be compared with the current targets. Check out c1598f5 to run them again.
+
 | Change | Coverage (geometric mean) | Planted bugs |
 | --- | --- | --- |
 | Rare-edge scheduling (`sqrt`) | +3.1 % (better on 5 targets, worse on none) | No difference |
@@ -85,4 +87,4 @@ macOS, Apple Silicon, 5 seeds, the runs of all configurations interleaved, Decem
 
 `KeywordSequence` and `Ini` are not found on every seed in 2,000,000 executions. In `KeywordSequence`, the progress through the keywords is in an `int` counter: the counters make each step new coverage, but the search for the next keyword in a hash table still takes hundreds of thousands of executions. In `Ini`, the last condition combines values of three settings in two sections: the joins of corpus entries find it on most seeds, not all. `KeywordSequence` is left as a goal.
 
-[SharpFuzz comparison](sharpfuzz/README.md): the same targets with SharpFuzz and libFuzzer, in a Linux container.
+[SharpFuzz comparison](sharpfuzz/README.md): the planted bugs with SharpFuzz and libFuzzer, in a Linux container.

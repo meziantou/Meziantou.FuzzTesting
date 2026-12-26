@@ -41,6 +41,21 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     public static TheoryData<string> InstrumentationMethodNames => new(InstrumentationSamples.AllMethodNames);
 
     [Fact]
+    public void CheckedUnsignedOperations_OperandsWithTheHighBit()
+    {
+        Assert.Equal(-54, Symbolic.Binary32(-16, 38, 0, (int)SymbolicInstruction.SubOvfUn));
+        Assert.Equal(-15, Symbolic.Binary32(-16, 1, 0, (int)SymbolicInstruction.AddOvfUn));
+        Assert.Equal(-16, Symbolic.Binary32(-16, 1, 0, (int)SymbolicInstruction.MulOvfUn));
+        Assert.Equal(-54, Symbolic.Binary64(-16, 38, 0, (int)SymbolicInstruction.SubOvfUn));
+        Assert.Equal(-15, Symbolic.Binary64(-16, 1, 0, (int)SymbolicInstruction.AddOvfUn));
+        Assert.Equal(-16, Symbolic.Binary64(-16, 1, 0, (int)SymbolicInstruction.MulOvfUn));
+
+        Assert.Throws<OverflowException>(() => Symbolic.Binary32(1, -1, 0, (int)SymbolicInstruction.SubOvfUn));
+        Assert.Throws<OverflowException>(() => Symbolic.Binary32(-1, 1, 0, (int)SymbolicInstruction.AddOvfUn));
+        Assert.Throws<OverflowException>(() => Symbolic.Binary64(-1, 2, 0, (int)SymbolicInstruction.MulOvfUn));
+    }
+
+    [Fact]
     public void AssemblyIsInstrumented()
     {
         Assert.True(_samples.Result.IsInstrumented);
@@ -389,6 +404,41 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     }
 
     [Fact]
+    public void Explore_InvalidByteOfAString()
+    {
+        // 0xF6 is read as U+FFFD: its value in the problem is the one of the character, not of the byte
+        byte[] data = [0xF6];
+        var (trace, reads) = Run(data);
+        var target = Assert.Single(new ConcolicExplorer().GetTargets(trace, data, reads));
+        Assert.Equal(0xFFFDUL, Assert.Single(target.Problem.Variables).CurrentValue);
+
+        var solution = new BuiltInSolver(deterministic: true).Solve(target.Problem, TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        var result = ConcolicExplorer.ApplyModel(data, reads, target, solution.Model!);
+        Assert.Equal(1, Assert.Single(Run(result!).Trace.Branches).Outcome);
+
+        (ConcolicTrace Trace, FuzzInputRead[] Reads) Run(byte[] data)
+        {
+            var input = new FuzzInput(data, trackReads: true);
+            var text = input.ReadRemainingString();
+            Symbolic.Attach(Header);
+            Symbolic.BeginExecution();
+            try
+            {
+                Symbolic.RegisterInputString(text, 0);
+                Symbolic.Enter(0, 2, 0);
+                var c = Symbolic.StringChar(text, 0, 0);
+                Symbolic.CompareBranch32(c, 0x100, 0, (int)SymbolicInstruction.Blt, site: 1);
+            }
+            finally
+            {
+                Symbolic.EndExecution();
+            }
+
+            return (ConcolicTrace.Read(Header)!, input.Reads.ToArray());
+        }
+    }
+
+    [Fact]
     public void StringReadLayout_MapsTheCharactersOfOneByte()
     {
         // "a", "é" (2 bytes), 0xFF (invalid: U+FFFD), "😀" (4 bytes: 2 chars), "b"
@@ -480,6 +530,20 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
         var target = CreateTarget(problem, new Dictionary<int, ConcolicVariable> { [0] = new(0, 1, ByteCount: 2) });
         var result = ConcolicExplorer.ApplyModel([(byte)'a', 0xC3, 0xA9, (byte)'b'], reads, target, new Dictionary<int, ulong> { [0] = value });
         Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData(FuzzInputReadKind.String)]
+    [InlineData(FuzzInputReadKind.RemainingString)]
+    public void ApplyModel_Backslash_IsACharacterOfTheString(FuzzInputReadKind kind)
+    {
+        var reads = new[] { new FuzzInputRead(0, 3, kind) };
+        var problem = new SolverProblem();
+        problem.Variables.Add(new SolverVariable(0, 7));
+        var target = CreateTarget(problem, new Dictionary<int, ConcolicVariable> { [0] = new(0, 1) });
+        var result = ConcolicExplorer.ApplyModel("abc"u8, reads, target, new Dictionary<int, ulong> { [0] = '\\' });
+        var input = new FuzzInput(result!);
+        Assert.Equal("a\\c", kind == FuzzInputReadKind.String ? input.ReadString() : input.ReadRemainingString());
     }
 
     [Fact]

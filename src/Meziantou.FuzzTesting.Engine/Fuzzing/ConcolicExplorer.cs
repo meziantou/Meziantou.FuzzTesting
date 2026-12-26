@@ -238,6 +238,13 @@ public sealed class ConcolicExplorer
                 if (variable.ByteIndex >= read.Length || offset >= bytes.Length)
                     return null;
 
+                if (read.Kind == FuzzInputReadKind.String && (byte)value == (byte)'\\')
+                {
+                    // An unescaped backslash is the end of the string
+                    splices.Add((offset, 1, EncodeCharacter('\\', read)!, variable.ReadIndex));
+                    continue;
+                }
+
                 bytes[offset] = (byte)value;
             }
             else
@@ -636,7 +643,8 @@ public sealed class ConcolicExplorer
             if (index >= layout.Text.Length || layout.Text[index] != node.Right)
                 return value;
 
-            if (layout.ByteIndexes[index] < 0)
+            // An invalid byte is one byte too, but the character is not its value (U+FFFD, or an unpaired surrogate)
+            if (layout.ByteIndexes[index] < 0 || node.Right >= 0x80)
             {
                 var (start, length) = layout.ByteRanges[index];
                 var isPair = index + 1 < layout.ByteRanges.Length && layout.ByteRanges[index + 1].Start < 0;

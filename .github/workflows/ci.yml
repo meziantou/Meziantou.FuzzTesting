@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           global-json-file: global.json
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       # The stack needed to report a stack overflow on Windows depends on the CPU, and the runners don't all have the same
       - name: Show the CPU

@@ -11,6 +11,9 @@ public sealed class RegressionTests
     [FuzzRegressionTheory(typeof(RegexGeneratorTargets), OneCasePerTarget = true)]
     public void RegexGenerator(FuzzRegressionCase c) => c.Run();
 
+    [FuzzRegressionTheory(typeof(RewriterTargets), OneCasePerTarget = true)]
+    public void Rewriter(FuzzRegressionCase c) => c.Run();
+
     [FuzzRegressionTheory(typeof(SolverTargets), OneCasePerTarget = true)]
     public void Solver(FuzzRegressionCase c) => c.Run();
 
@@ -37,4 +40,22 @@ public sealed class RegressionTests
 
     [FuzzRegressionTheory(typeof(StringReadLayoutTargets), OneCasePerTarget = true)]
     public void StringReadLayout(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(CollectionHookTargets), OneCasePerTarget = true)]
+    public void CollectionHook(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(ConcolicTargets), OneCasePerTarget = true)]
+    public void Concolic(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(CoverageTriageTargets), OneCasePerTarget = true)]
+    public void CoverageTriage(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(JsonHookTargets), OneCasePerTarget = true)]
+    public void JsonHook(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(ValueHookTargets), OneCasePerTarget = true)]
+    public void ValueHook(FuzzRegressionCase c) => c.Run();
+
+    [FuzzRegressionTheory(typeof(XmlHookTargets), OneCasePerTarget = true)]
+    public void XmlHook(FuzzRegressionCase c) => c.Run();
 }

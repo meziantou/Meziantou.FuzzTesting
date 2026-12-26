@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.Loader;
 using Meziantou.FuzzTesting.Core;
 
 namespace Meziantou.FuzzTesting.Metadata.Tests;
@@ -36,6 +38,44 @@ public sealed class BehaviorTests(ITestOutputHelper output)
         var outputPath = Path.Combine(directory, Path.GetFileName(assembly.Path));
         AssemblyRewriter.Rewrite(assembly.Path, outputPath);
         AssertStackTraceHasLineNumber(outputPath);
+    }
+
+    /// <summary>Valid IL, that the C# compiler doesn't emit.</summary>
+    [Fact]
+    public void SwitchWithoutTarget()
+    {
+        var builder = new PersistedAssemblyBuilder(new AssemblyName("EmptySwitch"), typeof(object).Assembly);
+        var type = builder.DefineDynamicModule("EmptySwitch").DefineType("C", TypeAttributes.Public);
+        var il = type.DefineMethod("M", MethodAttributes.Public | MethodAttributes.Static, typeof(int), [typeof(int)]).GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+
+        // ILGenerator doesn't accept an empty array of labels: the number of targets is the 4 bytes of the "nop" (0)
+        il.Emit(OpCodes.Switch);
+        for (var i = 0; i < sizeof(int); i++)
+        {
+            il.Emit(OpCodes.Nop);
+        }
+
+        il.Emit(OpCodes.Ldc_I4, 42);
+        il.Emit(OpCodes.Ret);
+        type.CreateType();
+
+        var directory = TestEnvironment.CreateTempDirectory("empty-switch");
+        var inputPath = Path.Combine(directory, "EmptySwitch.dll");
+        var outputPath = Path.Combine(directory, "rewritten.dll");
+        builder.Save(inputPath);
+        AssemblyRewriter.Rewrite(inputPath, outputPath);
+
+        var context = new AssemblyLoadContext("empty-switch", isCollectible: true);
+        try
+        {
+            var method = context.LoadFromAssemblyPath(outputPath).GetType("C")!.GetMethod("M")!;
+            Assert.Equal(42, method.Invoke(null, [0]));
+        }
+        finally
+        {
+            context.Unload();
+        }
     }
 
     /// <summary>Copies an assembly (and its PDB) alone in a folder, so its references come from the default load context.</summary>

@@ -164,6 +164,14 @@ public static class ILMethodBodyEncoder
                     continue;
                 case ILOperandKind.Switch:
                     var targets = instruction.SwitchTargets;
+                    if (targets.Length == 0)
+                    {
+                        // Valid, but InstructionEncoder.Switch doesn't accept it
+                        encoder.OpCode(opCode);
+                        codeBuilder.WriteUInt32(0);
+                        continue;
+                    }
+
                     var switchEncoder = encoder.Switch(targets.Length);
                     foreach (var target in targets)
                     {

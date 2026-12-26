@@ -64,7 +64,11 @@ foreach ($target in $Targets) {
         Copy-Item (Join-Path $savedDirectory "*") $workDirectory -Recurse -Force
     }
 
-    dotnet $cli run @arguments --output $workDirectory --max-time "${seconds}s" --jobs 0 --keep-going --ignore-known-crashes 2>&1 |
+    # The targets of the hooks compare them with the .NET methods: the fuzzer must not replace these methods with its own hooks
+    $runArguments = $arguments
+    if ($target -like "*HookTargets.*") { $runArguments += "--no-cmplog" }
+
+    dotnet $cli run @runArguments --output $workDirectory --max-time "${seconds}s" --jobs 0 --keep-going --ignore-known-crashes 2>&1 |
         Tee-Object -FilePath (Join-Path $logsDirectory "$target.log")
     $exitCode = $LASTEXITCODE
     if ($exitCode -notin 0, 1) {

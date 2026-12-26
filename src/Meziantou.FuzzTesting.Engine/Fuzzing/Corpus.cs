@@ -1,13 +1,14 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace Meziantou.FuzzTesting.Engine.Fuzzing;
 
 public sealed class CorpusEntry
 {
-    internal CorpusEntry(byte[] data, int[] features)
+    internal CorpusEntry(byte[] data, ReadOnlySpan<int> features)
     {
         Data = data;
-        Features = features;
+        CompactFeatures = new CompactFeatures(features);
         Id = ComputeId(data);
     }
 
@@ -16,8 +17,11 @@ public sealed class CorpusEntry
 
     public byte[] Data { get; }
 
-    /// <summary>Features (edge * 8 + bucket) hit by this input, sorted.</summary>
-    public int[] Features { get; }
+    /// <summary>Features (edge * 8 + bucket) hit by this input, sorted. Each call creates a new array.</summary>
+    public int[] Features => CompactFeatures.ToArray();
+
+    /// <summary>The features, without creating an array.</summary>
+    internal CompactFeatures CompactFeatures { get; }
 
     public TimeSpan ExecutionTime { get; internal set; }
 
@@ -139,7 +143,7 @@ public sealed class Corpus
 
     public CorpusEntry Add(byte[] data, List<int> features, TimeSpan executionTime, bool writeToDisk = true)
     {
-        var entry = new CorpusEntry(data, [.. features]) { ExecutionTime = executionTime };
+        var entry = new CorpusEntry(data, CollectionsMarshal.AsSpan(features)) { ExecutionTime = executionTime };
         if (!_ids.Add(entry.Id))
             return _entries.First(e => e.Id == entry.Id);
 
@@ -147,7 +151,7 @@ public sealed class Corpus
         TotalSize += data.Length;
         MaxEntrySize = Math.Max(MaxEntrySize, data.Length);
         List<CorpusEntry>? replaced = null;
-        foreach (var feature in entry.Features)
+        foreach (var feature in features)
         {
             if (!_owners.TryGetValue(feature, out var owner))
             {
@@ -330,7 +334,7 @@ public sealed class Corpus
             return;
 
         var rarest = uint.MaxValue;
-        foreach (var feature in entry.Features)
+        foreach (var feature in entry.CompactFeatures)
         {
             var edge = feature >> 3;
             if ((uint)edge < (uint)edgeHits.Length && edgeHits[edge] < rarest)

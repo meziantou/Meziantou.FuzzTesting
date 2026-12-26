@@ -97,7 +97,9 @@ public static class ParseHookTargets
         Number<Half>(s, style, provider);
         Number<double>(s, style, provider);
         Number<decimal>(s, style, provider);
-        Number<BigInteger>(s, style, provider);
+
+        // .NET takes seconds to parse a number of millions of digits, such as 1E40000000
+        Number<BigInteger>(s, s?.Length > 6 ? style & ~NumberStyles.AllowExponent : style, provider);
 
         HookAssert.Same("Convert.ToByte", () => Convert.ToByte(s), site => CmpLog.ConvertToByte(s, site));
         HookAssert.Same("Convert.ToByte", () => Convert.ToByte(s, fromBase), site => CmpLog.ConvertToByteBase(s, fromBase, site));

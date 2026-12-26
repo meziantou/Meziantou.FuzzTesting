@@ -13,6 +13,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Core\CoverageTriage.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Core\SharedMemory.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\BranchSolver.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\ConcolicExplorer.cs" LinkBase="UnderTest" />
@@ -24,8 +25,11 @@
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\Mutators.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\TextMutators.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Mutations\WordDictionary.cs" LinkBase="UnderTest" />
-    <Compile Include="..\..\src\Meziantou.FuzzTesting.Instrumentation\Glob.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Instrumentation\*.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Metadata\*.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Metadata\IL\*.cs" LinkBase="UnderTest\IL" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Runtime\*.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Runtime.Json\CmpLogJson.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\BitVector.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\BuiltInSolver.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Solver\SolverExpression.cs" LinkBase="UnderTest" />

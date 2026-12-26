@@ -39,6 +39,10 @@ public sealed class Fuzzer : IDisposable
     // input-to-state have the same comparisons as their parent, and would otherwise give the same candidates forever
     private const int MaxInputToStateComparisonUses = 4;
 
+    // The uses are forgotten beyond this number of comparisons (about 50 MB): a target that compares hashes or counters
+    // has new operands in each entry, and the table would grow for the whole run. The comparisons can then be used again.
+    private const int MaxTrackedInputToStateComparisons = 1 << 20;
+
     // Input-to-state also runs on some of the mutated inputs whose comparisons are sampled, even when they find no new
     // coverage: a value that the coverage doesn't see (a key that is not found, a field compared at the end) is replaced
     // in the mutant, which may already have the other parts of the condition. At most this number of candidates per
@@ -1113,6 +1117,11 @@ public sealed class Fuzzer : IDisposable
     /// <summary>Queues the comparisons of an entry for input-to-state, except the ones already used for other entries.</summary>
     private void EnqueueInputToState(CorpusEntry entry, List<CmpLogEntry> comparisons)
     {
+        if (_inputToStateComparisonUses.Count >= MaxTrackedInputToStateComparisons)
+        {
+            _inputToStateComparisonUses.Clear();
+        }
+
         // Not sized for all the comparisons: the list is kept until the entry runs, and most comparisons are not selected
         var selected = new List<CmpLogEntry>();
         var keys = new HashSet<ulong>();

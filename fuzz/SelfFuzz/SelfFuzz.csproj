@@ -16,6 +16,7 @@
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Core\CoverageTriage.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Core\SharedMemory.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\BranchSolver.cs" LinkBase="UnderTest" />
+    <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\CompactFeatures.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\ConcolicExplorer.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\Corpus.cs" LinkBase="UnderTest" />
     <Compile Include="..\..\src\Meziantou.FuzzTesting.Engine\Fuzzing\InputFields.cs" LinkBase="UnderTest" />

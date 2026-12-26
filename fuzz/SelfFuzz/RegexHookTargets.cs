@@ -21,6 +21,8 @@ public static class RegexHookTargets
         var start = (int)input.ReadSByte();
         var pattern = input.ReadString();
         var s = input.ReadString(encoding: LosslessUtf8Encoding.Instance);
+        if (RegexPatterns.HasHugeRepeatCount(pattern))
+            return;
 
         Regex regex;
         try

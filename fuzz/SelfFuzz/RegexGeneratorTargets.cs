@@ -16,6 +16,9 @@ public static class RegexGeneratorTargets
     [FuzzSeedSource(nameof(Patterns))]
     public static void Generate(int options, string pattern)
     {
+        if (RegexPatterns.HasHugeRepeatCount(pattern))
+            return;
+
         var regexOptions = (RegexOptions)options & Options;
         try
         {

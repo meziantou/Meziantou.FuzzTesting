@@ -5,17 +5,17 @@
   <ItemGroup>
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
     <PackageVersion Include="Meziantou.Z3" Version="5.5.0" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
-    <PackageVersion Include="Microsoft.ILVerification" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <PackageVersion Include="Microsoft.ILVerification" Version="11.0.0" Condition="'$(TargetFramework)' != 'net10.0'" />
-    <PackageVersion Include="System.CommandLine" Version="2.0.15" />
-    <PackageVersion Include="System.Reflection.MetadataLoadContext" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <PackageVersion Include="Microsoft.ILVerification" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageVersion Include="Microsoft.ILVerification" Version="11.0.1" Condition="'$(TargetFramework)' != 'net10.0'" />
+    <PackageVersion Include="System.CommandLine" Version="2.0.16" />
+    <PackageVersion Include="System.Reflection.MetadataLoadContext" Version="11.0.1" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <!--
       The oldest xunit.v3 supported by Meziantou.FuzzTesting.Xunit, which depends on it: the xunit.v3 packages require
       exact versions of each other, so the restore of the test projects on an older xunit.v3 fails (NU1608). Don't update
       it with xunit.v3: the tests of this repository use the latest xunit.v3.
     -->
-    <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.0" />
+    <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
   </ItemGroup>
 </Project>

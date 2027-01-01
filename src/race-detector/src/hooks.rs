@@ -1,0 +1,154 @@
+//! The functions called by the rewritten methods.
+//!
+//! They are called with the convention of managed code, which is the one of C on all the supported platforms for
+//! arguments that fit in registers. The runtime doesn't know that the thread left managed code: a garbage collection
+//! waits for the end of the hook, so the addresses received stay valid. In return, a hook must be short, and must
+//! never call the runtime.
+
+use crate::core::history::AccessKind;
+use crate::core::order::{Sync, SyncKind};
+use crate::core::stacks::Site;
+use crate::detector;
+use crate::il::signature::{BYREF, I4, NATIVE_INT, OBJECT, TypeSig, U1};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Hook {
+    Enter,
+    Leave,
+    Visit,
+    Read,
+    Write,
+    AtomicAcquire,
+    AtomicRelease,
+    LockAcquire,
+    LockRelease,
+    HandoffAcquire,
+    HandoffRelease,
+    StartWork,
+    EndWork,
+    EnterService,
+    LeaveService,
+}
+
+impl Hook {
+    /// The address of the function.
+    #[expect(
+        clippy::as_conversions,
+        reason = "there is no other way to get the address of a function"
+    )]
+    pub(crate) fn address(self) -> usize {
+        match self {
+            Self::Enter => enter as *const (),
+            Self::Leave => leave as *const (),
+            Self::Visit => visit as *const (),
+            Self::Read => read as *const (),
+            Self::Write => write as *const (),
+            Self::AtomicAcquire => atomic_acquire as *const (),
+            Self::AtomicRelease => atomic_release as *const (),
+            Self::LockAcquire => lock_acquire as *const (),
+            Self::LockRelease => lock_release as *const (),
+            Self::HandoffAcquire => handoff_acquire as *const (),
+            Self::HandoffRelease => handoff_release as *const (),
+            Self::StartWork => start_work as *const (),
+            Self::EndWork => end_work as *const (),
+            Self::EnterService => enter_service as *const (),
+            Self::LeaveService => leave_service as *const (),
+        }
+        .expose_provenance()
+    }
+
+    /// The types of the arguments, for the signature of the call.
+    pub(crate) fn parameters(self) -> Vec<TypeSig> {
+        let address = || TypeSig(vec![BYREF, U1]);
+        let object = || TypeSig::primitive(OBJECT);
+        let frame = || TypeSig::primitive(NATIVE_INT);
+        let number = || TypeSig::primitive(I4);
+        match self {
+            Self::Leave | Self::EndWork | Self::EnterService | Self::LeaveService => vec![frame()],
+            Self::Enter | Self::Visit => vec![frame(), number()],
+            Self::Read | Self::Write => vec![address(), number(), frame(), number()],
+            Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
+            Self::LockAcquire | Self::HandoffAcquire => {
+                vec![object(), number(), frame(), number()]
+            }
+            Self::LockRelease | Self::HandoffRelease | Self::StartWork => {
+                vec![object(), frame(), number()]
+            }
+        }
+    }
+}
+
+const fn sync(kind: SyncKind, address: usize) -> Sync {
+    Sync { kind, address }
+}
+
+extern "C" fn enter(frame: usize, site: u32) {
+    detector::enter(frame, Site(site));
+}
+
+extern "C" fn leave(frame: usize) {
+    detector::leave(frame);
+}
+
+extern "C" fn visit(frame: usize, site: u32) {
+    detector::visit(frame, Site(site));
+}
+
+extern "C" fn read(address: usize, length: u32, frame: usize, site: u32) {
+    let length = usize::try_from(length).unwrap_or(0);
+    detector::access(address, length, AccessKind::Read, frame, Site(site));
+}
+
+extern "C" fn write(address: usize, length: u32, frame: usize, site: u32) {
+    let length = usize::try_from(length).unwrap_or(0);
+    detector::access(address, length, AccessKind::Write, frame, Site(site));
+}
+
+extern "C" fn atomic_acquire(address: usize, frame: usize, site: u32) {
+    detector::acquire(sync(SyncKind::Atomic, address), frame, Site(site));
+}
+
+extern "C" fn atomic_release(address: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Atomic, address), frame, Site(site));
+}
+
+/// `taken` is a `bool` of .NET: only its first byte is meaningful.
+const fn is_true(taken: u32) -> bool {
+    taken & 0xFF != 0
+}
+
+extern "C" fn lock_acquire(object: usize, taken: u32, frame: usize, site: u32) {
+    if is_true(taken) {
+        detector::acquire(sync(SyncKind::Lock, object), frame, Site(site));
+    }
+}
+
+extern "C" fn lock_release(object: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Lock, object), frame, Site(site));
+}
+
+extern "C" fn handoff_acquire(object: usize, finished: u32, frame: usize, site: u32) {
+    if is_true(finished) {
+        detector::acquire(sync(SyncKind::Handoff, object), frame, Site(site));
+    }
+}
+
+extern "C" fn handoff_release(object: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Handoff, object), frame, Site(site));
+}
+
+extern "C" fn start_work(item: usize, frame: usize, site: u32) {
+    detector::start_work(sync(SyncKind::Handoff, item), frame, Site(site));
+}
+
+extern "C" fn end_work(frame: usize) {
+    detector::end_work(frame);
+}
+
+extern "C" fn enter_service(frame: usize) {
+    detector::enter_service(frame);
+}
+
+extern "C" fn leave_service(frame: usize) {
+    detector::leave_service(frame);
+}

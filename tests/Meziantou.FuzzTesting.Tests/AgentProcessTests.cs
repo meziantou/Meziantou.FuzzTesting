@@ -299,11 +299,12 @@ public sealed class AgentProcessTests : IClassFixture<InstrumentedSamples>
     [Fact]
     public void RunBatch_TheTimeoutAppliesToEachInput()
     {
-        // Each input takes 150 ms: the batch takes longer than the timeout, but no input does
-        using var agent = StartBatchAgent(nameof(CrashTargets.Sleep), SamplesPath, timeout: TimeSpan.FromMilliseconds(400));
-        SetBatch(agent, [150], [150], [150], [150]);
+        // Each input takes 150 ms: the batch takes longer than the timeout, but no input does. The timeout is much longer
+        // than an input, as the first one can be slow on a busy machine
+        using var agent = StartBatchAgent(nameof(CrashTargets.Sleep), SamplesPath, timeout: TimeSpan.FromMilliseconds(1500));
+        SetBatch(agent, [150], [150], [150], [150], [150], [150], [150], [150], [150], [150], [150], [150]);
         var result = agent.RunBatch();
-        Assert.Equal(3, result.Index);
+        Assert.Equal(11, result.Index);
         Assert.Equal(ExecutionStatus.Success, result.Result.Status);
     }
 

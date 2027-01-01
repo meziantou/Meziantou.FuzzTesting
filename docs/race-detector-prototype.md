@@ -1,0 +1,148 @@
+# Race detector: results of the prototype
+
+The first milestone of the [specification](race-detector-spec.md): what was built, the answers to its four [questions](race-detector-spec.md#questions-for-the-prototype), and what must change in the specification.
+
+**Recommendation: continue, once CI has passed on the eight platforms.** The milestone says to stop if a hook can't be called safely on one of them. Nothing of this kind was seen, but Windows and macOS x64 were not tested yet.
+
+## Results
+
+`LostUpdate`, one process per run, on macOS Arm64:
+
+| Program | .NET 10 | .NET 11 |
+|---|---|---|
+| `LostUpdate` | race in 40 of 40 | race in 40 of 40 |
+| Corrected with `lock` on an `object` | silent in 100 of 100 | silent in 100 of 100 |
+| Corrected with `lock` on a `Lock` | silent in 100 of 100 | silent in 100 of 100 |
+
+Each race has both stacks. The reports give the module, the token of the method and the offset of the instruction. The tests find the line in the PDB, and check that it is the one of `c.Value++`.
+
+`tests/Meziantou.FuzzTesting.RaceDetector.Tests` runs these counts and the checks described below. What was really tested:
+
+| Platform | Tested | Where |
+|---|---|---|
+| macOS Arm64 | yes | Development machine |
+| Linux Arm64, glibc | yes | Official images of .NET 10 and 11, AlmaLinux 8 (glibc 2.28) |
+| Linux Arm64, musl | yes | Official Alpine images of .NET 10 and 11, Alpine 3.21 |
+| Linux x64, glibc | by emulation only | 10 runs of `LostUpdate`, of its two corrected versions and of four other programs, on both versions of .NET |
+| Linux x64, musl | by emulation only | All the tests on .NET 10. On .NET 11, 20 runs of `LostUpdate`, of its two corrected versions and of one stack |
+| Windows x64 and Arm64, macOS x64 | **no** | The code compiles and passes clippy for them. The CI jobs are written, and never ran |
+
+On Linux, the library only needs the C library and `libgcc_s.so.1`, which the official images already have. The musl build needs `-C target-feature=-crt-static`, as expected. The glibc build needs the symbols of glibc 2.28 when it is linked on AlmaLinux 8.
+
+The emulation is the one of Docker on macOS (Rosetta). The test host, which doesn't load the detector, stopped responding there once on .NET 11, so the programs were started by a script instead.
+
+## 1. How does rewritten code call a hook?
+
+**With `calli` and the managed calling convention, on the address of a native function.**
+
+The address is a constant in the code: `ldc.i8 <address>; conv.i; calli void (…)`. The signature is the one of a static managed method with simple arguments, which uses the same registers as the C convention of the platform. For the runtime, it is a call to another managed method: the thread stays in cooperative mode, so a collection waits for the end of the hook.
+
+The probe compares three ways. A hook reads a `ref long` argument 100,000 times while another thread forces compacting collections. "Moved" counts the calls after which the object had another address.
+
+| Call | Calls | Moved | ns/call |
+|---|---|---|---|
+| Managed convention, `ref` argument | ~1,150 | 0 | 1.8 |
+| Unmanaged C convention, `ref` argument | ~1,250 | 1 | 4 |
+| Unmanaged C convention, address as an integer | ~1,250 | ~64% | 4.1 to 4.5 |
+
+- The first is the fastest, and no object moves during the call.
+- In the second, the runtime generates a stub that pins the object. It is a correct alternative for a platform where the first one fails.
+- The third is the mistake to avoid: the address is wrong most of the time. The value that it reads is often still the right one, as the old copy stays in memory for a while, so a test that only reads the value doesn't see the problem.
+
+A consequence: a hook must be short, must not wait for another managed thread, and must not call the runtime, as all the collections wait for it.
+
+This relies on the managed and C conventions being the same for a few integers and pointers. It is true today on the platforms tested, but it is not documented as a guarantee. The probe is the test that fails if it changes.
+
+## 2. How are stacks recorded?
+
+**Checked methods record their own entry, calls and exit**, as the specification suggested. This needs no code specific to a platform.
+
+Exceptions are the difficult part: a method that is left by an exception doesn't run its exit hook. Each frame is therefore identified by the address of a local variable added to the method. Frames that are deeper than the current one don't exist anymore, so each hook removes them. The detector also listens to the unwinding of exceptions, for the handlers of .NET that call checked code at the same depth.
+
+A method that records its frame can't be inlined, otherwise two frames would have the same one. Methods without anything to check are left to the compiler.
+
+To ignore the local variables, the detector needs the end of the stack of each thread. It must not use `pthread_getattr_np` for the main thread: musl then calls `mremap` on each page below the stack until one is not mapped. Under the emulation of x64 on macOS, nothing separates the stack from the rest, so it went through 35 GB of memory, damaged it, and .NET crashed in each run. The detector reads `/proc/self/maps` instead.
+
+The stacks are exact in the eight cases tested, on both versions: nested calls, recursion, an exception caught by the program, an exception caught by .NET, an exception filter, code after an `await`, an async method called by another one, and an iterator. In .NET 11, the programs use runtime async: its methods are rewritten like the others, and their stacks are the same.
+
+The lines of the exceptions of the program don't change, because the detector gives the map of the offsets to the runtime.
+
+The cost, in a loop on one thread of macOS Arm64:
+
+| | Without the detector | With it |
+|---|---|---|
+| Read a field | 0.2 ns | 57 ns |
+| Call a method without any access | 1.7 ns | 43 ns |
+| Call a method that reads a field | 1.2 ns | 107 ns |
+
+So recording the stack costs about as much as checking the access. All the hooks take a single lock, so several threads are slower than that. `LostUpdate` takes 0.14 s instead of 0.02 s, mostly to compile the code of .NET, whose precompiled version can't be used.
+
+## 3. How are accidental orders avoided?
+
+**The atomic operations of .NET are followed, except in a short list of methods whose meaning is known.**
+
+Following everything is correct but hides most races. In `SharedServices`, two work items only have a pool in common, and run 100 ms apart. Runs that find the race, out of 20, the same on .NET 10 and 11 unless noted:
+
+| Both work items use | Everything followed | With the list |
+|---|---|---|
+| Nothing | 0 | 20 |
+| `ArrayPool<byte>.Shared` | 0 | 20 |
+| `Task` and its continuation | 0 | 20 |
+| `ThreadPool.QueueUserWorkItem` | 0 | 20 |
+| `new Timer` | 0 | **2 (.NET 10), 8 (.NET 11)** |
+| `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
+
+The list has 22 entries, all in `System.Private.CoreLib`:
+
+- **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
+- **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
+- **Each work item, task and thread is its own unit**, which the code calls a *strand*. It is only ordered after who started it, and not after what ran before on the same thread. This also solves O10.
+
+Everything else works without being listed, which is what O8 asks: `await`, `Task.WhenAll`, `SemaphoreSlim`, `Parallel`, continuations, `Volatile` and `Interlocked`. A correct program that uses them all, 50 times per run, was silent in every run.
+
+If a method of the list doesn't exist in the running version of .NET, the detector reports an error: a new version can't make it silently wrong.
+
+**Known gap: timers.** All the timers share a few queues, each with its own lock, so two threads that use timers are ordered. `Task.Delay` uses them too: a race after it was missed once during the tests. This gap hides races and can't give a false one. To solve it, setting a timer must be before its callback, and the end of the callback before the return of `DisposeAsync`. It belongs to the second milestone, with the other types of O7. `SharedServices Timer` reproduces it.
+
+## 4. What is done at a garbage collection?
+
+**The history follows the objects.** The runtime gives the ranges of memory that moved or survived. What is in a collected range and isn't in these lists is dead, and is forgotten.
+
+| | Following | Forgetting |
+|---|---|---|
+| Race between two accesses separated by a collection | 20 of 20 | 0 of 20 |
+| Correct program where objects reuse the addresses of others | silent, 30 of 30 | silent, 10 of 10 |
+| Compacting collection, with 1,000,000 objects in the history | 56 to 60 ms | 15 to 17 ms |
+| The same without the detector | 5 to 7 ms | |
+
+It is reliable: with a modified detector that doesn't follow the moves, the second program gives false races in 10 of 10 runs, so the test would see a mistake. It costs about 40 ms per million objects in the history, which is acceptable as speed is not a goal.
+
+Two consequences:
+
+- Orders must always follow the objects, even if the history doesn't: losing one would give a false race.
+- Listening to collections disables the concurrent ones. Nothing moves while a hook runs.
+
+## Proposed changes to the specification
+
+1. **`redundant_pub_crate` must be allowed.** This rule of `nursery` asks for `pub` where `unreachable_pub`, which is also in the list, asks for `pub(crate)`. No code satisfies both. `Cargo.toml` allows it, with the reason, which the specification accepts for `nursery`; the block of settings should have the same line.
+2. **Question 2 is answered:** entries and exits, with frames identified by their address.
+3. **O9 is answered:** a list of known methods, checked at startup. Milestone 2 must add timers, with a test for each service.
+4. **T3 and T4:** there is no official image of .NET 10 on Alpine 3.21. CI tests the official images, and Alpine 3.21 with the files of .NET copied in it.
+5. **The pinned toolchain installs itself.** With `rust-toolchain.toml`, `cargo` in `src/race-detector` downloads Rust 1.100.1 through rustup if it is missing. The documentation for contributors should say so.
+
+## What the prototype doesn't do
+
+These are rules of the specification, for the next milestones. These can give **false races**, which was checked with a small program for each:
+
+- Publication (O5): the content of an object shared through an ordinary reference is reported.
+- Static constructors: reading a field that one of them wrote is reported.
+- Synchronized methods (`MethodImplOptions.Synchronized`) are not seen as locks.
+
+The others only miss races:
+
+- Statistics counters (O3): `Interlocked.Increment` orders the threads even if its result is ignored.
+- Timers, as explained above.
+- Atomic operations are not recorded as accesses, so an ordinary write that conflicts with one is not found (O4).
+- Array elements and collections (C3) are not checked, and the checked code can't be selected (C2).
+- The memory used by the history is not limited.
+- Deadlocks, `dotnet fuzz race`, and the packages.

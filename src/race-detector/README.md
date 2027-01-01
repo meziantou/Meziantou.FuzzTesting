@@ -1,0 +1,54 @@
+# Race detector
+
+The native library that finds data races in .NET programs. It is a CLR profiler written in Rust, without any dependency. What it must do is in [race-detector-spec.md](../../docs/race-detector-spec.md), and how it works is in [race-detector-prototype.md](../../docs/race-detector-prototype.md).
+
+It is a prototype: it is not in the packages, and `dotnet fuzz` doesn't use it.
+
+## Build and test
+
+Only this folder needs [Rust](https://rustup.rs). `cargo` downloads the version of `rust-toolchain.toml` if it is missing.
+
+```shell
+cd src/race-detector
+cargo build --release
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+The tests in C# use the library of `target/release`, or the one of `MEZIANTOU_RACE_TEST_LIBRARY`. Without it, they are skipped, except on CI.
+
+```shell
+dotnet test --project tests/Meziantou.FuzzTesting.RaceDetector.Tests -c Release
+```
+
+For Linux, glibc and musl, with Docker, from any system:
+
+```shell
+dotnet build tests/Meziantou.FuzzTesting.RaceDetector.Tests -c Release
+sh src/race-detector/test-linux.sh musl src/race-detector/target/musl
+```
+
+## Run a program with it
+
+| Variable | |
+|---|---|
+| `CORECLR_ENABLE_PROFILING` | `1` |
+| `CORECLR_PROFILER` | `{65CDE301-BC68-4514-BE29-81B5C6FCAED4}` |
+| `CORECLR_PROFILER_PATH_ARM64` or `CORECLR_PROFILER_PATH_64` | The path of the library |
+| `MEZIANTOU_RACE_LOG` | The file that receives the reports, one JSON object per line |
+| `MEZIANTOU_RACE_MODE` | `race` (default), or `probe`: only check that the detector works |
+| `MEZIANTOU_RACE_TRACE` | `1` also writes each order between threads, and the two methods that made it |
+| `MEZIANTOU_RACE_SYNC`, `MEZIANTOU_RACE_GC` | `all` and `forget` turn off parts of the detector, to measure what they bring |
+
+The log starts with `ready` and finishes with `end`. Without `ready`, the detector was not active. Without `end`, the process was killed. `error` and `skipped` say what was not checked.
+
+## Structure
+
+| | |
+|---|---|
+| `src/core` | The order of the threads, the history of the memory and the stacks. Doesn't depend on .NET |
+| `src/il` | Reads and writes the body of methods |
+| `src/clr` | The interfaces of the runtime |
+| `src/rewriter` | What is added to the methods, and the methods of .NET whose meaning is known (`runtime.rs`) |
+| `src/detector.rs`, `src/hooks.rs`, `src/profiler.rs` | What happens when the program and the runtime call the detector |

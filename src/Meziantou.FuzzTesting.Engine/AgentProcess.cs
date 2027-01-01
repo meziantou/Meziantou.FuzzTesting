@@ -42,7 +42,9 @@ public sealed class AgentProcess : IFuzzExecutor
     private readonly Lock _outputLock = new();
 
     // Process isn't thread-safe: while the watchdog refreshes it, the process looks like it is still running, and
-    // Process.ExitCode throws
+    // Process.ExitCode throws. The watchdog holds the lock while it uses the process, and the engine while it attaches,
+    // detaches or reads it. Once detached (_process is null), the process belongs to the engine. Never wait for the exit
+    // of the process with the lock: the watchdog could not kill it
     private readonly Lock _processInfoLock = new();
     private readonly Thread _watchdog;
     private readonly List<string> _warnings = [];
@@ -612,8 +614,11 @@ public sealed class AgentProcess : IFuzzExecutor
         process.BeginErrorReadLine();
         process.BeginOutputReadLine();
         ProcessStartCount++;
-        _process = process;
-        ApplyMemoryLimit(process, settings);
+        lock (_processInfoLock)
+        {
+            _process = process;
+            ApplyMemoryLimit(process, settings);
+        }
 
         Volatile.Write(ref _deadline, Stopwatch.GetTimestamp() + (long)(_options.StartupTimeout.TotalSeconds * Stopwatch.Frequency));
         Message? message = null;
@@ -674,7 +679,7 @@ public sealed class AgentProcess : IFuzzExecutor
     /// Waits for the agent to connect to the pipe, on a dedicated thread (not the thread pool, which may be busy).
     /// Returns <see langword="false"/> if the agent exited first (or was killed by the startup timeout).
     /// </summary>
-    private static bool WaitForConnection(NamedPipeServerStream pipe, string pipeName, Process process)
+    private bool WaitForConnection(NamedPipeServerStream pipe, string pipeName, Process process)
     {
         // Not disposed: the thread may still set it after a timeout below
 #pragma warning disable CA2000 // Dispose objects before losing scope
@@ -706,7 +711,13 @@ public sealed class AgentProcess : IFuzzExecutor
 
         while (!done.Wait(50))
         {
-            if (process.HasExited)
+            bool hasExited;
+            lock (_processInfoLock)
+            {
+                hasExited = process.HasExited;
+            }
+
+            if (hasExited)
             {
                 // Release the waiting thread with a connection of our own: the pipe is not used, the agent is dead
                 try
@@ -808,7 +819,10 @@ public sealed class AgentProcess : IFuzzExecutor
         {
             if (!process.WaitForExit(TimeSpan.FromSeconds(10)))
             {
-                KillProcess(process);
+                lock (_processInfoLock)
+                {
+                    KillProcess(process);
+                }
             }
 
             process.WaitForExit(); // Flush the redirected output
@@ -846,8 +860,14 @@ public sealed class AgentProcess : IFuzzExecutor
 
     private void StopProcess(bool graceful)
     {
-        var process = _process;
-        _process = null;
+        // Detach the process: the watchdog doesn't use it anymore
+        Process? process;
+        lock (_processInfoLock)
+        {
+            process = _process;
+            _process = null;
+        }
+
         if (process is not null)
         {
             if (graceful && !process.HasExited)
@@ -888,8 +908,13 @@ public sealed class AgentProcess : IFuzzExecutor
 
         try
         {
-            process.Refresh();
-            var workingSet = process.WorkingSet64;
+            long workingSet;
+            lock (_processInfoLock)
+            {
+                process.Refresh();
+                workingSet = process.WorkingSet64;
+            }
+
             if (workingSet > MemoryLimitMB * 1024L * 1024L * _options.RecycleMemoryThreshold)
             {
                 RecycleCount++;
@@ -912,69 +937,73 @@ public sealed class AgentProcess : IFuzzExecutor
     private void WatchdogLoop()
     {
         var lastMemoryCheck = Stopwatch.GetTimestamp();
+        var sleepMilliseconds = 5;
         while (!_disposed)
         {
-            Thread.Sleep(MemoryLimitMB > 0 && _memoryPollInterval < TimeSpan.FromMilliseconds(5) ? 1 : 5);
-            var process = _process;
-            if (process is null)
-                continue;
-
-            var deadline = Volatile.Read(ref _deadline);
-            var now = Stopwatch.GetTimestamp();
-            if (_batchRunning && deadline > 0)
+            Thread.Sleep(sleepMilliseconds);
+            lock (_processInfoLock)
             {
-                // The timeout applies to each input of a batch: the deadline moves when the agent starts the next one
-                var index = ReadBatchIndex();
-                if (index != Volatile.Read(ref _watchdogBatchIndex))
+                if (_process is { } process)
                 {
-                    Volatile.Write(ref _watchdogBatchIndex, index);
-                    var extended = now + (long)(Timeout.TotalSeconds * Stopwatch.Frequency);
-                    if (Interlocked.CompareExchange(ref _deadline, extended, deadline) == deadline)
-                    {
-                        deadline = extended;
-                    }
+                    sleepMilliseconds = MemoryLimitMB > 0 && _memoryPollInterval < TimeSpan.FromMilliseconds(5) ? 1 : 5;
+                    CheckProcess(process, ref lastMemoryCheck);
                 }
             }
+        }
+    }
 
-            // Claim the deadline: the execution may complete and clear it between the read and the kill
-            if (deadline > 0 && now > deadline && Interlocked.CompareExchange(ref _deadline, DeadlineExpired, deadline) == deadline)
+    /// <summary>Kills the agent if it exceeds a limit. Called by the watchdog, with <see cref="_processInfoLock"/>.</summary>
+    private void CheckProcess(Process process, ref long lastMemoryCheck)
+    {
+        var deadline = Volatile.Read(ref _deadline);
+        var now = Stopwatch.GetTimestamp();
+        if (_batchRunning && deadline > 0)
+        {
+            // The timeout applies to each input of a batch: the deadline moves when the agent starts the next one
+            var index = ReadBatchIndex();
+            if (index != Volatile.Read(ref _watchdogBatchIndex))
             {
-                _killReason = KillReason.Timeout;
-                KillProcess(process);
-                continue;
-            }
-
-            var stackOverflow = Volatile.Read(ref _stackOverflowTimestamp);
-            if (stackOverflow != 0 && Stopwatch.GetElapsedTime(stackOverflow, now) > StackOverflowExitDelay)
-            {
-                Volatile.Write(ref _stackOverflowTimestamp, 0);
-                _killReason = KillReason.StackOverflow;
-                KillProcess(process);
-                continue;
-            }
-
-            if (MemoryLimitMB > 0 && Stopwatch.GetElapsedTime(lastMemoryCheck, now) >= _memoryPollInterval)
-            {
-                lastMemoryCheck = now;
-                try
+                Volatile.Write(ref _watchdogBatchIndex, index);
+                var extended = now + (long)(Timeout.TotalSeconds * Stopwatch.Frequency);
+                if (Interlocked.CompareExchange(ref _deadline, extended, deadline) == deadline)
                 {
-                    bool overLimit;
-                    lock (_processInfoLock)
-                    {
-                        process.Refresh();
-                        var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
-                        overLimit = !process.HasExited && usage > MemoryLimitMB * 1024L * 1024L;
-                    }
+                    deadline = extended;
+                }
+            }
+        }
 
-                    if (overLimit)
-                    {
-                        _killReason = KillReason.Memory;
-                        KillProcess(process);
-                    }
-                }
-                catch (Exception ex) when (IsProcessGoneException(ex))
+        // Claim the deadline: the execution may complete and clear it between the read and the kill
+        if (deadline > 0 && now > deadline && Interlocked.CompareExchange(ref _deadline, DeadlineExpired, deadline) == deadline)
+        {
+            _killReason = KillReason.Timeout;
+            KillProcess(process);
+            return;
+        }
+
+        var stackOverflow = Volatile.Read(ref _stackOverflowTimestamp);
+        if (stackOverflow != 0 && Stopwatch.GetElapsedTime(stackOverflow, now) > StackOverflowExitDelay)
+        {
+            Volatile.Write(ref _stackOverflowTimestamp, 0);
+            _killReason = KillReason.StackOverflow;
+            KillProcess(process);
+            return;
+        }
+
+        if (MemoryLimitMB > 0 && Stopwatch.GetElapsedTime(lastMemoryCheck, now) >= _memoryPollInterval)
+        {
+            lastMemoryCheck = now;
+            try
+            {
+                process.Refresh();
+                var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
+                if (!process.HasExited && usage > MemoryLimitMB * 1024L * 1024L)
                 {
+                    _killReason = KillReason.Memory;
+                    KillProcess(process);
                 }
+            }
+            catch (Exception ex) when (IsProcessGoneException(ex))
+            {
             }
         }
     }

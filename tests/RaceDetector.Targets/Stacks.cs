@@ -42,6 +42,40 @@ internal static class Stacks
         return 0;
     }
 
+    /// <summary>Prints the stack of an exception: the lines must be the same with and without the detector.</summary>
+    public static int ExceptionLines()
+    {
+        var c = new Counter();
+        try
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                c.Value += i;
+                ThrowIfLarge(c);
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            Console.WriteLine(exception.StackTrace);
+        }
+
+        return 0;
+    }
+
+    private static void ThrowIfLarge(Counter c)
+    {
+        var previous = c.Value;
+        c.Value = previous + 1;
+        if (c.Value > 3)
+        {
+            c.Value = 0;
+            throw new InvalidOperationException();
+        }
+
+        c.Value = previous;
+        c.Value++;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Level1(Counter c) => Level2(c);
 

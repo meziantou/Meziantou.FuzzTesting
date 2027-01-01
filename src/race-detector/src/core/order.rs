@@ -1,0 +1,210 @@
+//! The order between strands, created by the synchronization.
+
+use std::collections::{HashMap, VecDeque};
+
+use super::clock::{Clock, Epoch, Strand};
+use super::moves::Moves;
+
+/// The number of a finished strand is used again only when this many others finished after it.
+///
+/// A new strand that takes an old number looks like its continuation, which can hide a race between the two. Waiting
+/// makes that unlikely, and keeps the clocks small.
+const RETIRED_STRANDS: usize = 1024;
+
+/// What an address is used for. The same object can be a lock and a work item: these orders are not related.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SyncKind {
+    /// A lock, identified by its object
+    Lock,
+    /// An object given by a strand to another one that it starts, or that waits for it
+    Handoff,
+    /// A location used with atomic operations
+    Atomic,
+}
+
+/// Something that orders the strands that use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Sync {
+    pub(crate) kind: SyncKind,
+    pub(crate) address: usize,
+}
+
+/// The clocks of the strands and of the synchronization objects.
+#[derive(Debug, Default)]
+pub(crate) struct Order {
+    strands: Vec<Clock>,
+    syncs: HashMap<Sync, Clock>,
+    retired: VecDeque<Strand>,
+}
+
+impl Order {
+    /// Starts a strand that is not ordered after any other one.
+    pub(crate) fn start(&mut self) -> Strand {
+        if self.retired.len() > RETIRED_STRANDS
+            && let Some(strand) = self.retired.pop_front()
+        {
+            // The times continue, so what the previous strand did is never taken for an action of the new one
+            let time = self.now(strand).time.saturating_add(1);
+            let mut clock = Clock::default();
+            clock.set(strand, time);
+            if let Some(slot) = self.strands.get_mut(strand.0) {
+                *slot = clock;
+            }
+
+            return strand;
+        }
+
+        let strand = Strand(self.strands.len());
+        let mut clock = Clock::default();
+        clock.set(strand, 1);
+        self.strands.push(clock);
+        strand
+    }
+
+    /// Ends a strand. Its number can be given to another one later.
+    pub(crate) fn finish(&mut self, strand: Strand) {
+        self.retired.push_back(strand);
+    }
+
+    /// The current point of the execution of a strand.
+    pub(crate) fn now(&self, strand: Strand) -> Epoch {
+        let time = self
+            .strands
+            .get(strand.0)
+            .map_or(0, |clock| clock.get(strand));
+        Epoch { strand, time }
+    }
+
+    /// Whether the epoch is ordered before the next action of the strand.
+    pub(crate) fn is_before(&self, epoch: Epoch, strand: Strand) -> bool {
+        self.strands
+            .get(strand.0)
+            .is_some_and(|clock| clock.covers(epoch))
+    }
+
+    /// Puts the strand after the releases of the same object. Returns whether it learned something.
+    pub(crate) fn acquire(&mut self, strand: Strand, sync: Sync) -> bool {
+        match (self.strands.get_mut(strand.0), self.syncs.get(&sync)) {
+            (Some(clock), Some(released)) => clock.join(released),
+            _ => false,
+        }
+    }
+
+    /// Makes what the strand did so far visible to whoever acquires the same object later.
+    pub(crate) fn release(&mut self, strand: Strand, sync: Sync) {
+        if let Some(clock) = self.strands.get_mut(strand.0) {
+            self.syncs.entry(sync).or_default().join(clock);
+            // What the strand does next is not covered by this release
+            clock.set(strand, clock.get(strand).saturating_add(1));
+        }
+    }
+
+    /// Follows the objects that moved, and forgets those that don't exist anymore.
+    pub(crate) fn relocate(&mut self, moves: &Moves) {
+        self.syncs = std::mem::take(&mut self.syncs)
+            .into_iter()
+            .filter_map(|(sync, clock)| {
+                moves
+                    .locate(sync.address)
+                    .map(|address| (Sync { address, ..sync }, clock))
+            })
+            .collect();
+    }
+
+    /// The number of synchronization objects that are remembered.
+    pub(crate) fn sync_count(&self) -> usize {
+        self.syncs.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCK: Sync = Sync {
+        kind: SyncKind::Lock,
+        address: 0x1000,
+    };
+
+    #[test]
+    fn a_release_is_before_the_next_acquire() {
+        let mut order = Order::default();
+        let (first, second) = (order.start(), order.start());
+        let before = order.now(first);
+        order.release(first, LOCK);
+        let after = order.now(first);
+
+        assert!(!order.is_before(before, second));
+        assert!(order.acquire(second, LOCK));
+        assert!(order.is_before(before, second));
+        assert!(
+            !order.is_before(after, second),
+            "what comes after the release is not ordered"
+        );
+    }
+
+    #[test]
+    fn the_kinds_of_synchronization_of_an_address_are_not_related() {
+        let mut order = Order::default();
+        let (first, second) = (order.start(), order.start());
+        order.release(first, LOCK);
+
+        assert!(!order.acquire(
+            second,
+            Sync {
+                kind: SyncKind::Handoff,
+                ..LOCK
+            }
+        ));
+    }
+
+    #[test]
+    fn a_number_used_again_does_not_confuse_the_old_and_new_strands() {
+        let mut order = Order::default();
+        let observer = order.start();
+        let old = order.start();
+        order.release(old, LOCK);
+        order.finish(old);
+        assert!(order.acquire(observer, LOCK));
+
+        let reused = loop {
+            let strand = order.start();
+            if strand == old {
+                break strand;
+            }
+            order.finish(strand);
+        };
+        assert!(
+            !order.is_before(order.now(reused), observer),
+            "the observer knows nothing about the new strand"
+        );
+        assert!(
+            !order.is_before(order.now(observer), reused),
+            "the new strand doesn't know what the old one knew"
+        );
+    }
+
+    #[test]
+    fn a_lock_keeps_its_order_when_its_object_moves() {
+        let mut order = Order::default();
+        let (first, second) = (order.start(), order.start());
+        let before = order.now(first);
+        order.release(first, LOCK);
+
+        let mut moves = Moves::default();
+        moves.collect(0x1000, 0x1000);
+        moves.keep(0x1000, 0x1800, 0x20);
+        moves.prepare();
+        order.relocate(&moves);
+
+        assert!(!order.acquire(second, LOCK), "the old address is free");
+        assert!(order.acquire(
+            second,
+            Sync {
+                address: 0x1800,
+                ..LOCK
+            }
+        ));
+        assert!(order.is_before(before, second));
+    }
+}

@@ -9,6 +9,12 @@ return args.FirstOrDefault() switch
     "Probe" => Probe.Run(),
     "ProbeAddress" => Probe.RunWithAddress(),
     "LostUpdate" => PlantedBugs.LostUpdate(option),
+    "Stacks" => Stacks.Run(option),
+    "SharedServices" => Orders.SharedServices(option),
+    "Ordered" => Orders.Ordered(),
+    "RaceAcrossCollection" => Collections.RaceAcrossCollection(),
+    "ReusedAddresses" => Collections.ReusedAddresses(),
+    "CollectionTime" => Collections.CollectionTime(),
     _ => UnknownTarget(args.FirstOrDefault()),
 };
 

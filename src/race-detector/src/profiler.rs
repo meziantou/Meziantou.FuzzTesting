@@ -9,7 +9,7 @@ use crate::clr::info::{
     MONITOR_EXCEPTIONS, MONITOR_GC, MONITOR_JIT_COMPILATION, MONITOR_MODULE_LOADS,
 };
 use crate::log::{self, Object};
-use crate::settings::{Mode, Settings};
+use crate::settings::{self, Mode, Settings};
 use crate::{detector, rewriter};
 
 /// The versions of .NET whose known methods were checked.
@@ -30,15 +30,15 @@ static PROFILER: OnceLock<Profiler> = OnceLock::new();
 /// The argument must be null or an object that implements `ICorProfilerInfo`.
 pub(crate) unsafe extern "system" fn initialize(_: *mut c_void, info: *mut c_void) -> Hresult {
     // Without a log, the process that started this one sees that the detector didn't answer
-    let Ok(settings) = Settings::read() else {
-        return Hresult::FAIL;
-    };
-    if log::open(&settings.log).is_err() {
+    if settings::log_path().is_none_or(|path| log::open(&path).is_err()) {
         return Hresult::FAIL;
     }
 
-    // SAFETY: guaranteed by the caller.
-    match unsafe { start(info, settings) } {
+    let result = Settings::read().and_then(|settings| {
+        // SAFETY: guaranteed by the caller.
+        unsafe { start(info, settings) }
+    });
+    match result {
         Ok(()) => Hresult::OK,
         Err(message) => {
             log::write(&Object::new("error").string("message", &message));

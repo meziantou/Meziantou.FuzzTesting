@@ -37,12 +37,16 @@ pub(crate) enum GcMode {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
-    pub(crate) log: String,
     pub(crate) mode: Mode,
     pub(crate) sync: SyncMode,
     pub(crate) gc: GcMode,
     /// Writes each order that a strand learns
     pub(crate) trace: bool,
+}
+
+/// The path of the log. Without it, nothing can be reported.
+pub(crate) fn log_path() -> Option<String> {
+    env::var(LOG).ok()
 }
 
 impl Settings {
@@ -61,7 +65,6 @@ impl Settings {
             })
         };
         Ok(Self {
-            log: variable(LOG).ok_or_else(|| format!("{LOG} is not set"))?,
             mode: match option(MODE, &["race", "probe"])? {
                 0 => Mode::Race,
                 _ => Mode::Probe,
@@ -85,8 +88,7 @@ mod tests {
 
     #[test]
     fn the_defaults_find_races() {
-        let settings =
-            Settings::parse(|name| (name == LOG).then(|| "race.log".to_owned())).unwrap();
+        let settings = Settings::parse(|_| None).unwrap();
         assert_eq!(settings.mode, Mode::Race);
         assert_eq!(settings.sync, SyncMode::Services);
         assert_eq!(settings.gc, GcMode::Follow);
@@ -95,7 +97,6 @@ mod tests {
 
     #[test]
     fn a_wrong_value_is_an_error() {
-        assert!(Settings::parse(|_| None).unwrap_err().contains(LOG));
         let error = Settings::parse(|_| Some("other".to_owned())).unwrap_err();
         assert!(error.contains("unknown value 'other'"), "{error}");
     }

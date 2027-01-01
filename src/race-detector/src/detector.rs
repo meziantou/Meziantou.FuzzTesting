@@ -11,7 +11,7 @@ use crate::core::moves::Moves;
 use crate::core::order::{Order, Sync};
 use crate::core::stacks::{Site, StackId, Stacks};
 use crate::log::{self, Object};
-use crate::platform::StackRange;
+use crate::platform::StackEnd;
 use crate::settings::GcMode;
 
 /// The addresses below are never valid: they come from a field of a null pointer.
@@ -235,7 +235,7 @@ struct Running {
 #[derive(Debug)]
 struct Thread {
     number: u32,
-    stack: StackRange,
+    stack: StackEnd,
     frames: Frames,
     /// The work items that run on this thread, each inside the previous one
     running: Vec<Running>,
@@ -255,7 +255,7 @@ impl Thread {
         detector.threads = detector.threads.saturating_add(1);
         Self {
             number: detector.threads,
-            stack: StackRange::current(),
+            stack: StackEnd::current(),
             frames: Frames::default(),
             running: Vec::new(),
             services: Vec::new(),
@@ -333,7 +333,7 @@ pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usi
         let stack = thread
             .frames
             .visit(&mut detector.stacks, frame, method, site);
-        if address < FIRST_VALID_ADDRESS || thread.stack.contains(address) {
+        if address < FIRST_VALID_ADDRESS || thread.stack.is_used(address) {
             return;
         }
 

@@ -102,7 +102,7 @@ Everything else works without being listed, which is what O8 asks: `await`, `Tas
 
 If a method of the list doesn't exist in the running version of .NET, the detector reports an error: a new version can't make it silently wrong.
 
-**Known gap: timers.** All the timers share a few queues, each with its own lock, so two threads that use timers are ordered. `Task.Delay` uses them too: a race after it was missed once during the tests. This gap hides races and can't give a false one. To solve it, setting a timer must be before its callback, and the end of the callback before the return of `DisposeAsync`. It belongs to the second milestone, with the other types of O7. `SharedServices Timer` reproduces it.
+**Known gap: timers.** All the timers share a few queues, each with its own lock, so two threads that use timers are ordered. `Task.Delay` uses them too, but the order depends on when the timers expire: a race between two threads that wait with it was missed in 0 of 400 runs on .NET 10, and 3 of 400 on .NET 11. This gap hides races and can't give a false one. To solve it, setting a timer must be before its callback, and the end of the callback before the return of `DisposeAsync`. It belongs to the second milestone, with the other types of O7. `SharedServices Timer` reproduces it.
 
 ## 4. What is done at a garbage collection?
 

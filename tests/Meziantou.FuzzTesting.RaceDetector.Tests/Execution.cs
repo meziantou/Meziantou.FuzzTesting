@@ -133,8 +133,15 @@ internal sealed partial class Execution
         using var provider = MetadataReaderProvider.FromPortablePdbStream(symbols);
         var reader = provider.GetMetadataReader();
         var method = (MethodDefinitionHandle)MetadataTokens.EntityHandle(frame.GetProperty("token").GetInt32());
-        var point = reader.GetMethodDebugInformation(method).GetSequencePoints()
-            .Last(point => !point.IsHidden && point.Offset <= frame.GetProperty("offset").GetInt32());
+        var points = reader.GetMethodDebugInformation(method).GetSequencePoints()
+            .Where(point => !point.IsHidden && point.Offset <= frame.GetProperty("offset").GetInt32())
+            .ToArray();
+        if (points.Length == 0)
+        {
+            return new Frame(name, File: null, Line: 0); // The method that starts an async method or an iterator has no line
+        }
+
+        var point = points[^1];
         var path = reader.GetString(reader.GetDocument(point.Document).Name);
         return new Frame(name, path[(path.LastIndexOfAny(['/', '\\']) + 1)..], point.StartLine);
     }

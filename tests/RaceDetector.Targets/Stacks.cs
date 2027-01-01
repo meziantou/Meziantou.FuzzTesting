@@ -165,7 +165,7 @@ internal static class Stacks
 
     private static async Task AsyncLevel2(Counter c)
     {
-        await Task.Delay(1);
+        await Task.Yield(); // Not Task.Delay: the timers of .NET share a lock, which can order the two threads
     }
 
     private static IEnumerable<int> Iterate(Counter c)

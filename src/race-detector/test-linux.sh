@@ -15,7 +15,7 @@ test_in() {
     image=meziantou-race-detector-run-$libc-$1
     docker build --quiet --target "run-$libc-$1" --tag "$image" "$crate"
     docker run --rm --volume "$output:/library:ro" --volume "$tests/$2:/tests:ro" --workdir /tmp \
-        --env CI=true --env MEZIANTOU_RACE_TEST_LIBRARY=/library/libmeziantou_race_detector.so \
+        --env CI=true --env DOTNET_CLI_TELEMETRY_OPTOUT=true --env MEZIANTOU_RACE_TEST_LIBRARY=/library/libmeziantou_race_detector.so \
         "$image" dotnet /tests/Meziantou.FuzzTesting.RaceDetector.Tests.dll --results-directory /tmp/results
 }
 

@@ -17,6 +17,8 @@ pub(crate) enum Source {
     CurrentThread,
     /// The value that the method returns
     Result,
+    /// The `ReadOnlySpan<WaitHandle>` of the first argument
+    Handles,
 }
 
 /// When an action at the end of a method happens.
@@ -42,6 +44,20 @@ pub(crate) enum Model {
     Give(Source),
     /// Gives an object to a service that will run it
     GiveToService(Source),
+    /// Uses what was given before
+    Receive(Source),
+    /// Signals a handle of the system
+    Signal(Source),
+    /// Signals a handle without its object
+    SignalAny,
+    /// Waits for a handle of the system
+    WaitHandle(Source),
+    /// Waits for several handles. The second argument tells whether all of them must be signaled
+    WaitHandles,
+    /// Signals the handle of the first argument, then waits for the second one
+    SignalAndWait,
+    /// Runs when a registered handle is signaled
+    RegisteredWait,
     /// Gives the content of an object to a service, which will give it to someone else
     GiveContent(Source),
     /// Takes an object from a service, with its content
@@ -52,6 +68,12 @@ pub(crate) enum Model {
     Run(Source),
     /// Runs the first method of a thread
     RunThread(Source),
+    /// Runs the callback of a timer, whose strand is only ordered after those who set it
+    RunCallback(Source),
+    /// Tells that all the callbacks of a timer are finished
+    NotifyEnd(Source),
+    /// Stops a timer. The callbacks that are not finished yet are followed by `NotifyEnd`
+    Stop(Source),
     /// Waits for the end of a thread
     Join(Source, Condition),
     /// Only uses locks and caches that the whole process shares
@@ -70,9 +92,27 @@ impl Model {
             | Self::TakeContent(source)
             | Self::Run(source)
             | Self::RunThread(source)
+            | Self::RunCallback(source)
+            | Self::Receive(source)
+            | Self::Signal(source)
+            | Self::WaitHandle(source)
+            | Self::NotifyEnd(source)
+            | Self::Stop(source)
             | Self::Join(source, _) => source,
-            Self::Service | Self::UseThreadData => return None,
+            Self::WaitHandles => Source::Handles,
+            Self::SignalAndWait => THIS,
+            Self::Service | Self::UseThreadData | Self::SignalAny | Self::RegisteredWait => {
+                return None;
+            }
         })
+    }
+
+    /// The method runs in its own strand.
+    pub(crate) const fn is_work(self) -> bool {
+        matches!(
+            self,
+            Self::Run(_) | Self::RunThread(_) | Self::RunCallback(_) | Self::NotifyEnd(_)
+        )
     }
 
     /// The synchronization made by the method is an implementation detail.
@@ -85,6 +125,12 @@ impl Model {
                 | Self::GiveToService(_)
                 | Self::GiveContent(_)
                 | Self::TakeContent(_)
+                | Self::Stop(_)
+                | Self::Signal(_)
+                | Self::SignalAny
+                | Self::WaitHandle(_)
+                | Self::WaitHandles
+                | Self::SignalAndWait
                 | Self::Service
         )
     }
@@ -208,6 +254,130 @@ const KNOWN: &[Known] = &[
         2,
         Model::Run(THIS),
     ),
+    // The system orders who signals a handle and who waits for it
+    Known(
+        "System.Threading.EventWaitHandle",
+        "Set",
+        0,
+        Model::Signal(THIS),
+    ),
+    Known(
+        "System.Threading.EventWaitHandle",
+        "Set",
+        1,
+        Model::SignalAny,
+    ),
+    Known(
+        "System.Threading.EventWaitHandle",
+        "Reset",
+        0,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.Mutex",
+        "ReleaseMutex",
+        0,
+        Model::Signal(THIS),
+    ),
+    Known(
+        "System.Threading.Semaphore",
+        "ReleaseCore",
+        1,
+        Model::Signal(THIS),
+    ),
+    Known(
+        "System.Threading.WaitHandle",
+        "WaitOneNoCheck",
+        4,
+        Model::WaitHandle(THIS),
+    ),
+    Known(
+        "System.Threading.WaitHandle",
+        "WaitMultiple",
+        3,
+        Model::WaitHandles,
+    ),
+    Known(
+        "System.Threading.WaitHandle",
+        "SignalAndWait",
+        3,
+        Model::SignalAndWait,
+    ),
+    Known(
+        "System.Threading.RegisteredWaitHandle",
+        "PerformCallbackPortableCore",
+        1,
+        Model::RegisteredWait,
+    ),
+    // Counting the users of a handle doesn't order them, except with the end of the handle
+    Known(
+        "System.Runtime.InteropServices.SafeHandle",
+        "DangerousAddRef",
+        1,
+        Model::Service,
+    ),
+    Known(
+        "System.Runtime.InteropServices.SafeHandle",
+        "DangerousRelease",
+        0,
+        Model::GiveToService(THIS),
+    ),
+    Known(
+        "System.Runtime.InteropServices.SafeHandle",
+        "Dispose",
+        1,
+        Model::Receive(THIS),
+    ),
+    // All the timers share a few locks
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "Change",
+        2,
+        Model::GiveToService(THIS),
+    ),
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "Fire",
+        1,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "CallCallback",
+        1,
+        Model::RunCallback(THIS),
+    ),
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "SignalNoCallbacksRunning",
+        0,
+        Model::NotifyEnd(THIS),
+    ),
+    // It doesn't wait for the callbacks
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "Dispose",
+        0,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "Dispose",
+        1,
+        Model::Stop(THIS),
+    ),
+    Known(
+        "System.Threading.TimerQueueTimer",
+        "DisposeAsync",
+        0,
+        Model::Stop(THIS),
+    ),
+    Known(
+        "System.Threading.TimerQueue",
+        "FireNextTimers",
+        0,
+        Model::Service,
+    ),
     // The texts of .NET, such as the default message of each exception
     Known("System.SR", "InternalGetResourceString", 1, Model::Service),
     Known(
@@ -243,12 +413,52 @@ const KNOWN: &[Known] = &[
     ),
 ];
 
+/// Details of .NET that only exist on some systems, or in some versions.
+const OPTIONAL: &[Known] = &[
+    // `Monitor` uses these methods since .NET 11, as well as other types
+    Known("System.Threading.Lock", "Wait", 1, Model::Wait(THIS)),
+    Known("System.Threading.Lock", "Wait", 2, Model::Wait(THIS)),
+    // Waking a thread doesn't order it: it must take the lock
+    Known("System.Threading.Lock", "Pulse", 0, Model::Service),
+    Known("System.Threading.Lock", "PulseAll", 0, Model::Service),
+    Known("System.Threading.Monitor", "Pulse", 1, Model::Service),
+    Known("System.Threading.Monitor", "PulseAll", 1, Model::Service),
+    // On Unix, all the waits share a lock
+    Known(
+        "System.Threading.LowLevelLock",
+        "Acquire",
+        0,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.LowLevelLock",
+        "TryAcquire",
+        0,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.LowLevelLock",
+        "Release",
+        0,
+        Model::Service,
+    ),
+    // What a thread needs to wait, which its work items share
+    Known("System.Threading.Thread", "get_WaitInfo", 0, Model::Service),
+    Known(
+        "System.Threading.WaitSubsystem+ThreadWaitInfo",
+        "get_CheckAndResetPendingInterrupt_NotLocked",
+        0,
+        Model::Service,
+    ),
+];
+
 /// The number of different methods in the table. All of them must exist, otherwise this version is not supported.
 pub(crate) const KNOWN_COUNT: usize = KNOWN.len();
 
 /// Finds the meaning of a method, and its index in the table.
 pub(crate) fn find(type_name: &str, name: &str, signature: &MethodSig) -> Option<(usize, Model)> {
-    let (index, known) = KNOWN.iter().enumerate().find(|(_, known)| {
+    let mut all = KNOWN.iter().chain(OPTIONAL).enumerate();
+    let (index, known) = all.find(|(_, known)| {
         known.0 == type_name && known.1 == name && known.2 == signature.parameters.len()
     })?;
     // Some overloads are internal, and receive the object in another way
@@ -279,6 +489,12 @@ pub(crate) fn find(type_name: &str, name: &str, signature: &MethodSig) -> Option
 /// Whether the argument used by an action is an object.
 fn has_object(signature: &MethodSig, source: Source) -> bool {
     let index = match source {
+        Source::Handles => {
+            return signature
+                .parameters
+                .first()
+                .is_some_and(TypeSig::is_generic_structure);
+        }
         Source::Argument(index) => index,
         Source::Result => return signature.result.is_object(),
         Source::StartHelper | Source::CurrentThread => return signature.has_this,

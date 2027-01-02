@@ -18,6 +18,14 @@ pub(crate) enum SyncKind {
     Lock,
     /// An object given by a strand to another one that it starts, or that waits for it
     Handoff,
+    /// The end of the callbacks of a timer, identified by the timer
+    Callbacks,
+    /// A handle of the system that a strand signals, such as an event
+    WaitHandle,
+    /// All the handles that .NET signals without giving their object
+    AnyWaitHandle,
+    /// All the handles for which .NET calls a method when they are signaled
+    RegisteredWait,
     /// An object given with its content, but without ordering the strands
     Content,
     /// A location used with atomic operations
@@ -35,7 +43,12 @@ impl SyncKind {
     const fn is_in_memory(self) -> bool {
         matches!(
             self,
-            Self::Lock | Self::Handoff | Self::Content | Self::Atomic
+            Self::Lock
+                | Self::Handoff
+                | Self::Callbacks
+                | Self::WaitHandle
+                | Self::Content
+                | Self::Atomic
         )
     }
 }
@@ -175,6 +188,11 @@ impl Order {
     /// What was finished at the last release of an object.
     pub(crate) fn released(&self, sync: Sync) -> Option<&Clock> {
         self.syncs.get(&sync)
+    }
+
+    /// Forgets what was released with an object.
+    pub(crate) fn forget(&mut self, sync: Sync) {
+        self.syncs.remove(&sync);
     }
 
     /// Follows the objects that moved, and forgets those that don't exist anymore.

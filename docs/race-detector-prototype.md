@@ -90,10 +90,10 @@ Following everything is correct but hides most races. In `SharedServices`, two w
 | `Task` and its continuation | 0 | 20 |
 | `ThreadPool.QueueUserWorkItem` | 0 | 20 |
 | The message of an exception | 0 | 20 |
-| `new Timer` | 0 | **2 (.NET 10), 8 (.NET 11)** |
+| `new Timer` | 0 | 2 (.NET 10), 8 (.NET 11), and 20 since the fourth part below |
 | `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
 
-The list has 28 entries, all in `System.Private.CoreLib`:
+The list has 48 entries, all in `System.Private.CoreLib`, and 11 more for details that only exist on some systems or versions:
 
 - **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
 - **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
@@ -104,7 +104,7 @@ Everything else works without being listed, which is what O8 asks: `await`, `Tas
 
 If a method of the list doesn't exist in the running version of .NET, the detector reports an error: a new version can't make it silently wrong.
 
-**Known gap: timers.** All the timers share a few queues, each with its own lock, so two threads that use timers are ordered. `Task.Delay` uses them too, but the order depends on when the timers expire: a race between two threads that wait with it was missed in 0 of 400 runs on .NET 10, and 3 of 400 on .NET 11. This gap hides races and can't give a false one. To solve it, setting a timer must be before its callback, and the end of the callback before the return of `DisposeAsync`. It belongs to the second milestone, with the other types of O7. `SharedServices Timer` reproduces it.
+**Timers.** All the timers share a few queues, each with its own lock, so two threads that used timers were ordered. This was a gap of the prototype, which the fourth part below solves.
 
 ## 4. What is done at a garbage collection?
 
@@ -128,7 +128,7 @@ Two consequences:
 
 1. **`redundant_pub_crate` must be allowed.** This rule of `nursery` asks for `pub` where `unreachable_pub`, which is also in the list, asks for `pub(crate)`. No code satisfies both. `Cargo.toml` allows it, with the reason, which the specification accepts for `nursery`; the block of settings should have the same line.
 2. **Question 2 is answered:** entries and exits, with frames identified by their address.
-3. **O9 is answered:** a list of known methods, checked at startup. Milestone 2 must add timers, with a test for each service.
+3. **O9 is answered:** a list of known methods, checked at startup. Each service has a test.
 4. **T3 and T4:** there is no official image of .NET 10 on Alpine 3.21. CI tests the official images, and Alpine 3.21 with the files of .NET copied in it.
 5. **The pinned toolchain installs itself.** With `rust-toolchain.toml`, `cargo` in `src/race-detector` downloads Rust 1.100.1 through rustup if it is missing. The documentation for contributors should say so.
 
@@ -162,12 +162,22 @@ When another strand learned something after it stored the reference, the detecto
 
 The detector only follows the references that the checked code reads. So the content of an object can still give a **false race** when its reference goes through the code of .NET: the variables captured by a delegate, or the items of an immutable collection, when the delegate or the collection is shared without any order. The same happens with a reference inside a structure that is read as a whole.
 
+The fourth part handles the timers and the handles of the system, such as the events.
+
+- **Timers:** the callback is only ordered after who set the timer. Its end is before the end of `DisposeAsync`, but not before the one of `Dispose()`, which doesn't wait. Two callbacks are not ordered, even when they belong to the same timer. `Task.Delay`, `PeriodicTimer` and `CancelAfter` use timers, so they follow these rules.
+- **Handles:** signaling an event, a mutex or a semaphore is before the end of the wait that it allows. `WaitAny` only orders with the handle that it returns. Before, .NET gave this order by accident on Unix, where all the waits share a lock that ordered everyone else too.
+- **Reference counts:** each use of a `SafeHandle` counts its users with atomic operations. This doesn't order them anymore, except with the end of the handle.
+- **Variables on the stack:** the work items of a thread put their local variables at the same addresses. An atomic operation on one of them doesn't order the next work items anymore.
+
+.NET signals a few handles without giving their object: the one of `Timer.Dispose(WaitHandle)` and the one of `RegisteredWaitHandle.Unregister`. They are all seen as one handle, which can hide a race. The same happens with the callbacks of `RegisterWaitForSingleObject`, which are ordered after all the signals.
+
+These cases can still give a **false race**: two objects for the same named handle, or two objects that share a `SafeWaitHandle`.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The remaining causes of **false races** are described above. These only miss races:
 
 - Statistics counters (O3): `Interlocked.Increment` orders the threads even if its result is ignored.
-- Timers, as explained above.
 - Atomic operations are not recorded as accesses, so an ordinary write that conflicts with one is not found (O4).
 - The collections of .NET (C3) are not checked, and the checked code can't be selected (C2).
 - The memory used by the history is not limited.

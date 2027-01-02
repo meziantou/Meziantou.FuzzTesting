@@ -18,12 +18,26 @@ internal static class Orders
     public static int SharedServices(string? service)
     {
         var c = new Counter();
+        using var file = File.OpenHandle(typeof(Orders).Assembly.Location);
         Action use = service switch
         {
             "Nothing" => () => { },
             "ArrayPool" => () => ArrayPool<byte>.Shared.Return(ArrayPool<byte>.Shared.Rent(1000)),
             "TaskId" => () => _ = Task.CompletedTask.ContinueWith(_ => { }, TaskScheduler.Default).Id,
             "Timer" => () => new Timer(_ => { }, state: null, dueTime: 1, period: Timeout.Infinite).Dispose(),
+            "Delay" => () => Task.Delay(1).Wait(),
+            "LocalVariable" => () =>
+            {
+                var value = 0;
+                Interlocked.Increment(ref value);
+            },
+            "SafeHandle" => () => _ = RandomAccess.GetLength(file),
+            "WaitHandle" => () =>
+            {
+                using var handle = new ManualResetEvent(initialState: false);
+                handle.Set();
+                handle.WaitOne();
+            },
             "Exception" => () => _ = new InvalidOperationException().Message,
             "Pool" => () => ThreadPool.QueueUserWorkItem(_ => { }),
             _ => throw new ArgumentException("Unknown service", nameof(service)),

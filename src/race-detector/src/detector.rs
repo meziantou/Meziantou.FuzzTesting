@@ -16,7 +16,7 @@ use crate::platform::StackEnd;
 use crate::settings::GcMode;
 
 /// The addresses below are never valid: they come from a field of a null pointer.
-const FIRST_VALID_ADDRESS: usize = 0x1000;
+pub(crate) const FIRST_VALID_ADDRESS: usize = 0x1000;
 
 /// A method with hooks.
 #[derive(Debug)]
@@ -93,7 +93,7 @@ pub(crate) struct Detector {
     /// The number of each type that has something static
     types: HashMap<String, u32>,
     /// The last release of each object, when the orders are traced
-    releases: Option<HashMap<Sync, Site>>,
+    releases: Option<HashMap<Sync, (HashSet<Strand>, Site)>>,
 }
 
 static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
@@ -216,12 +216,18 @@ impl Detector {
         let is_new = self.order.acquire(strand, sync);
         if let Some(releases) = &self.releases
             && is_new
-            && let Some(release) = releases.get(&sync)
+            && let Some((releasers, release)) = releases.get(&sync)
         {
             log::write(
                 &Object::new("order")
                     .string("sync", &format!("{:?}", sync.kind))
                     .count("strand", strand.0)
+                    .list(
+                        "from",
+                        releasers
+                            .iter()
+                            .map(|releaser| Object::default().count("strand", releaser.0)),
+                    )
                     .list(
                         "sites",
                         [self.describe_site(*release), self.describe_site(site)],
@@ -233,7 +239,11 @@ impl Detector {
     fn release(&mut self, strand: Strand, sync: Sync, site: Site) {
         self.order.release(strand, sync);
         if let Some(releases) = &mut self.releases {
-            releases.insert(sync, site);
+            let release = releases
+                .entry(sync)
+                .or_insert_with(|| (HashSet::new(), site));
+            release.0.insert(strand);
+            release.1 = site;
         }
     }
 
@@ -345,6 +355,8 @@ struct Thread {
     running: Vec<Running>,
     /// The frames of the services whose synchronization is ignored
     services: Vec<usize>,
+    /// The orders of the variables that are on the stack. Each work item of the thread puts its own ones at the same place
+    stack_orders: Vec<Sync>,
     /// What is known about the value of the next access
     observed: Option<Observed>,
     /// The method that an exception is leaving
@@ -365,6 +377,7 @@ impl Thread {
             frames: Frames::default(),
             running: Vec::new(),
             services: Vec::new(),
+            stack_orders: Vec::new(),
             observed: None,
             unwinding: None,
         }
@@ -385,7 +398,8 @@ impl Thread {
     }
 
     /// Ends a work item. The next ones of this thread are not ordered after it, unless they use the data of the thread.
-    fn finish(&self, detector: &mut Detector, ended: &Running) {
+    fn finish(&mut self, detector: &mut Detector, ended: &Running) {
+        self.forget_stack_orders(detector, ended.frame);
         detector.order.release(ended.strand, self.data());
         detector.order.finish(ended.strand);
     }
@@ -397,6 +411,15 @@ impl Thread {
             kind: SyncKind::ThreadData,
             address: number.saturating_add(FIRST_VALID_ADDRESS),
         }
+    }
+
+    /// Whether the synchronization is ignored. A work item that a service runs is not a part of this service.
+    fn is_in_service(&self) -> bool {
+        self.services.last().is_some_and(|service| {
+            self.running
+                .last()
+                .is_none_or(|running| *service < running.frame)
+        })
     }
 
     /// What is known about the value of this access. Without a type parameter, it is a reference.
@@ -458,7 +481,19 @@ impl Thread {
         self.start(detector, usize::MAX)
     }
 
+    /// Forgets the orders of the variables of the methods that returned to this frame.
+    fn forget_stack_orders(&mut self, detector: &mut Detector, frame: usize) {
+        self.stack_orders.retain(|sync| {
+            let is_alive = sync.address >= frame;
+            if !is_alive {
+                detector.order.forget(*sync);
+            }
+            is_alive
+        });
+    }
+
     fn start(&mut self, detector: &mut Detector, frame: usize) -> Strand {
+        self.forget_stack_orders(detector, frame);
         detector.counters.strands = detector.counters.strands.saturating_add(1);
         let strand = detector.order.start();
         self.running.push(Running { frame, strand });
@@ -561,7 +596,7 @@ pub(crate) fn observe_value(size: usize, is_reference: bool) {
 pub(crate) fn acquire(sync: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if sync.address >= FIRST_VALID_ADDRESS && thread.services.is_empty() {
+        if sync.address >= FIRST_VALID_ADDRESS && !thread.is_in_service() {
             let strand = thread.strand(detector);
             detector.acquire(strand, sync, site);
         }
@@ -585,9 +620,15 @@ pub(crate) fn acquire_content(object: Target, frame: usize) {
 pub(crate) fn release(sync: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if sync.address >= FIRST_VALID_ADDRESS && thread.services.is_empty() {
+        if sync.address >= FIRST_VALID_ADDRESS && !thread.is_in_service() {
             let strand = thread.strand(detector);
             detector.release(strand, sync, site);
+            if sync.kind == SyncKind::Atomic
+                && thread.stack.is_used(sync.address)
+                && !thread.stack_orders.contains(&sync)
+            {
+                thread.stack_orders.push(sync);
+            }
         }
     });
 }

@@ -121,6 +121,11 @@ public sealed partial class RaceDetectorTests
     [InlineData("TaskId")]
     [InlineData("Pool")]
     [InlineData("Exception")]
+    [InlineData("Timer")]
+    [InlineData("Delay")]
+    [InlineData("LocalVariable")]
+    [InlineData("SafeHandle")]
+    [InlineData("WaitHandle")]
     public async Task ServicesOfDotNet_DoNotHideARace(string service)
     {
         var results = await Execution.RunManyAsync(5, "SharedServices", service);
@@ -247,6 +252,65 @@ public sealed partial class RaceDetectorTests
     public async Task Publication_DoesNotHideARace(string scenario)
     {
         var result = await Execution.RunAsync("RacyPublication", scenario);
+
+        Assert.NotEmpty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("Create")]
+    [InlineData("Change")]
+    [InlineData("DisposeAsync")]
+    [InlineData("DisposeAsyncDuringCallback")]
+    [InlineData("SeveralCallbacks")]
+    [InlineData("Delay")]
+    [InlineData("PeriodicTimer")]
+    [InlineData("CancelAfter")]
+    public async Task OrdersOfATimer_AreSilent(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedTimers", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("AfterCreation")]
+    [InlineData("TwoTimers")]
+    [InlineData("SeveralCallbacks")]
+    [InlineData("Dispose")]
+    public async Task Timers_DoNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacyTimers", scenario);
+
+        Assert.NotEmpty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("ManualResetEvent")]
+    [InlineData("AutoResetEvent")]
+    [InlineData("Mutex")]
+    [InlineData("Semaphore")]
+    [InlineData("WaitAll")]
+    [InlineData("WaitAny")]
+    [InlineData("SignalAndWait")]
+    [InlineData("Registered")]
+    [InlineData("TimerDispose")]
+    [InlineData("ManualResetEventSlim")]
+    [InlineData("CancellationToken")]
+    [InlineData("SafeHandle")]
+    public async Task OrdersOfAHandle_AreSilent(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedHandles", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("OtherEvent")]
+    [InlineData("WaitAny")]
+    [InlineData("Timeout")]
+    public async Task Handles_DoNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacyHandles", scenario);
 
         Assert.NotEmpty(result.Races);
     }

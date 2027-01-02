@@ -240,7 +240,9 @@ impl ModuleRewriter {
         let signature = MethodSig::read(&member.signature)?;
         let model = if self.role == Role::Core {
             runtime::find(type_name, &member.name, &signature).map(|(index, model)| {
-                known.insert(index);
+                if index < runtime::KNOWN_COUNT {
+                    known.insert(index);
+                }
                 model
             })
         } else {

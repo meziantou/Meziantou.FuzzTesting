@@ -15,6 +15,8 @@ pub(crate) enum Source {
     StartHelper,
     /// `Thread.CurrentThread`
     CurrentThread,
+    /// The value that the method returns
+    Result,
 }
 
 /// When an action at the end of a method happens.
@@ -40,6 +42,12 @@ pub(crate) enum Model {
     Give(Source),
     /// Gives an object to a service that will run it
     GiveToService(Source),
+    /// Gives the content of an object to a service, which will give it to someone else
+    GiveContent(Source),
+    /// Takes an object from a service, with its content
+    TakeContent(Source),
+    /// Uses what belongs to the current thread
+    UseThreadData,
     /// Runs an object, whose strand is only ordered after those who gave it
     Run(Source),
     /// Runs the first method of a thread
@@ -58,10 +66,12 @@ impl Model {
             | Self::Wait(source)
             | Self::Give(source)
             | Self::GiveToService(source)
+            | Self::GiveContent(source)
+            | Self::TakeContent(source)
             | Self::Run(source)
             | Self::RunThread(source)
             | Self::Join(source, _) => source,
-            Self::Service => return None,
+            Self::Service | Self::UseThreadData => return None,
         })
     }
 
@@ -73,6 +83,8 @@ impl Model {
                 | Self::Release(_)
                 | Self::Wait(_)
                 | Self::GiveToService(_)
+                | Self::GiveContent(_)
+                | Self::TakeContent(_)
                 | Self::Service
         )
     }
@@ -204,6 +216,31 @@ const KNOWN: &[Known] = &[
         2,
         Model::Service,
     ),
+    // The next user of an array can see what the previous one did with it, but knows nothing else about them
+    Known(
+        "System.Buffers.SharedArrayPool`1",
+        "Rent",
+        1,
+        Model::TakeContent(Source::Result),
+    ),
+    Known(
+        "System.Buffers.SharedArrayPool`1",
+        "Return",
+        2,
+        Model::GiveContent(Source::Argument(1)),
+    ),
+    Known(
+        "System.Threading.ThreadLocal`1",
+        "get_Value",
+        0,
+        Model::UseThreadData,
+    ),
+    Known(
+        "System.Threading.ThreadLocal`1",
+        "CreateLinkedSlot",
+        3,
+        Model::Service,
+    ),
 ];
 
 /// The number of different methods in the table. All of them must exist, otherwise this version is not supported.
@@ -241,8 +278,10 @@ pub(crate) fn find(type_name: &str, name: &str, signature: &MethodSig) -> Option
 
 /// Whether the argument used by an action is an object.
 fn has_object(signature: &MethodSig, source: Source) -> bool {
-    let Source::Argument(index) = source else {
-        return signature.has_this;
+    let index = match source {
+        Source::Argument(index) => index,
+        Source::Result => return signature.result.is_object(),
+        Source::StartHelper | Source::CurrentThread => return signature.has_this,
     };
     let index = usize::from(index);
     let index = if signature.has_this {

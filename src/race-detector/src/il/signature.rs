@@ -5,7 +5,11 @@ use super::reader::{IlError, Reader, write_compressed};
 pub(crate) const VOID: u8 = 0x01;
 pub(crate) const BOOLEAN: u8 = 0x02;
 pub(crate) const U1: u8 = 0x05;
+pub(crate) const I2: u8 = 0x06;
 pub(crate) const I4: u8 = 0x08;
+pub(crate) const I8: u8 = 0x0A;
+pub(crate) const R4: u8 = 0x0C;
+pub(crate) const R8: u8 = 0x0D;
 const STRING: u8 = 0x0E;
 const PTR: u8 = 0x0F;
 pub(crate) const BYREF: u8 = 0x10;
@@ -63,6 +67,14 @@ impl TypeSig {
             self.0.as_slice(),
             [OBJECT | CLASS | STRING | SZARRAY | ARRAY, ..] | [GENERICINST, CLASS, ..]
         )
+    }
+
+    /// Whether the value is an object, or the address of something in the memory that .NET manages.
+    pub(crate) fn is_managed(&self) -> bool {
+        match self.0.as_slice() {
+            [PINNED, value @ ..] => Self(value.to_vec()).is_managed(),
+            _ => self.is_reference() || self.is_object(),
+        }
     }
 
     pub(crate) fn is_reference(&self) -> bool {
@@ -241,6 +253,73 @@ impl GenericInstance {
             arguments,
         }))
     }
+}
+
+/// A type with a name, in a signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NamedType {
+    pub(crate) token: u32,
+    pub(crate) is_value_type: bool,
+}
+
+impl NamedType {
+    /// The signature of this type.
+    pub(crate) fn signature(self) -> Result<TypeSig, IlError> {
+        let table = match self.token >> 24 {
+            0x02 => 0,
+            0x01 => 1,
+            0x1B => 2,
+            _ => return Err(IlError::Invalid),
+        };
+        let mut output = vec![if self.is_value_type { VALUETYPE } else { CLASS }];
+        write_compressed(&mut output, ((self.token & 0x00FF_FFFF) << 2) | table)?;
+        Ok(TypeSig(output))
+    }
+}
+
+impl TypeSig {
+    /// The types that the signature names. Only there does a module say whether a type of another one is a structure.
+    pub(crate) fn named_types(&self) -> Result<Vec<NamedType>, IlError> {
+        let mut types = Vec::new();
+        find_types(&mut Reader::new(&self.0), &mut types)?;
+        Ok(types)
+    }
+}
+
+fn find_types(reader: &mut Reader<'_>, types: &mut Vec<NamedType>) -> Result<(), IlError> {
+    match reader.u8()? {
+        PTR | BYREF | SZARRAY | PINNED => find_types(reader, types)?,
+        CMOD_REQD | CMOD_OPT => {
+            reader.compressed()?;
+            find_types(reader, types)?;
+        }
+        ARRAY => {
+            find_types(reader, types)?;
+            reader.compressed()?;
+            for _ in 0..2 {
+                for _ in 0..reader.compressed()? {
+                    reader.compressed()?;
+                }
+            }
+        }
+        VAR | MVAR => {
+            reader.compressed()?;
+        }
+        code @ (VALUETYPE | CLASS) => types.push(NamedType {
+            token: decode_type_token(reader.compressed()?)?,
+            is_value_type: code == VALUETYPE,
+        }),
+        GENERICINST => {
+            find_types(reader, types)?;
+            for _ in 0..reader.compressed()? {
+                find_types(reader, types)?;
+            }
+        }
+        FNPTR => return Err(IlError::Invalid), // Nothing needs the types of the pointers to functions
+        _ => {}
+    }
+
+    Ok(())
 }
 
 /// Converts a `TypeDefOrRef` of a signature to a token (ECMA-335, II.23.2.8).
@@ -423,5 +502,35 @@ mod tests {
         assert_eq!(instance.definition, 0x0100_0012);
         assert_eq!(instance.arguments, [TypeSig::primitive(STRING)]);
         assert_eq!(GenericInstance::read(&[SZARRAY, I4]), Ok(None));
+    }
+
+    #[test]
+    fn the_named_types_are_found_and_written_back() {
+        // Dictionary<Guid, Uri[]>, where the tokens are references
+        let signature = TypeSig(vec![
+            GENERICINST,
+            CLASS,
+            0x49,
+            2,
+            VALUETYPE,
+            0x4D,
+            SZARRAY,
+            CLASS,
+            0x51,
+        ]);
+        let types = signature.named_types().unwrap();
+        let found: Vec<_> = types
+            .iter()
+            .map(|named| (named.token, named.is_value_type))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (0x0100_0012, false),
+                (0x0100_0013, true),
+                (0x0100_0014, false)
+            ]
+        );
+        assert_eq!(types[1].signature().unwrap().0, [VALUETYPE, 0x4D]);
     }
 }

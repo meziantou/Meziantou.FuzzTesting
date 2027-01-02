@@ -23,6 +23,7 @@ pub(crate) const TYPE_DEF: u32 = 0x0200_0000;
 pub(crate) const FIELD_DEF: u32 = 0x0400_0000;
 pub(crate) const METHOD_DEF: u32 = 0x0600_0000;
 pub(crate) const MEMBER_REF: u32 = 0x0A00_0000;
+pub(crate) const STANDALONE_SIGNATURE: u32 = 0x1100_0000;
 pub(crate) const TYPE_SPEC: u32 = 0x1B00_0000;
 pub(crate) const METHOD_SPEC: u32 = 0x2B00_0000;
 const TOKEN_KIND: u32 = 0xFF00_0000;

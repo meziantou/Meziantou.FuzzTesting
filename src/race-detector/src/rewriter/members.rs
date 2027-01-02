@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use super::Error;
 use crate::clr::metadata::{
-    FIELD_DEF, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Member, Metadata, TYPE_DEF, TYPE_SPEC,
-    token_kind,
+    FIELD_DEF, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Member, Metadata, STANDALONE_SIGNATURE,
+    TYPE_DEF, TYPE_SPEC, token_kind,
 };
 use crate::il::signature::{
-    GenericInstance, MethodSig, Shape, TypeSig, read_field, read_instantiation,
+    GenericInstance, MethodSig, NamedType, TypeSig, read_field, read_instantiation, read_locals,
 };
 
 /// A field is only written by the constructors.
@@ -27,6 +27,8 @@ pub(crate) struct Field {
     pub(crate) in_value_type: Option<bool>,
     /// The accesses to this field are never a race
     pub(crate) is_ignored: bool,
+    /// Each thread has its own
+    pub(crate) is_thread_static: bool,
 }
 
 /// A method, as seen by the instruction that calls it.
@@ -44,12 +46,50 @@ fn is_generated(type_name: &str) -> bool {
     name.starts_with("<>") || name.starts_with("<PrivateImplementationDetails>")
 }
 
+/// Reads all the signatures of a module, to know which types of the other modules are structures. These modules may not be
+/// loaded yet, and a wrong guess would make the method invalid.
+fn find_value_types(metadata: &Metadata) -> HashMap<u32, bool> {
+    let tokens =
+        |kind: u32| (kind.saturating_add(1)..).take_while(|token: &u32| metadata.is_valid(*token));
+    let of_method = |signature: &[u8]| -> Option<Vec<TypeSig>> {
+        let mut signature = MethodSig::read(signature).ok()?;
+        signature.parameters.push(signature.result);
+        Some(signature.parameters)
+    };
+    let fields = tokens(FIELD_DEF)
+        .filter_map(|token| read_field(&metadata.field(token).ok()?.signature).ok())
+        .map(|field| vec![field]);
+    let methods =
+        tokens(METHOD_DEF).filter_map(|token| of_method(&metadata.method(token).ok()?.0.signature));
+    let members = tokens(MEMBER_REF).filter_map(|token| {
+        let signature = metadata.member_ref(token).ok()?.signature;
+        read_field(&signature).map_or_else(|_| of_method(&signature), |field| Some(vec![field]))
+    });
+    let locals = tokens(STANDALONE_SIGNATURE)
+        .filter_map(|token| read_locals(&metadata.standalone_signature(token).ok()?).ok());
+    let types =
+        tokens(TYPE_SPEC).filter_map(|token| Some(vec![TypeSig(metadata.type_spec(token).ok()?)]));
+
+    fields
+        .chain(methods)
+        .chain(members)
+        .chain(locals)
+        .chain(types)
+        .flatten()
+        .filter_map(|signature| signature.named_types().ok())
+        .flatten()
+        .map(|named| (named.token, named.is_value_type))
+        .collect()
+}
+
 /// The members of a module, each read once.
 #[derive(Debug)]
 pub(crate) struct Members {
     metadata: Metadata,
     fields: HashMap<u32, Rc<Field>>,
     callees: HashMap<u32, Rc<Callee>>,
+    /// Whether each type of the other modules is a structure, once it was needed
+    value_types: Option<HashMap<u32, bool>>,
 }
 
 impl Members {
@@ -58,6 +98,7 @@ impl Members {
             metadata,
             fields: HashMap::new(),
             callees: HashMap::new(),
+            value_types: None,
         }
     }
 
@@ -95,8 +136,13 @@ impl Members {
                 .flatten()
         });
         let type_name = self.metadata.type_name(parent).unwrap_or_default();
+        let is_thread_static = definition.is_some_and(|token| {
+            self.metadata
+                .has_attribute(token, "System.ThreadStaticAttribute")
+        });
         Ok(Field {
-            is_ignored: self.is_ignored(&member, definition),
+            is_ignored: is_thread_static || self.is_ignored(&member, definition),
+            is_thread_static,
             name: format!("{type_name}.{}", member.name),
             constructed_by: (!is_generated(&type_name)).then_some(type_name),
             value,
@@ -114,23 +160,29 @@ impl Members {
             self.metadata
                 .field(token)
                 .is_ok_and(|field| field.attributes & INIT_ONLY != 0)
-                || self
-                    .metadata
-                    .has_attribute(token, "System.ThreadStaticAttribute")
         })
     }
 
-    /// What a value of this type is. `None` when the type is in another module.
-    pub(crate) fn type_shape(&self, token: u32) -> Option<Shape> {
+    /// The signature of a type given by its token.
+    pub(crate) fn type_signature(&mut self, token: u32) -> Result<TypeSig, Error> {
         if token_kind(token) == TYPE_SPEC {
-            return Some(TypeSig(self.metadata.type_spec(token).ok()?).shape());
+            return Ok(TypeSig(self.metadata.type_spec(token)?));
         }
 
-        Some(if self.metadata.is_value_type(token)? {
-            Shape::Value
-        } else {
-            Shape::Address
-        })
+        let is_value_type = self.metadata.is_value_type(token).or_else(|| {
+            let metadata = self.metadata;
+            self.value_types
+                .get_or_insert_with(|| find_value_types(&metadata))
+                .get(&token)
+                .copied()
+        });
+        let is_value_type =
+            is_value_type.ok_or(Error::Unsupported("a type that no signature describes"))?;
+        Ok(NamedType {
+            token,
+            is_value_type,
+        }
+        .signature()?)
     }
 
     pub(crate) fn callee(&mut self, token: u32) -> Result<Rc<Callee>, Error> {
@@ -156,11 +208,17 @@ impl Members {
             _ => return Err(Error::Unsupported("the token of a method")),
         };
 
+        let instance = if token_kind(member.parent) == TYPE_SPEC {
+            GenericInstance::read(&self.metadata.type_spec(member.parent)?)?
+        } else {
+            None
+        };
+        let types = instance.map_or_else(Vec::new, |instance| instance.arguments);
         let mut signature = MethodSig::read(&member.signature)?;
-        if !arguments.is_empty() {
-            signature.result = signature.result.substitute(&[], &arguments)?;
+        if !types.is_empty() || !arguments.is_empty() {
+            signature.result = signature.result.substitute(&types, &arguments)?;
             for parameter in &mut signature.parameters {
-                *parameter = parameter.substitute(&[], &arguments)?;
+                *parameter = parameter.substitute(&types, &arguments)?;
             }
         }
 

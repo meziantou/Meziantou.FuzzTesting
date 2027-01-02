@@ -98,7 +98,9 @@ pub(crate) struct InfoVtable {
         *mut Id,
         *mut u32,
     ) -> Hresult,
-    skipped_71: [usize; 11],
+    skipped_71: [usize; 9],
+    get_object_size2: unsafe extern "system" fn(*mut c_void, usize, *mut usize) -> Hresult,
+    skipped_81: [usize; 1],
     set_event_mask2: unsafe extern "system" fn(*mut c_void, u32, u32) -> Hresult,
 }
 
@@ -120,6 +122,7 @@ const _: () = {
     assert!(std::mem::offset_of!(InfoVtable, get_generation_bounds) == 54 * SLOT);
     assert!(std::mem::offset_of!(InfoVtable, get_runtime_information) == 67 * SLOT);
     assert!(std::mem::offset_of!(InfoVtable, get_module_info2) == 70 * SLOT);
+    assert!(std::mem::offset_of!(InfoVtable, get_object_size2) == 80 * SLOT);
     assert!(std::mem::offset_of!(InfoVtable, set_event_mask2) == 82 * SLOT);
 };
 
@@ -324,5 +327,17 @@ impl Info {
                 return Ok(ranges);
             }
         }
+    }
+
+    /// The size of an object, with its header. Only works during a callback.
+    ///
+    /// # Safety
+    ///
+    /// The address must be the one of an object.
+    pub(crate) unsafe fn object_size(&self, object: usize) -> Result<usize, Hresult> {
+        let mut size = 0;
+        // SAFETY: the caller guarantees that the object exists, and the other arguments are valid.
+        unsafe { (self.vtable().get_object_size2)(self.this(), object, &raw mut size) }.check()?;
+        Ok(size)
     }
 }

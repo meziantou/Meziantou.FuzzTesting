@@ -18,18 +18,25 @@ pub(crate) enum SyncKind {
     Lock,
     /// An object given by a strand to another one that it starts, or that waits for it
     Handoff,
+    /// An object given with its content, but without ordering the strands
+    Content,
     /// A location used with atomic operations
     Atomic,
     /// A static constructor, identified by the number of its type
     StaticConstructor,
     /// The lock of the static synchronized methods of a type, identified by the number of the type
     StaticLock,
+    /// What a thread keeps for itself between its work items, identified by the number of the thread
+    ThreadData,
 }
 
 impl SyncKind {
     /// Whether the address is the one of an object, which can move.
     const fn is_in_memory(self) -> bool {
-        matches!(self, Self::Lock | Self::Handoff | Self::Atomic)
+        matches!(
+            self,
+            Self::Lock | Self::Handoff | Self::Content | Self::Atomic
+        )
     }
 }
 
@@ -121,6 +128,11 @@ impl Order {
             // What the strand does next is not covered by this release
             clock.set(strand, clock.get(strand).saturating_add(1));
         }
+    }
+
+    /// What was finished at the last release of an object.
+    pub(crate) fn released(&self, sync: Sync) -> Option<&Clock> {
+        self.syncs.get(&sync)
     }
 
     /// Follows the objects that moved, and forgets those that don't exist anymore.

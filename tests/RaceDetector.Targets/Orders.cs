@@ -52,6 +52,7 @@ internal static class Orders
         {
             ThreadStartAndJoin();
             VolatileFlag();
+            VolatileFieldOfCopy();
             InterlockedCounter();
             Continuations();
             ParallelWithLock();
@@ -81,6 +82,21 @@ internal static class Orders
         SpinWait.SpinUntil(() => c.IsReady);
         c.Value++;
         task.Wait();
+    }
+
+    private struct Flag
+    {
+        public volatile Counter? Counter;
+    }
+
+    /// <summary>The field is not read in the array, but in a copy of the structure.</summary>
+    private static void VolatileFieldOfCopy()
+    {
+        var flags = new Flag[] { new() { Counter = new Counter { Value = 1 } } };
+        foreach (var flag in flags)
+        {
+            flag.Counter!.Value++;
+        }
     }
 
     /// <summary>The last one to decrement the counter reads the data of the others.</summary>

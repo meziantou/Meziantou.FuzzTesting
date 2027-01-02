@@ -8,7 +8,9 @@ use crate::clr::metadata::{
     FIELD_DEF, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Member, Metadata, TYPE_DEF, TYPE_SPEC,
     token_kind,
 };
-use crate::il::signature::{GenericInstance, MethodSig, TypeSig, read_field, read_instantiation};
+use crate::il::signature::{
+    GenericInstance, MethodSig, Shape, TypeSig, read_field, read_instantiation,
+};
 
 /// A field is only written by the constructors.
 const INIT_ONLY: u32 = 0x20;
@@ -115,6 +117,19 @@ impl Members {
                 || self
                     .metadata
                     .has_attribute(token, "System.ThreadStaticAttribute")
+        })
+    }
+
+    /// What a value of this type is. `None` when the type is in another module.
+    pub(crate) fn type_shape(&self, token: u32) -> Option<Shape> {
+        if token_kind(token) == TYPE_SPEC {
+            return Some(TypeSig(self.metadata.type_spec(token).ok()?).shape());
+        }
+
+        Some(if self.metadata.is_value_type(token)? {
+            Shape::Value
+        } else {
+            Shape::Address
         })
     }
 

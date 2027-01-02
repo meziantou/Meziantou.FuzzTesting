@@ -452,6 +452,10 @@ impl<'a> MethodRewriter<'a> {
         }
 
         let field = self.module.members.field(token)?;
+        if instruction.code == op::LDFLD && !self.reads_memory(start, &field)? {
+            return Ok(()); // A copy of the structure, on the stack
+        }
+
         let offset = instruction.offset;
         match instruction.code {
             op::LDFLD => {
@@ -804,6 +808,9 @@ impl<'a> MethodRewriter<'a> {
             op::LDFLD | op::LDSFLD => {
                 let field = self.module.members.field(instruction.token()?).ok()?;
                 field.value.shape()
+            }
+            op::LDELEM | op::LDOBJ | op::UNBOX_ANY => {
+                self.module.members.type_shape(instruction.token()?)?
             }
             op::CALL | op::CALLVIRT => {
                 let callee = self.module.members.callee(instruction.token()?).ok()?;

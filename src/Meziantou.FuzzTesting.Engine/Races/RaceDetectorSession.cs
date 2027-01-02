@@ -50,7 +50,7 @@ internal sealed class RaceDetectorSession : IDisposable
             environment.Remove(name);
         }
 
-        RaceDetectorLibrary.AddVariables(environment, _options.LibraryPath);
+        RaceDetectorLibrary.AddVariables(environment, _options.LibraryPath, _directory);
         environment[VariablePrefix + "LOG"] = _directory;
         environment[VariablePrefix + "MEMORY"] = _options.MemoryLimitMB.ToString(CultureInfo.InvariantCulture);
         if (_options.Include.Count > 0)

@@ -269,6 +269,22 @@ public sealed partial class RaceCommandTests : IDisposable
         }
     }
 
+    /// <summary>The folder of an installed tool is often longer than what Windows accepts to load a library.</summary>
+    [Fact]
+    public async Task LibraryWithALongPath_IsLoaded()
+    {
+        var library = _tool.Variables["MEZIANTOU_RACE_LIBRARY"];
+        var folder = new string('a', 100);
+        var path = _tool.WriteFile(Path.Combine(folder, folder, folder, Path.GetFileName(library)), await File.ReadAllBytesAsync(library, TestContext.Current.CancellationToken));
+        Assert.True(path.Length > 300, path);
+        _tool.Variables["MEZIANTOU_RACE_LIBRARY"] = path;
+
+        var (exitCode, output) = await _tool.RunAsync("race", "--", "dotnet", Tool.ProgramPath, "LostUpdate");
+
+        Assert.Equal(Found, exitCode);
+        Assert.Contains("1 race(s), 0 publication(s)", output, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task LibraryThatCannotBeLoaded_IsAnError()
     {

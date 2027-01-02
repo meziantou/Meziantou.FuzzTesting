@@ -20,6 +20,11 @@ internal static class Elements
     {
         public int Value;
         public Pair Pair;
+        public Pair? Optional;
+        public int? Number;
+        public DateTime Date;
+        public KeyValuePair<string, int> Item;
+        public readonly DateTime ReadOnlyDate = new(2020, 1, 2);
     }
 
     private enum Small : short
@@ -49,6 +54,9 @@ internal static class Elements
         Show(Store(new int?[3], 12));
         Show(Direct());
         Show(ByReference());
+        Show(Joined(new Counter(), isFirst: true));
+        Show(Members(new Counter { Date = new DateTime(2021, 2, 3), Item = new("key", 9) }));
+        Show(Joined(new Counter { Optional = new Pair { Left = 8 } }, isFirst: false));
 
         ShowException(() => Store(new int[3], 1, index: 3));
         ShowException(() => Store(new int[3], 1, index: -1));
@@ -125,6 +133,51 @@ internal static class Elements
         return string.Create(CultureInfo.InvariantCulture, $"{copy.Left} {copy.Right} {c.Pair.Left} {c.Pair.Right is null} {c.Value} {local}");
     }
 
+    /// <summary>The fields of structures that come from several branches.</summary>
+    private static string Joined(Counter c, bool isFirst)
+    {
+        var other = new Counter { Pair = new Pair { Left = 5 } };
+        var local = new Pair { Left = 6 };
+        var total = 0;
+        for (var i = 0; i < 3; i++)
+        {
+            total += (i == 1 ? ref c.Pair : ref other.Pair).Left;
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{GetOptional(c)} {GetOptional(c)} {(isFirst ? ref c.Pair : ref other.Pair).Left} {(isFirst ? ref local : ref other.Pair).Left} {(isFirst ? c.Pair : other.Pair).Left} {(isFirst ? (1, 2) : GetNumbers()).Item2} {total}");
+    }
+
+    /// <summary>The methods of the structures of .NET, with each kind of argument.</summary>
+    private static string Members(Counter c)
+    {
+        var (key, value) = c.Item;
+        Span<char> text = stackalloc char[20];
+        var isFormatted = c.Date.TryFormat(text, out var length, "yyyy-MM", CultureInfo.InvariantCulture);
+        DateTime[] dates = [default, c.Date];
+        var missing = "";
+        try
+        {
+            missing += c.Number!.Value;
+        }
+        catch (InvalidOperationException)
+        {
+            missing = "missing";
+        }
+
+        c.Number ??= 3;
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{key} {value} {isFormatted} {text[..length]} {missing} {c.Number.Value} {c.Number.GetValueOrDefault(5)} {c.Number.Equals(3)} {c.Number.ToString()} {c.Date.Year} {c.Date.AddDays(dates[1].Day).Day} {c.Date.Equals(dates[1])} {c.Date.CompareTo(dates[0])} {dates[1].ToString("MM", CultureInfo.InvariantCulture)} {c.ReadOnlyDate.Year} {GetHashCode(c.Number) == 3.GetHashCode()}");
+    }
+
+    private static int GetHashCode<T>(T? value) where T : struct => value.GetHashCode();
+
+    private static int GetOptional(Counter c) => (c.Optional ??= new Pair { Left = 7 }).Left;
+
+    private static (int, int) GetNumbers() => (3, 4);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Increment(ref int value) => value++;
 
@@ -137,6 +190,7 @@ internal static class Elements
         var numbers = new int[4];
         var bytes = new byte[8];
         var gate = new Lock();
+        var c = new Counter();
         using var local = new ThreadLocal<int[]>(() => new int[1]);
         (Action, Action) actions = scenario switch
         {
@@ -148,6 +202,10 @@ internal static class Elements
             "ThreadStatic" => (() => (t_buffer ??= new int[1])[0]++, () => (t_buffer ??= new int[1])[0]++),
             "ThreadLocal" => (() => local.Value![0]++, () => local.Value![0]++),
             "Stack" => (UseStack, UseStack),
+            "MemberWithLock" => (() => SetNumber(gate, c), () => SetNumber(gate, c)),
+            "MemberAfterLockInArgument" => (() => SetNumber(gate, c), () => Use(c.Number.GetValueOrDefault(Enter(gate)))),
+            "MemberOfReadOnlyField" => (() => Use(c.ReadOnlyDate.Year), () => Use(c.ReadOnlyDate.Year)),
+            "MembersOfTwoReaders" => (() => Use(c.Number.HasValue), () => Use(c.Number.HasValue)),
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
         Unordered.Run(actions.Item1, actions.Item2);
@@ -160,6 +218,21 @@ internal static class Elements
         {
             numbers[0]++;
         }
+    }
+
+    private static void SetNumber(Lock gate, Counter c)
+    {
+        lock (gate)
+        {
+            c.Number = c.Number.GetValueOrDefault() + 1;
+        }
+    }
+
+    /// <summary>The thread keeps the lock, and no other one needs it after.</summary>
+    private static int Enter(Lock gate)
+    {
+        gate.Enter();
+        return 0;
     }
 
     private static void UsePool()
@@ -190,6 +263,7 @@ internal static class Elements
         var numbers = new int[4];
         var texts = new string[4];
         var pairs = new Pair[4];
+        var dates = new DateTime[4];
         int[]? returned = null;
         (Action, Action) actions = scenario switch
         {
@@ -203,6 +277,13 @@ internal static class Elements
             "Span" => (() => numbers.AsSpan()[1]++, () => numbers.AsSpan()[1]++),
             "CopiedStructure" => (() => c.Pair = new Pair { Left = 1 }, () => Use(c.Pair)),
             "Initialized" => (() => c.Pair = default, () => c.Pair = default),
+            "JoinedReferences" => (() => c.Pair.Left++, () => Use((numbers.Length > 0 ? ref c.Pair : ref pairs[0]).Left)),
+            "Member" => (() => c.Number = 1, () => Use(c.Number.HasValue)),
+            "MemberWithArgument" => (() => c.Date = new DateTime(5), () => Use(c.Date.CompareTo(DateTime.UnixEpoch))),
+            "MemberOfBaseType" => (() => c.Number = 1, () => Use(c.Number.GetHashCode())),
+            "MemberOfElement" => (() => dates[1] = new DateTime(5), () => Use(dates[1].Year)),
+            "MemberAndAssignment" => (() => Use(GetOptional(c)), () => Use(GetOptional(c))),
+            "JoinedValues" => (() => c.Pair = new Pair { Left = 1 }, () => Use((numbers.Length > 0 ? c.Pair : pairs[0]).Left)),
             "UseAfterReturn" => (
                 () =>
                 {

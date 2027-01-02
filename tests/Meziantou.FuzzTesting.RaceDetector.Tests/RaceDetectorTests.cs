@@ -194,6 +194,10 @@ public sealed partial class RaceDetectorTests
     [InlineData("ThreadStatic")]
     [InlineData("ThreadLocal")]
     [InlineData("Stack")]
+    [InlineData("MemberWithLock")]
+    [InlineData("MemberAfterLockInArgument")]
+    [InlineData("MemberOfReadOnlyField")]
+    [InlineData("MembersOfTwoReaders")]
     public async Task OrderedElements_AreSilent(string scenario)
     {
         var result = await Execution.RunAsync("OrderedElements", scenario);
@@ -211,6 +215,13 @@ public sealed partial class RaceDetectorTests
     [InlineData("Span", "a reference to a variable")]
     [InlineData("CopiedStructure", "Counter.Pair")]
     [InlineData("Initialized", "Counter.Pair")]
+    [InlineData("JoinedReferences", "Pair.Left")]
+    [InlineData("JoinedValues", "Counter.Pair")]
+    [InlineData("Member", "Counter.Number")]
+    [InlineData("MemberWithArgument", "Counter.Date")]
+    [InlineData("MemberOfBaseType", "Counter.Number")]
+    [InlineData("MemberOfElement", "an element of an array")]
+    [InlineData("MemberAndAssignment", "Counter.Optional")]
     [InlineData("UseAfterReturn", "an element of an array")]
     public async Task RacyElements_AreFound(string scenario, string name)
     {
@@ -231,10 +242,12 @@ public sealed partial class RaceDetectorTests
     [InlineData("Array", true)]
     [InlineData("GivenToOther", true)]
     [InlineData("Collection", true)]
+    [InlineData("EmptyString", true)]
     [InlineData("ChangedByReader", true)]
     [InlineData("CompareExchange", false)]
     [InlineData("VolatileRead", false)]
     [InlineData("VolatileField", false)]
+    [InlineData("MethodAsDelegate", false)]
     public async Task ContentOfPublishedObject_IsNotARace(string scenario, bool isReported)
     {
         var result = await Execution.RunAsync("OrderedPublication", scenario);
@@ -254,6 +267,60 @@ public sealed partial class RaceDetectorTests
         var result = await Execution.RunAsync("RacyPublication", scenario);
 
         Assert.NotEmpty(result.Races);
+    }
+
+    /// <summary>The objects are found through a read-only field, a structure, or an immutable collection.</summary>
+    [Theory]
+    [InlineData("ReadOnlyField", true)]
+    [InlineData("ReadOnlyGenericField", true)]
+    [InlineData("ReadOnlyStructure", true)]
+    [InlineData("Structure", true)]
+    [InlineData("StructureCopied", false)]
+    [InlineData("StructureWithReadOnlyField", false)]
+    [InlineData("StructureInArray", true)]
+    [InlineData("StructureByReference", true)]
+    [InlineData("GenericStructure", true)]
+    [InlineData("LargeStructure", true)]
+    [InlineData("NullableStructure", true)]
+    [InlineData("GenericNull", true)]
+    [InlineData("ImmutableArrayCache", true)]
+    [InlineData("ImmutableArrayItem", false)]
+    [InlineData("ImmutableArrayLoop", false)]
+    [InlineData("ImmutableArrayQuery", true)]
+    [InlineData("ImmutableList", true)]
+    [InlineData("ImmutableDictionary", true)]
+    public async Task WhatAPublishedObjectContains_IsNotARace(string scenario, bool isReported)
+    {
+        var result = await Execution.RunAsync("OrderedContents", scenario);
+
+        Assert.Empty(result.Races);
+        Assert.Equal(isReported, result.Publications.Count > 0);
+    }
+
+    [Theory]
+    [InlineData("ReadOnlyField", "Child.Value")]
+    [InlineData("Structure", "Child.Value")]
+    [InlineData("ImmutableArray", "Child.Value")]
+    [InlineData("OtherMemory", "Child.Value")]
+    [InlineData("TwoReferences", "Root.Two")]
+    [InlineData("FieldOfStructure", "Child.Value")]
+    [InlineData("EmptyNullable", "Generic`1._value")]
+    public async Task WhatAPublishedObjectContains_CanStillRace(string scenario, string name)
+    {
+        var result = await Execution.RunAsync("RacyContents", scenario);
+
+        Assert.Contains(result.Races.SelectMany(race => race.Accesses), access => access.Field.EndsWith(name, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Structures_KeepTheirValues()
+    {
+        var expected = await Execution.StartAsync(library: null, variables: [], "ContentValues");
+        var actual = await Execution.RunAsync("ContentValues");
+
+        Assert.Equal(0, expected.ExitCode);
+        Assert.Equal(expected.Output, actual.Output);
+        Assert.Empty(actual.Races);
     }
 
     [Theory]
@@ -282,6 +349,36 @@ public sealed partial class RaceDetectorTests
         var result = await Execution.RunAsync("RacyTimers", scenario);
 
         Assert.NotEmpty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("OneThread")]
+    [InlineData("Await")]
+    [InlineData("Inline")]
+    [InlineData("Exception")]
+    [InlineData("Exclusive")]
+    [InlineData("ConcurrentThenExclusive")]
+    [InlineData("SynchronizationContext")]
+    [InlineData("ImmutableCollection")]
+    [InlineData("ImmutableCollectionInterface")]
+    public async Task OrdersOfAScheduler_AreSilent(string scenario)
+    {
+        var results = await Execution.RunWithAndWithoutDelaysAsync("OrderedSchedulers", scenario);
+
+        Assert.All(results, AssertSilent);
+    }
+
+    [Theory]
+    [InlineData("Starter", "Counter.Value")]
+    [InlineData("TwoSchedulers", "Counter.Value")]
+    [InlineData("OutsideOfTheScheduler", "Counter.Value")]
+    [InlineData("Concurrent", "Counter.Value")]
+    [InlineData("ImmutableCollection", "List`1")]
+    public async Task Schedulers_DoNotHideARace(string scenario, string name)
+    {
+        var result = await Execution.RunAsync("RacySchedulers", scenario);
+
+        Assert.Contains(result.Races.SelectMany(race => race.Accesses), access => access.Field.Contains(name, StringComparison.Ordinal));
     }
 
     [Theory]

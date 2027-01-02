@@ -553,7 +553,8 @@ public sealed class AgentProcess : IFuzzExecutor
     private LaunchSettings ComputeLaunchSettings(FuzzTargetInfo? info)
     {
         var memoryLimit = _options.MemoryLimitMB ?? (info?.MemoryLimitMB > 0 ? info.MemoryLimitMB : AgentProcessOptions.DefaultMemoryLimitMB);
-        var mallocLimit = _options.MallocLimitMB ?? (info?.MallocLimitMB > 0 ? info.MallocLimitMB : memoryLimit);
+        // The code added by the race detector allocates objects to look at generic values: they can't be told from those of the target
+        var mallocLimit = _options.RaceDetector is not null ? -1 : _options.MallocLimitMB ?? (info?.MallocLimitMB > 0 ? info.MallocLimitMB : memoryLimit);
         var stackSize = _options.StackSizeKB ?? (info?.StackSizeKB > 0 ? info.StackSizeKB : 1024);
         return new LaunchSettings(memoryLimit, mallocLimit, stackSize);
     }

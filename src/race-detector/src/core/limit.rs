@@ -20,7 +20,7 @@ const MAXIMUM_MARKS: usize = 32;
 /// What can be forgotten.
 pub(crate) struct Memory<'detector> {
     pub(crate) order: &'detector mut Order,
-    pub(crate) history: &'detector mut History,
+    pub(crate) history: &'detector History,
     pub(crate) published: &'detector mut Published,
     pub(crate) locks: Option<&'detector mut Locks>,
 }
@@ -28,6 +28,7 @@ pub(crate) struct Memory<'detector> {
 impl Memory<'_> {
     fn forget(&mut self, mark: &Mark) {
         let mut forgetting = Forgetting::new(mark);
+        // The other threads can access the memory at the same time, so the orders are forgotten last
         self.history.forget(mark);
         self.published.forget(&mut forgetting);
         self.order.forget_finished(&mut forgetting);
@@ -113,10 +114,13 @@ impl Limit {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::core::clock::Strand;
     use crate::core::history::{Access, AccessKind};
-    use crate::core::order::{Sync, SyncKind};
+    use crate::core::order::{self, SharedClock, Sync, SyncKind};
     use crate::core::stacks::{Site, StackId, Stacks};
 
     const LOCK: Sync = Sync {
@@ -305,5 +309,78 @@ mod tests {
         assert!(published <= 900, "{published} objects are remembered");
         let locks = program.order.sync_count();
         assert!(locks <= 900, "{locks} locks are remembered");
+    }
+
+    /// The threads record their accesses without waiting for the one that forgets. An order must never be forgotten before
+    /// the accesses that need it.
+    #[test]
+    fn forgetting_during_the_accesses_gives_no_false_race() {
+        const THREADS: usize = 4;
+        const TURNS: usize = 3_000;
+
+        let history = History::default();
+        let stack = Stacks::default().add(None, Site(0));
+        let order = Mutex::new(Order::default());
+        let turn = Mutex::new(());
+        let running = AtomicUsize::new(THREADS);
+        let forgotten = AtomicUsize::new(0);
+        let access = |clock: &SharedClock, strand, address| {
+            let clock = &mut order::lock(clock);
+            let access = Access {
+                address,
+                size: 8,
+                kind: AccessKind::Write,
+                stack,
+                origin: 0,
+            };
+            let races = history.record(clock, strand, &access).len();
+            clock.tick(strand);
+            races
+        };
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let (access, order, turn, running) = (&access, &order, &turn, &running);
+                scope.spawn(move || {
+                    let (strand, clock) = {
+                        let mut order = order.lock().unwrap();
+                        let strand = order.start();
+                        (strand, order.share(strand))
+                    };
+                    let mut races = 0_usize;
+                    for index in 0..TURNS {
+                        // What only this thread uses, then what all of them change with a lock
+                        let own = 0x10_0000 * (thread + 1) + index * 8;
+                        races = races.strict_add(access(&clock, strand, own));
+                        let turn = turn.lock().unwrap();
+                        order.lock().unwrap().acquire(strand, LOCK);
+                        for address in (0x2000..0x2100).step_by(8) {
+                            races = races.strict_add(access(&clock, strand, address));
+                        }
+                        order.lock().unwrap().release(strand, LOCK);
+                        drop(turn);
+                    }
+                    running.fetch_sub(1, Ordering::Relaxed);
+                    assert_eq!(races, 0);
+                });
+            }
+            scope.spawn(|| {
+                let mut published = Published::default();
+                while running.load(Ordering::Relaxed) != 0 {
+                    let mut order = order.lock().unwrap();
+                    let mark = order.mark();
+                    let mut memory = Memory {
+                        order: &mut order,
+                        history: &history,
+                        published: &mut published,
+                        locks: None,
+                    };
+                    memory.forget(&mark);
+                    drop(order);
+                    forgotten.fetch_add(1, Ordering::Relaxed);
+                    std::thread::yield_now();
+                }
+            });
+        });
+        assert!(forgotten.load(Ordering::Relaxed) > 10);
     }
 }

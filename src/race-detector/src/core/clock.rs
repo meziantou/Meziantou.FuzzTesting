@@ -53,6 +53,11 @@ impl Clock {
         }
     }
 
+    /// Makes the next actions of a strand distinct from the previous ones.
+    pub(crate) fn tick(&mut self, strand: Strand) {
+        self.set(strand, self.get(strand).saturating_add(1));
+    }
+
     /// Learns everything that the other clock knows. Returns whether something was new.
     pub(crate) fn join(&mut self, other: &Self) -> bool {
         if self.parts.len() < other.parts.len() {

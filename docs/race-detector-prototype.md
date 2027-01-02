@@ -75,7 +75,7 @@ The cost, in a loop on one thread of macOS Arm64:
 | Call a method without any access | 1.7 ns | 43 ns |
 | Call a method that reads a field | 1.2 ns | 107 ns |
 
-So recording the stack costs about as much as checking the access. All the hooks take a single lock, so several threads are slower than that. `LostUpdate` takes 0.14 s instead of 0.02 s, mostly to compile the code of .NET, whose precompiled version can't be used.
+So recording the stack costs about as much as checking the access. In this prototype, all the hooks took a single lock, so several threads were slower than that. The sixteenth part below changes this. `LostUpdate` takes 0.14 s instead of 0.02 s, mostly to compile the code of .NET, whose precompiled version can't be used.
 
 ## 3. How are accidental orders avoided?
 
@@ -93,7 +93,7 @@ Following everything is correct but hides most races. In `SharedServices`, two w
 | `new Timer` | 0 | 2 (.NET 10), 8 (.NET 11), and 20 since the fourth part below |
 | `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
 
-The list has 56 entries, all in `System.Private.CoreLib`, and 20 more for `ReaderWriterLock`, which is in another assembly, and for details that only exist on some systems or versions:
+The list has 68 entries, all in `System.Private.CoreLib`, and 59 more for what is in other assemblies, such as `ReaderWriterLock` and the sockets, and for details that only exist on some systems or versions:
 
 - **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
 - **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
@@ -153,16 +153,23 @@ The size of an object is needed to know which accesses are in the array. The run
 
 `Get` and `Set` on an array with several dimensions are not checked.
 
+A field of a structure is only an access to the memory when the structure is in an object, not when it is a copy on the stack. The detector finds it by following the instructions backward, in all the branches that give the value, as `a ??= b` and `a ? b : c` have two.
+
+A method of a structure of .NET reads its fields in code that is not checked. So the call itself is a read of the structure, for the types whose methods never change it: `Nullable<T>`, the dates, the numbers, the tuples... It is recorded after the arguments are computed, as one of them can take a lock. The other structures are not read by their methods, as some of them change or order the threads, such as an enumerator or a `SpinLock`. `ImmutableArray<T>` is one of these too: it only contains a reference, and is often a cache that any thread can fill. So a race on the array itself is only seen when it is copied.
+
 The third part follows the rules on the publication of objects.
 
 - **Content (O5):** when a read of a reference is not ordered with its write, the detector looks for what the writer had finished at that time. The accesses to the object from before that point are not reported anymore. This only applies to the object: the two threads are still not ordered for the rest of the memory, and a change of the object after its publication is a race.
-- **Chains:** an object that is found in a published one was visible at the same time as the first one, so it gets the same rights.
-- **References (O6):** the reference itself is written in the log as a `publication`, and not as a `race`.
-- **Type parameters:** whether a `T` is a reference is only known when the program runs, so the added code converts the value to an object to see it. This makes an allocation at each access when `T` is a structure.
+- **Chains:** an object that is found in a published one was visible at the same time as the first one, so it gets the same rights. The chain also goes through the `readonly` fields, whose reads are followed but not checked.
+- **References (O6):** the reference itself is written in the log as a `publication`, and not as a `race`. A structure that only contains a reference, such as `ImmutableArray<T>`, is one too. A structure with something else is a race, as a thread can see a part of each of two writes.
+- **Type parameters:** whether a `T` is a reference is only known when the program runs, so the added code converts the value to an object to see it. When this gives null, the type of an empty array of `T` tells it.
+- **Structures:** when one is read as a whole, each of its references is followed. The added code converts it to an object too, and the detector reads where the references are in the description of its type, as the garbage collector does. The structures of the program that contain no reference are found before, without running anything. A structure of another assembly that is read through a `ref` is not followed when nothing proves that it isn't a span, which can't be converted to an object.
+- **Immutable collections:** the code of `System.Collections.Immutable` is not checked, but the references that it reads are followed. So the items of a shared `ImmutableArray<T>`, `ImmutableList<T>` or `ImmutableDictionary<TKey, TValue>` are visible.
+- **Cost:** these conversions make an allocation at each read of a structure of 8 bytes or more that can contain a reference, at each write when it has exactly 8 bytes, and at each read of a null `T`.
 
 When another strand learned something after it stored the reference, the detector can also excuse it. This can hide a race, but keeping each past clock would need too much memory.
 
-The detector only follows the references that the checked code reads. So the content of an object can still give a **false race** when its reference goes through the code of .NET: the variables captured by a delegate, or the items of an immutable collection, when the delegate or the collection is shared without any order. The same happens with a reference inside a structure that is read as a whole.
+The detector only follows the references that the checked code reads. So the content of an object can still give a **false race** when its reference goes through the code of .NET, such as the variables captured by a delegate, or the items of a `List<T>`, when the delegate or the list is shared without any order.
 
 The fourth part handles the timers and the handles of the system, such as the events.
 
@@ -297,6 +304,7 @@ The thirteenth part finds the deadlocks (D1 to D7):
 - **A second order** is kept for this, without the locks. Two threads that used a lock one after the other could have done it in the other order, so this must not count. But the order given by the start or the end of a thread, a task, an event or `Monitor.Pulse` does: a program that takes its locks in one order, waits for the end of its threads, and then takes them in the other order is correct.
 - **An actual deadlock** is found when its last thread starts to wait: at this time, each thread waits for something that another one has. When a task or a thread is a part of it, the report waits for 2 seconds without any change, as the end of a task is seen a little late.
 - **A semaphore** counts as a lock once the thread that took it releases it. When another thread releases it, it is a signal from then on.
+- **A synchronized method** takes and releases its lock in the runtime. .NET 10 does it with two methods of `Monitor`, and the detector follows both: with only the first one, the thread seemed to keep the lock for ever.
 - **The name of a lock** is the field where the code just read it. The locks in local variables have no name.
 - **Limits**, for each pair of locks: the last 8 different requests. A program with more than 131,072 pairs of locks at the same time gives a warning.
 - **At the memory limit**, all the requests are forgotten, with the locks that no thread uses at this time. Deadlocks may then be missed, like races.
@@ -315,6 +323,29 @@ The fourteenth part checks the pass criteria:
 - **Random programs:** `RandomPrograms.cs` writes programs made of random valid IL. Each batch of 500 must give the same output with and without the detector. 30,000 of them did. The optimizations of .NET 10 can move the check of a null reference after a call, so a few programs have two right results without the detector.
 - **The number of runs** of the specification needs `MEZIANTOU_RACE_RELEASE_TESTS=1`. The workflow `race-detector.yml` sets it when it is started by hand, on the eight platforms.
 - **The tests of this repository:** in the code of January 2027, before the accesses of the watchdog to the process of the agent had a lock, the detector finds 2 distinct races in `AgentProcessTests` and `FuzzerTests`, in 2 runs of 2. Both are real.
+
+The fifteenth part removes the false races found on Meziantou.Framework:
+
+- **Task schedulers:** a scheduler that is not the thread pool can rely on running its tasks one after the other, like the exclusive one of `ConcurrentExclusiveSchedulerPair`, or the one of a user interface. So a task that runs in `TaskScheduler.TryExecuteTask` is ordered after what its caller did, and before what its caller does next. The tasks that a scheduler runs in two different work items are still not ordered. But when a scheduler allows several tasks at the same time, and runs two of them one after the other in the same work item, a race between the two is missed.
+- **The private collections of `System.Collections.Immutable`:** it keeps a `Stack<T>` for each thread, and the work items of this thread use it without any order. The detector took it for a collection of the program when the program gave an immutable collection to `List<T>.AddRange`. The collections that this library creates are now ignored: it never gives them to the program.
+
+The sixteenth part lets the threads record their accesses at the same time:
+
+- **Without the lock of the detector:** the usual accesses, and the start and the end of the methods. A thread only locks what its strand knows, which is rarely used by others, and one of the 64 parts of the history.
+- **With it:** the synchronization, the collections, the first use of a stack by a thread, the accesses that are not ordered with a past one, and the references to objects that were published without synchronization.
+- **Forgetting at the memory limit** happens while the other threads record. An access is recorded while the clock of its strand is locked, and the accesses are forgotten before the orders. So an order is never forgotten while an access still needs it. A unit test with five threads fails when this is done in the other order.
+- **The memory limit** is checked at least once every 256 accesses of a thread.
+- **What is found without the lock can be out of date** once the thread has it: the orders that made an access correct can be forgotten in between. The detector then ignores what it found. Without this, the tests of the memory limit gave a false race in 15 of 16 runs.
+
+Millions of accesses per second for all the threads, each in its own part of one array, measured once on macOS Arm64 (5 fast cores and 10 slower ones) with .NET 11:
+
+| Threads | Before | Now |
+|---|---|---|
+| 1 | 8.3 | 11.3 |
+| 2 | 4.5 | 18.7 |
+| 4 | 2.4 | 25.6 |
+| 8 | 2.4 | 27.2 |
+| 15 | 2.6 | 24.1 |
 
 ## What the prototype doesn't do
 

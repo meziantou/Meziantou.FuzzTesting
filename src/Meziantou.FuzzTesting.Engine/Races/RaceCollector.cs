@@ -14,7 +14,7 @@ public sealed class RaceResult
     /// <summary>The number of inputs that crashed the target.</summary>
     public int CrashCount { get; init; }
 
-    /// <summary>The exit code of the command, or <see langword="null"/> when a target ran.</summary>
+    /// <summary>The exit code of the command, or <see langword="null"/> when a target ran, or when the command was stopped.</summary>
     public int? CommandExitCode { get; init; }
 
     /// <summary>Whether there is a race or a deadlock.</summary>

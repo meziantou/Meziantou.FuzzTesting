@@ -74,6 +74,8 @@ public sealed class DeadlockTests
     [InlineData("AfterAwait")]
     [InlineData("AfterPulse")]
     [InlineData("SignalSemaphore")]
+    [InlineData("SemaphoreReleasedByAnotherThread")]
+    [InlineData("SynchronizedInTurn")]
     [InlineData("AsyncLockOrder")]
     [InlineData("NewLocks")]
     [InlineData("SlowOwner")]
@@ -93,6 +95,7 @@ public sealed class DeadlockTests
     [InlineData("Lock", 2)]
     [InlineData("Mutex", 2)]
     [InlineData("WriteLock", 2)]
+    [InlineData("AfterException", 2)]
     public async Task ThreadsThatBlockEachOther_AreReportedOnce(string scenario, int count)
     {
         var result = await Execution.RunAsync("BlockedLocks", scenario);

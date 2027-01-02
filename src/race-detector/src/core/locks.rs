@@ -39,6 +39,8 @@ enum Usage {
 #[derive(Debug)]
 struct Lock {
     usage: Usage,
+    /// Another thread than its owner can release it
+    is_semaphore: bool,
     /// Where the code read the lock from a field
     name: Option<Site>,
 }
@@ -183,13 +185,20 @@ impl Locks {
             self.last_lock = self.last_lock.saturating_add(1);
             LockId(self.last_lock)
         });
-        self.known.entry(id).or_insert(Lock { usage, name: None });
+        self.known.entry(id).or_insert(Lock {
+            usage,
+            is_semaphore: false,
+            name: None,
+        });
         id
     }
 
     /// Adds a semaphore that only one thread can take.
     pub(crate) fn add_semaphore(&mut self, sync: Sync) {
-        self.number(sync, Usage::Unknown);
+        let id = self.number(sync, Usage::Unknown);
+        if let Some(lock) = self.known.get_mut(&id) {
+            lock.is_semaphore = true;
+        }
     }
 
     /// Adds a lock that is not always recognized by the methods that use it.
@@ -283,7 +292,10 @@ impl Locks {
         }
 
         held.remove(index);
-        self.owners.remove(&lock);
+        // The release can be seen late, when another thread already has the lock
+        if self.owners.get(&lock) == Some(&thread) {
+            self.owners.remove(&lock);
+        }
         match self.known.get_mut(&lock) {
             Some(known) if known.usage == Usage::Unknown => {
                 known.usage = Usage::Lock;
@@ -298,8 +310,11 @@ impl Locks {
         let Some(known) = self.known.get_mut(&lock) else {
             return;
         };
-        if known.usage == Usage::Lock {
-            return; // Only an error of the program, or a lock taken before the detector started
+        // Without an owner, it was taken in a way that is not followed, such as `WaitAsync`: this says nothing about the
+        // threads that wait for it. For the other locks, it is an error of the program
+        let is_signal = known.is_semaphore && self.owners.contains_key(&lock);
+        if known.usage == Usage::Lock && !is_signal {
+            return;
         }
 
         known.usage = Usage::Signal;
@@ -472,8 +487,7 @@ impl Locks {
                 clock: self
                     .order
                     .clock(requester.strand)
-                    .cloned()
-                    .unwrap_or_default(),
+                    .map_or_else(Clock::default, |clock| clock.clone()),
                 held: held.clone(),
                 taken_at,
                 requested_at: stack,
@@ -938,6 +952,47 @@ mod tests {
         program.nest(first, &[semaphore(A), lock(B)]);
         program.nest(second, &[lock(B), semaphore(A)]);
         assert_eq!(program.cycles.len(), 0);
+    }
+
+    #[test]
+    fn a_semaphore_used_as_a_lock_can_become_a_signal() {
+        let mut program = Program::default();
+        program.locks.add_semaphore(semaphore(A));
+        let (first, second) = (program.start(), program.start());
+        program.nest(first, &[semaphore(A)]);
+
+        // The code continues on another thread after an `await`
+        program.take(first, semaphore(A));
+        program.release(second, semaphore(A));
+        program.nest(first, &[lock(B)]);
+        program.nest(second, &[lock(B), semaphore(A)]);
+        assert_eq!(program.cycles.len(), 0);
+    }
+
+    #[test]
+    fn a_semaphore_taken_in_an_unknown_way_is_still_a_lock() {
+        let mut program = Program::default();
+        program.locks.add_semaphore(semaphore(A));
+        let (first, second) = (program.start(), program.start());
+        program.nest(first, &[semaphore(A)]);
+        program.release(second, semaphore(A));
+        program.nest(first, &[semaphore(A), lock(B)]);
+        program.nest(second, &[lock(B), semaphore(A)]);
+        assert_eq!(program.cycles.len(), 1);
+    }
+
+    #[test]
+    fn a_late_release_keeps_the_new_owner() {
+        let mut program = Program::default();
+        let (first, second) = (program.start(), program.start());
+        program.take(first, lock(A));
+        program.take(second, lock(A));
+        program.release(first, lock(A));
+
+        program.take(first, lock(B));
+        program.request(second, lock(B));
+        program.request(first, lock(A));
+        assert_eq!(program.deadlocks.len(), 1);
     }
 
     #[test]

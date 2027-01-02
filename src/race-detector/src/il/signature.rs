@@ -80,6 +80,21 @@ impl TypeSig {
         matches!(*self.0, [GENERICINST, VALUETYPE, ..])
     }
 
+    /// The token of a structure, with its type arguments. Gives `None` for the numbers and for everything else.
+    pub(crate) fn structure(&self) -> Option<(u32, Vec<Self>)> {
+        match self.0.as_slice() {
+            [VALUETYPE, token @ ..] => {
+                let token = Reader::new(token).compressed().ok()?;
+                Some((decode_type_token(token).ok()?, Vec::new()))
+            }
+            [GENERICINST, VALUETYPE, ..] => {
+                let instance = GenericInstance::read(&self.0).ok()??;
+                Some((instance.definition, instance.arguments))
+            }
+            _ => None,
+        }
+    }
+
     /// The index of the type parameter that this type is, and whether it belongs to a method.
     pub(crate) fn type_parameter(&self) -> Option<(u32, bool)> {
         let (code, index) = self.0.split_first()?;
@@ -478,6 +493,25 @@ mod tests {
             generic,
             "unknown parameters are kept"
         );
+    }
+
+    #[test]
+    fn a_structure_has_a_token_and_arguments() {
+        assert_eq!(
+            TypeSig(vec![VALUETYPE, 0x49]).structure(),
+            Some((0x0100_0012, vec![]))
+        );
+        assert_eq!(
+            TypeSig(vec![GENERICINST, VALUETYPE, 0x49, 1, STRING]).structure(),
+            Some((0x0100_0012, vec![TypeSig::primitive(STRING)]))
+        );
+        for other in [
+            vec![I4],
+            vec![CLASS, 0x49],
+            vec![GENERICINST, CLASS, 0x49, 1, I4],
+        ] {
+            assert_eq!(TypeSig(other).structure(), None);
+        }
     }
 
     #[test]

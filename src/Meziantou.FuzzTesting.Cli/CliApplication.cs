@@ -67,7 +67,8 @@ internal sealed class CliApplication
             return ExitError;
         }
 
-        var configuration = new InvocationConfiguration { Output = _output, Error = _error };
+        // After Ctrl+C, the default of 2 seconds can be too short to read and write what was found
+        var configuration = new InvocationConfiguration { Output = _output, Error = _error, ProcessTerminationTimeout = TimeSpan.FromSeconds(30) };
         return await parseResult.InvokeAsync(configuration, cancellationToken);
     }
 
@@ -287,10 +288,14 @@ internal sealed class CliApplication
     {
         var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories to run.", Arity = ArgumentArity.ZeroOrMore };
         var directories = new Option<string[]>("--dir") { Description = "Directories of inputs to run (e.g. Regressions/<target>). The command fails if any input crashes." };
+        var include = new Option<string[]>("--include") { Description = "For a race or a deadlock: the same value as for the race command (glob on the assembly name)." };
+        var exclude = new Option<string[]>("--exclude") { Description = "For a race or a deadlock: the same value as for the race command (glob on the assembly name)." };
         var command = new Command("repro", "Run inputs (e.g. a crash, or the regressions of a target) and print the result.");
         AddTargetSourceOptions(command);
         command.Options.Add(_target);
         command.Options.Add(directories);
+        command.Options.Add(include);
+        command.Options.Add(exclude);
         AddLimitOptions(command);
         command.Arguments.Add(inputs);
 
@@ -311,6 +316,8 @@ internal sealed class CliApplication
             }
 
             files.AddRange(GetInputFiles(inputValues));
+            var detector = new RaceDetectorOptions();
+            AddPatterns(detector, parseResult.GetValue(include), parseResult.GetValue(exclude));
             var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
             using var agent = AgentProcess.Start(new AgentProcessOptions
             {
@@ -332,7 +339,7 @@ internal sealed class CliApplication
                 if (RaceReport.IsReportFile(file))
                 {
                     // Only the race detector sees the problem of this input
-                    crashCount += ReproduceRace(parseResult, assemblyPath, file, cancellationToken) ? 1 : 0;
+                    crashCount += ReproduceRace(parseResult, detector, assemblyPath, file, cancellationToken) ? 1 : 0;
                     continue;
                 }
 
@@ -368,11 +375,12 @@ internal sealed class CliApplication
         return command;
     }
 
-    private bool ReproduceRace(ParseResult parseResult, string assemblyPath, string file, CancellationToken cancellationToken)
+    private bool ReproduceRace(ParseResult parseResult, RaceDetectorOptions detector, string assemblyPath, string file, CancellationToken cancellationToken)
     {
         var attempts = RaceRunner.Reproduce(
             new RaceRunnerOptions
             {
+                Detector = detector,
                 TargetAssemblyPath = assemblyPath,
                 TargetName = parseResult.GetValue(_target),
                 Timeout = parseResult.GetValue(_timeout),
@@ -388,6 +396,19 @@ internal sealed class CliApplication
             ? string.Create(CultureInfo.InvariantCulture, $"OK: {file} (the {problem} was not seen again in {RaceRunner.ReproductionAttempts} attempts)")
             : string.Create(CultureInfo.InvariantCulture, $"{problem.ToUpperInvariant()}: {file} (seen again after {attempts} attempt(s))"));
         return attempts is not null;
+    }
+
+    private static void AddPatterns(RaceDetectorOptions detector, string[]? include, string[]? exclude)
+    {
+        foreach (var value in include ?? [])
+        {
+            detector.Include.Add(value);
+        }
+
+        foreach (var value in exclude ?? [])
+        {
+            detector.Exclude.Add(value);
+        }
     }
 
     private Command CreateRaceCommand()
@@ -444,16 +465,7 @@ internal sealed class CliApplication
                 Deadlocks = !parseResult.GetValue(noDeadlocks),
                 MemoryLimitMB = parseResult.GetValue(detectorMemory) ?? RaceDetectorOptions.DefaultMemoryLimitMB,
             };
-            foreach (var value in parseResult.GetValue(_include) ?? [])
-            {
-                detector.Include.Add(value);
-            }
-
-            foreach (var value in parseResult.GetValue(_exclude) ?? [])
-            {
-                detector.Exclude.Add(value);
-            }
-
+            AddPatterns(detector, parseResult.GetValue(_include), parseResult.GetValue(_exclude));
             var values = parseResult.GetValue(inputs) ?? [];
             RaceResult result;
             if (parseResult.Tokens.Any(token => token.Type == System.CommandLine.Parsing.TokenType.DoubleDash))
@@ -499,7 +511,8 @@ internal sealed class CliApplication
                 result = await Task.Run(() => RaceRunner.RunInputs(options, [.. files.Select(file => new RaceInput(file, File.ReadAllBytes(file)))], cancellationToken), CancellationToken.None);
                 if (result.Findings.FirstOrDefault(finding => finding.InputPath is not null) is { } saved)
                 {
-                    _output.WriteLine("Reproduce with: dotnet fuzz repro " + GetReproArguments(parseResult, assemblyPath) + " \"" + saved.InputPath + "\"");
+                    var patterns = string.Concat(detector.Include.Select(value => $" --include \"{value}\"").Concat(detector.Exclude.Select(value => $" --exclude \"{value}\"")));
+                    _output.WriteLine("Reproduce with: dotnet fuzz repro " + GetReproArguments(parseResult, assemblyPath) + patterns + " \"" + saved.InputPath + "\"");
                 }
             }
 

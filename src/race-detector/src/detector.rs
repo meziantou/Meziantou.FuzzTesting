@@ -4,22 +4,24 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, sleep};
 use std::time::Duration;
 
 use crate::channel::Channels;
-use crate::core::clock::{Clock, Strand};
+use crate::core::clock::{Clock, Epoch, Strand};
 use crate::core::delays::{Decider, Identity, Place};
+use crate::core::filter::Filter;
 use crate::core::frames::Frames;
+use crate::core::hash::FastMap;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
 use crate::core::inputs::{Inputs, Origin, Origins};
 use crate::core::limit::{Limit, Memory};
 use crate::core::locks::{Deadlock, Findings, LockId, Locks, Requester, Resource, Side};
 use crate::core::moves::Moves;
-use crate::core::order::{Order, Sync, SyncKind};
+use crate::core::order::{self, Order, SharedClock, Sync, SyncKind};
 use crate::core::published::Published;
-use crate::core::stacks::{Site, StackId, Stacks};
+use crate::core::stacks::{Known, KnownStacks, Site, StackId, Stacks};
 use crate::log::{self, Object};
 use crate::memory;
 use crate::platform::StackEnd;
@@ -68,11 +70,12 @@ pub(crate) struct Target {
     pub(crate) length: usize,
 }
 
-/// A value whose type is a type parameter.
+/// What an access reads or writes.
 #[derive(Clone, Copy, Debug)]
-struct Observed {
-    size: usize,
-    is_reference: bool,
+pub(crate) struct Value {
+    pub(crate) size: usize,
+    /// It is a reference, or a structure that only contains one
+    pub(crate) is_reference: bool,
 }
 
 /// A place in a method.
@@ -84,7 +87,7 @@ pub(crate) struct SiteInfo {
     pub(crate) offset: u32,
     /// The field that is accessed
     pub(crate) field: Option<String>,
-    /// Whether the value accessed can be a reference to an object
+    /// Whether the value accessed can be a reference to an object. For a structure, it is only known after an access
     pub(crate) can_be_reference: bool,
     pub(crate) collection: CollectionSite,
 }
@@ -104,8 +107,6 @@ pub(crate) enum CollectionSite {
 pub(crate) struct Counters {
     pub(crate) rewritten: u64,
     pub(crate) skipped: u64,
-    accesses: u64,
-    collections: u64,
     strands: u64,
 }
 
@@ -120,11 +121,26 @@ struct Held {
     is_leaving: bool,
 }
 
+/// What the threads use without waiting for the rest of the detector.
+///
+/// When several locks are needed, the detector is locked first, then the clock of a strand, then a part of the history.
+#[derive(Debug, Default)]
+struct Shared {
+    history: History,
+    /// The addresses in the published objects, and those used with atomic operations
+    special: Filter,
+    collections: AtomicU64,
+    /// The number of inputs of the fuzzer that started
+    inputs: AtomicU64,
+    /// The number of times that the oldest accesses and orders were forgotten
+    forgets: AtomicU64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Detector {
     pub(crate) counters: Counters,
     order: Order,
-    history: History,
+    shared: Arc<Shared>,
     published: Published,
     stacks: Stacks,
     methods: Vec<MethodInfo>,
@@ -147,6 +163,8 @@ pub(crate) struct Detector {
     held: Vec<Held>,
     /// The collections of .NET that the checked code uses. The other ones belong to .NET
     used_collections: HashSet<usize>,
+    /// The collections that a library created for itself
+    ignored_collections: HashSet<usize>,
     /// The channels of each `SafeSocketHandle`. Some systems forget them before the last data is received
     sockets: HashMap<usize, Channels>,
     /// Who will run each object that was given to another thread, and how many times it ran
@@ -226,6 +244,9 @@ struct Warned {
     locks: bool,
 }
 
+/// A thread compares the memory with its limit at least once for this number of accesses.
+const MAXIMUM_UNLIMITED: u32 = 256;
+
 static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
 
 /// The state shared by all the threads.
@@ -258,12 +279,15 @@ impl Detector {
                 |_| memory::used(),
                 &mut Memory {
                     order: &mut self.order,
-                    history: &mut self.history,
+                    history: &self.shared.history,
                     published: &mut self.published,
                     locks: self.locks.as_mut(),
                 },
             )
         });
+        if has_forgotten {
+            self.shared.forgets.fetch_add(1, Ordering::Release);
+        }
         if has_forgotten && !self.warned.memory {
             self.warned.memory = true;
             let message = format!(
@@ -608,13 +632,21 @@ impl Detector {
         }
     }
 
+    /// Puts a strand after what another one did so far, in all the orders.
+    fn follow(&mut self, strand: Strand, previous: Strand) {
+        self.order.follow(strand, previous);
+        if let Some(locks) = &mut self.locks {
+            locks.order.follow(strand, previous);
+        }
+    }
+
     /// The input that an action of a strand belongs to. `known` is what was found for its previous action: the order that
     /// gave it can be forgotten since, to use less memory.
     fn input_of(&self, strand: Strand, known: Option<u64>) -> Option<u64> {
         self.inputs.last()?; // Most programs have no input
         self.order
             .clock(strand)
-            .and_then(|clock| self.inputs.of(clock))
+            .and_then(|clock| self.inputs.of(&clock))
             .max(known)
     }
 
@@ -663,6 +695,9 @@ impl Detector {
             return;
         }
 
+        if sync.kind == SyncKind::Atomic {
+            self.shared.special.add(sync.address, 1);
+        }
         self.order.release(strand, sync);
         if let Some(releases) = &mut self.releases {
             let release = releases
@@ -696,15 +731,66 @@ impl Detector {
         for clock in others.into_iter().flatten() {
             knowledge.join(clock);
         }
-        if !self.order.knows(strand, &knowledge) {
-            self.published
-                .add(object.address, object.length, &knowledge);
+        if !self.order.knows(strand, &knowledge)
+            && self
+                .published
+                .add(object.address, object.length, &knowledge)
+        {
+            self.shared.special.add(object.address, object.length);
+        }
+    }
+
+    /// Makes visible the objects of the references that a strand found from this address.
+    fn find(&mut self, strand: Strand, address: usize, references: &[(usize, Target)]) {
+        for (offset, object) in references {
+            let address = address.saturating_add(*offset);
+            let writes = self
+                .shared
+                .history
+                .unordered_writes(&self.order, strand, address);
+            self.publish(strand, address, *object, &writes);
+        }
+    }
+
+    /// Remembers that a place uses a structure that only contains a reference.
+    fn note_reference(&mut self, site: Site, value: Value) {
+        if value.is_reference
+            && let Some(site) = usize::try_from(site.0)
+                .ok()
+                .and_then(|site| self.sites.get_mut(site))
+        {
+            site.can_be_reference = true;
         }
     }
 
     /// The objects whose size was read, with the number of bytes after their address.
     pub(crate) fn published_objects(&self) -> Vec<(usize, usize)> {
         self.published.objects().collect()
+    }
+
+    /// Reports the races of an access with past ones.
+    fn check(
+        &mut self,
+        unordered: &[PastAccess],
+        current: &PastAccess,
+        address: usize,
+        value: Value,
+    ) {
+        for past in unordered {
+            // The atomic operations of a number follow each other, even when they don't order their strands. So nothing can
+            // be lost when the past write was followed by one of them
+            let is_followed = current.kind == AccessKind::Update
+                && self
+                    .order
+                    .released(Sync {
+                        kind: SyncKind::Atomic,
+                        address,
+                    })
+                    .is_some_and(|clock| clock.covers(past.epoch));
+            if !is_followed && !self.published.covers(address, past.epoch) {
+                self.report(past, current, value.is_reference);
+            }
+        }
     }
 
     /// Releases the locks of the synchronized methods that an exception is leaving.
@@ -742,6 +828,11 @@ impl Detector {
             .iter()
             .filter_map(|collection| moves.locate(*collection))
             .collect();
+        self.ignored_collections = self
+            .ignored_collections
+            .iter()
+            .filter_map(|collection| moves.locate(*collection))
+            .collect();
         self.sockets = self
             .sockets
             .iter()
@@ -757,13 +848,20 @@ impl Detector {
             held.lock = held.lock.relocate(&moves).unwrap_or(held.lock);
         }
         match mode {
-            GcMode::Follow => self.history.relocate(&moves),
-            GcMode::Forget => self.history = History::default(),
+            GcMode::Follow => self.shared.history.relocate(&moves),
+            GcMode::Forget => self.shared.history.clear(),
         }
+        self.shared.special.clear();
+        for (address, length) in self.published.objects() {
+            self.shared.special.add(address, length);
+        }
+        for address in self.order.atomics() {
+            self.shared.special.add(address, 1);
+        }
+        self.shared.collections.fetch_add(1, Ordering::Relaxed);
         if let Some(releases) = &mut self.releases {
             releases.clear();
         }
-        self.counters.collections = self.counters.collections.saturating_add(1);
     }
 
     /// Writes what was done. This is the end of the log.
@@ -788,10 +886,13 @@ impl Detector {
             .count("deadlocks", self.deadlocks.len())
             .number("rewritten", self.counters.rewritten)
             .number("skipped", self.counters.skipped)
-            .number("accesses", self.counters.accesses)
-            .number("collections", self.counters.collections)
+            .number("accesses", self.shared.history.access_count())
+            .number(
+                "collections",
+                self.shared.collections.load(Ordering::Relaxed),
+            )
             .number("strands", self.counters.strands)
-            .count("blocks", self.history.block_count())
+            .count("blocks", self.shared.history.block_count())
             .count("syncs", self.order.sync_count())
             .count("locks", self.locks.as_ref().map_or(0, Locks::pair_count))
             .count("memory", memory::highest())
@@ -800,11 +901,16 @@ impl Detector {
 }
 
 /// A work item that runs on a thread.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Running {
     /// The frame of the method that runs it
     frame: usize,
     strand: Strand,
+    clock: SharedClock,
+    /// Who makes its accesses, for this number of inputs
+    origin: Option<(u64, u32)>,
+    /// The one that continues after it, when a scheduler runs it
+    scheduler: Option<Strand>,
     /// The last input whose start is known to be before it
     input: Option<u64>,
 }
@@ -813,16 +919,24 @@ struct Running {
 #[derive(Debug)]
 struct Thread {
     number: u32,
+    shared: Arc<Shared>,
+    /// The stacks and the places that this thread already used
+    stacks: KnownStacks,
+    sites: FastMap<Site, KnownSite>,
+    /// Whether it can be in a synchronized method
+    is_synchronized: bool,
+    /// The number of accesses since the memory was compared with its limit
+    unlimited: u32,
     stack: StackEnd,
     frames: Frames,
     /// The work items that run on this thread, each inside the previous one
     running: Vec<Running>,
     /// The frames of the services whose synchronization is ignored
     services: Vec<usize>,
+    /// The frames of the schedulers that run a task
+    schedulers: Vec<usize>,
     /// The orders of the variables that are on the stack. Each work item of the thread puts its own ones at the same place
     stack_orders: Vec<Sync>,
-    /// What is known about the value of the next access
-    observed: Option<Observed>,
     /// The method that an exception is leaving
     unwinding: Option<u32>,
     /// The last method of a collection called by the checked code
@@ -833,6 +947,14 @@ struct Thread {
     last_read: Option<(usize, Site, u64)>,
     /// What decides the delays of each work item. The first one is for the rest of the thread
     deciders: Vec<Deciding>,
+}
+
+/// What a thread knows of a place.
+#[derive(Clone, Copy, Debug)]
+struct KnownSite {
+    method: u32,
+    /// The detector knows that its value can be a reference
+    is_noted: bool,
 }
 
 /// What decides the delays of a work item.
@@ -865,12 +987,17 @@ impl Thread {
         detector.threads = detector.threads.saturating_add(1);
         Self {
             number: detector.threads,
+            shared: Arc::clone(&detector.shared),
+            stacks: KnownStacks::default(),
+            sites: FastMap::default(),
+            is_synchronized: false,
+            unlimited: 0,
             stack: StackEnd::current(),
             frames: Frames::default(),
             running: Vec::new(),
             services: Vec::new(),
+            schedulers: Vec::new(),
             stack_orders: Vec::new(),
-            observed: None,
             unwinding: None,
             collection_call: None,
             is_waiting: false,
@@ -927,6 +1054,11 @@ impl Thread {
             self.finish(detector, &ended);
         }
         while self.services.pop_if(|service| *service < frame).is_some() {}
+        while self
+            .schedulers
+            .pop_if(|scheduler| *scheduler < frame)
+            .is_some()
+        {}
         let number = self.number;
         if !detector.held.is_empty() {
             detector.held.retain(|held| {
@@ -938,6 +1070,7 @@ impl Thread {
                 is_held
             });
         }
+        self.note_synchronized(detector);
         if self.is_waiting
             && let Some(locks) = &mut detector.locks
         {
@@ -946,10 +1079,110 @@ impl Thread {
         }
     }
 
+    fn note_synchronized(&mut self, detector: &Detector) {
+        let number = self.number;
+        self.is_synchronized = detector.held.iter().any(|held| held.thread == number);
+    }
+
+    /// Whether `settle` has nothing to do for this frame.
+    fn is_settled(&self, frame: usize) -> bool {
+        let is_alive = |last: Option<&usize>| last.is_none_or(|last| *last >= frame);
+        !self.is_synchronized
+            && !self.is_waiting
+            && is_alive(self.running.last().map(|running| &running.frame))
+            && is_alive(self.services.last())
+            && is_alive(self.schedulers.last())
+    }
+
+    fn known_site(&mut self, site: Site) -> KnownSite {
+        *self.sites.entry(site).or_insert_with(|| KnownSite {
+            method: lock().method_of(site),
+            is_noted: false,
+        })
+    }
+
+    /// The detector knows that the value of this place can be a reference.
+    fn note_site(&mut self, site: Site, value: Value) {
+        if value.is_reference
+            && let Some(known) = self.sites.get_mut(&site)
+        {
+            known.is_noted = true;
+        }
+    }
+
+    /// Records where a method is, without the detector.
+    fn visit(&mut self, frame: usize, site: Site) -> StackId {
+        let method = self.known_site(site).method;
+        let mut stacks = Known {
+            stacks: &mut self.stacks,
+            find: |caller, site| lock().stacks.add(caller, site),
+        };
+        self.frames.visit(&mut stacks, frame, method, site)
+    }
+
+    /// Checks an access without the detector, which is only needed for what is not usual. Returns the past accesses that
+    /// it races with and the stack, or `None` when nothing was done.
+    fn access_alone(
+        &mut self,
+        address: usize,
+        value: Value,
+        kind: AccessKind,
+        frame: usize,
+        site: Site,
+    ) -> Option<Vec<PastAccess>> {
+        if value.is_reference && !self.known_site(site).is_noted {
+            return None;
+        }
+        let inputs = self.shared.inputs.load(Ordering::Acquire);
+        let origin = self.running.last()?.origin?;
+        if origin.0 != inputs || self.unlimited >= MAXIMUM_UNLIMITED {
+            return None;
+        }
+
+        let stack = self.visit(frame, site);
+        if address < FIRST_VALID_ADDRESS || self.stack.is_used(address) {
+            return Some(Vec::new());
+        }
+
+        self.unlimited = self.unlimited.saturating_add(1);
+        let access = Access {
+            address,
+            size: value.size,
+            kind,
+            stack,
+            origin: origin.1,
+        };
+        let running = self.running.last()?;
+        let forgets = self.shared.forgets.load(Ordering::Acquire);
+        let mut clock = order::lock(&running.clock);
+        let current = access.at(Epoch {
+            strand: running.strand,
+            time: clock.get(running.strand),
+        });
+        let unordered = self.shared.history.record(&clock, running.strand, &access);
+        if kind == AccessKind::Write {
+            // See `record`
+            clock.tick(running.strand);
+        }
+        drop(clock);
+        if !unordered.is_empty() {
+            let mut detector = lock();
+            // What made an access correct can be forgotten since it was found
+            if self.shared.forgets.load(Ordering::Acquire) == forgets {
+                detector.check(&unordered, &current, address, value);
+            }
+        }
+
+        Some(unordered)
+    }
+
     /// Ends a work item. The next ones of this thread are not ordered after it, unless they use the data of the thread.
     fn finish(&mut self, detector: &mut Detector, ended: &Running) {
         self.forget_stack_orders(detector, ended.frame);
         detector.pass(ended.strand, self.data());
+        if let Some(scheduler) = ended.scheduler {
+            detector.follow(scheduler, ended.strand);
+        }
         detector.order.finish(ended.strand);
         if let Some(locks) = &mut detector.locks {
             locks.order.finish(ended.strand);
@@ -975,17 +1208,19 @@ impl Thread {
         })
     }
 
+    /// The strand of the scheduler that is going to run a task itself, and not through the thread pool.
+    fn scheduler(&mut self, detector: &mut Detector) -> Option<Strand> {
+        let scheduler = *self.schedulers.last()?;
+        let is_direct = self
+            .running
+            .last()
+            .is_none_or(|running| scheduler < running.frame);
+        is_direct.then(|| self.strand(detector))
+    }
+
     /// Whether this synchronization orders the strand where it happens.
     fn follows(&self, kind: SyncKind) -> bool {
         kind.is_reader_writer() || !self.is_in_service()
-    }
-
-    /// What is known about the value of this access. Without a type parameter, it is a reference.
-    fn take_observed(&mut self) -> Observed {
-        self.observed.take().unwrap_or(Observed {
-            size: size_of::<usize>(),
-            is_reference: true,
-        })
     }
 
     /// Checks an access. Returns the past accesses that are not ordered with it, even if they are not a race.
@@ -993,7 +1228,7 @@ impl Thread {
         &mut self,
         detector: &mut Detector,
         address: usize,
-        value: Observed,
+        value: Value,
         kind: AccessKind,
         frame: usize,
         site: Site,
@@ -1013,11 +1248,10 @@ impl Thread {
         &mut self,
         detector: &mut Detector,
         address: usize,
-        value: Observed,
+        value: Value,
         kind: AccessKind,
         stack: StackId,
     ) -> Vec<PastAccess> {
-        detector.counters.accesses = detector.counters.accesses.saturating_add(1);
         let strand = self.strand(detector);
         let access = Access {
             address,
@@ -1026,28 +1260,17 @@ impl Thread {
             stack,
             origin: self.origin(detector),
         };
-        let unordered = detector.history.access(&detector.order, strand, &access);
+        let unordered = detector
+            .shared
+            .history
+            .access(&detector.order, strand, &access);
         let current = access.at(detector.order.now(strand));
         detector.release_left_locks(self.number, strand);
         if kind == AccessKind::Write {
             // Who finds a reference must not see what comes after the write that stored it
             detector.order.tick(strand);
         }
-        for past in &unordered {
-            // The atomic operations of a number follow each other, even when they don't order their strands. So nothing can
-            // be lost when the past write was followed by one of them
-            let is_followed = kind == AccessKind::Update
-                && detector
-                    .order
-                    .released(Sync {
-                        kind: SyncKind::Atomic,
-                        address,
-                    })
-                    .is_some_and(|clock| clock.covers(past.epoch));
-            if !is_followed && !detector.published.covers(address, past.epoch) {
-                detector.report(past, &current, value.is_reference);
-            }
-        }
+        detector.check(&unordered, &current, address, value);
 
         unordered
     }
@@ -1058,11 +1281,16 @@ impl Thread {
             running.input = detector.input_of(running.strand, running.input);
             running.input
         });
-        detector.origins.number(Origin {
+        let origin = detector.origins.number(Origin {
             thread: self.number,
             // What nothing orders belongs to the input that is running
             input: known.or_else(|| detector.inputs.last()),
-        })
+        });
+        let inputs = self.shared.inputs.load(Ordering::Acquire);
+        if let Some(running) = self.running.last_mut() {
+            running.origin = Some((inputs, origin));
+        }
+        origin
     }
 
     /// Tells who will run an object.
@@ -1098,7 +1326,7 @@ impl Thread {
 
     /// Requests a lock, or takes it without a request.
     fn request(&mut self, detector: &mut Detector, lock: Sync, is_limited: bool, frame: usize) {
-        let collections = detector.counters.collections;
+        let collections = self.shared.collections.load(Ordering::Relaxed);
         let name = self
             .last_read
             .filter(|(object, _, time)| *object == lock.address && *time == collections)
@@ -1150,6 +1378,9 @@ impl Thread {
         self.running.push(Running {
             frame,
             strand,
+            clock: detector.order.share(strand),
+            origin: None,
+            scheduler: None,
             input: None,
         });
         strand
@@ -1170,7 +1401,25 @@ fn with_thread(action: impl FnOnce(&mut Detector, &mut Thread)) {
     let thread = current_thread(&mut detector);
     // It can't be borrowed already: an action never calls managed code
     if let Ok(mut thread) = thread.try_borrow_mut() {
+        if thread.shared.inputs.load(Ordering::Acquire) != 0 {
+            // The action can order the strand after another input
+            for running in &mut thread.running {
+                running.origin = None;
+            }
+        }
+        thread.unlimited = 0;
         action(detector.within_limit(), &mut thread);
+    }
+}
+
+/// Runs an action that only needs the state of the current thread. Returns `None` when it needs more, or when something
+/// ended since the last action of the thread.
+fn with_settled<T>(frame: usize, action: impl FnOnce(&mut Thread) -> Option<T>) -> Option<T> {
+    let mut thread = CURRENT.get()?.try_borrow_mut().ok()?;
+    if thread.is_settled(frame) {
+        action(&mut thread)
+    } else {
+        None
     }
 }
 
@@ -1221,10 +1470,24 @@ pub(crate) fn start_input(frame: usize, input: u64) {
         detector.order.tick(strand);
         let now = detector.order.now(strand);
         detector.inputs.start(now, input);
+        detector.shared.inputs.fetch_add(1, Ordering::Release);
     });
 }
 
 pub(crate) fn enter(frame: usize, site: Site) {
+    let is_done = with_settled(frame, |thread| {
+        let method = thread.known_site(site).method;
+        let mut stacks = Known {
+            stacks: &mut thread.stacks,
+            find: |caller, site| lock().stacks.add(caller, site),
+        };
+        thread.frames.enter(&mut stacks, frame, method, site);
+        Some(())
+    });
+    if is_done.is_some() {
+        return;
+    }
+
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
         let method = detector.method_of(site);
@@ -1235,10 +1498,18 @@ pub(crate) fn enter(frame: usize, site: Site) {
 }
 
 pub(crate) fn leave(frame: usize) {
-    with_thread(|_, thread| thread.frames.leave(frame));
+    if let Some(thread) = CURRENT.get()
+        && let Ok(mut thread) = thread.try_borrow_mut()
+    {
+        thread.frames.leave(frame);
+    }
 }
 
 pub(crate) fn visit(frame: usize, site: Site) {
+    if with_settled(frame, |thread| Some(thread.visit(frame, site))).is_some() {
+        return;
+    }
+
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
         let method = detector.method_of(site);
@@ -1249,11 +1520,18 @@ pub(crate) fn visit(frame: usize, site: Site) {
 }
 
 pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usize, site: Site) {
+    let value = Value {
+        size: length,
+        is_reference: false,
+    };
+    let races = with_settled(frame, |thread| {
+        thread.access_alone(address, value, kind, frame, site)
+    });
+    if races.is_some() {
+        return;
+    }
+
     with_thread(|detector, thread| {
-        let value = Observed {
-            size: length,
-            is_reference: false,
-        };
         thread.access(detector, address, value, kind, frame, site);
     });
 }
@@ -1267,7 +1545,10 @@ pub(crate) fn use_collection(
 ) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if collection < FIRST_VALID_ADDRESS || thread.is_in_service() {
+        if collection < FIRST_VALID_ADDRESS
+            || thread.is_in_service()
+            || detector.ignored_collections.contains(&collection)
+        {
             return;
         }
 
@@ -1303,7 +1584,7 @@ pub(crate) fn use_collection(
             };
             thread.collection_call = Some(call);
             let stack = detector.stacks.add(Some(caller), call.site);
-            let whole = Observed {
+            let whole = Value {
                 size: size_of::<usize>(),
                 is_reference: false,
             };
@@ -1312,48 +1593,82 @@ pub(crate) fn use_collection(
     });
 }
 
-/// A reference was read. .NET guarantees that whoever finds a reference sees what was written to its object before the
-/// reference was stored, even if the threads are not ordered.
-pub(crate) fn read_reference(address: usize, object: Option<Target>, frame: usize, site: Site) {
+/// A reference was read, or a structure that contains some. .NET guarantees that whoever finds a reference sees what was
+/// written to its object before the reference was stored, even if the threads are not ordered.
+pub(crate) fn read_reference(
+    address: usize,
+    value: Value,
+    references: &[(usize, Target)],
+    frame: usize,
+    site: Site,
+) {
+    let races = with_settled(frame, |thread| {
+        if !value.is_reference && !references.is_empty() {
+            return None;
+        }
+
+        let races = thread.access_alone(address, value, AccessKind::Read, frame, site)?;
+        if races.is_empty() && !thread.shared.special.can_contain(address) {
+            // Nothing says that the object is visible to more strands than its reference
+            if let Some((_, object)) = references.last() {
+                let collections = thread.shared.collections.load(Ordering::Relaxed);
+                thread.last_read = Some((object.address, site, collections));
+            }
+            return Some(None);
+        }
+        Some(Some(races))
+    });
+    if races == Some(None) {
+        return;
+    }
+
     with_thread(|detector, thread| {
-        let value = thread.take_observed();
-        let races = thread.access(detector, address, value, AccessKind::Read, frame, site);
-        if value.is_reference
-            && let Some(object) = object
-        {
-            thread.last_read = Some((object.address, site, detector.counters.collections));
-            let strand = thread.strand(detector);
-            detector.publish(strand, address, object, &races);
+        let races = races.flatten().unwrap_or_else(|| {
+            detector.note_reference(site, value);
+            thread.note_site(site, value);
+            thread.access(detector, address, value, AccessKind::Read, frame, site)
+        });
+        let strand = thread.strand(detector);
+        if value.is_reference {
+            for (_, object) in references {
+                thread.last_read = Some((
+                    object.address,
+                    site,
+                    thread.shared.collections.load(Ordering::Relaxed),
+                ));
+                detector.publish(strand, address, *object, &races);
+            }
+        } else {
+            detector.find(strand, address, references);
         }
     });
 }
 
-pub(crate) fn write_reference(address: usize, frame: usize, site: Site) {
+pub(crate) fn write_reference(address: usize, value: Value, frame: usize, site: Site) {
+    let races = with_settled(frame, |thread| {
+        thread.access_alone(address, value, AccessKind::Write, frame, site)
+    });
+    if races.is_some() {
+        return;
+    }
+
     with_thread(|detector, thread| {
-        let value = thread.take_observed();
+        detector.note_reference(site, value);
+        thread.note_site(site, value);
         thread.access(detector, address, value, AccessKind::Write, frame, site);
     });
 }
 
-/// An atomic operation gave a reference. It is ordered after the other atomic operations, but the reference can also come
-/// from an ordinary write.
-pub(crate) fn obtain_reference(address: usize, object: Option<Target>, frame: usize) {
+/// References were read without an access to check. An atomic operation is ordered after the other ones, but what it gives
+/// can also come from an ordinary write.
+pub(crate) fn obtain_references(address: usize, references: &[(usize, Target)], frame: usize) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if thread.take_observed().is_reference
-            && let Some(object) = object
-        {
+        if !references.is_empty() {
             let strand = thread.strand(detector);
-            let writes = detector
-                .history
-                .unordered_writes(&detector.order, strand, address);
-            detector.publish(strand, address, object, &writes);
+            detector.find(strand, address, references);
         }
     });
-}
-
-pub(crate) fn observe_value(size: usize, is_reference: bool) {
-    with_thread(|_, thread| thread.observed = Some(Observed { size, is_reference }));
 }
 
 /// Puts the current work item after the releases of the same object.
@@ -1375,9 +1690,12 @@ pub(crate) fn acquire(sync: Sync, frame: usize, site: Site) {
 
 /// The checked code found an object in a field.
 pub(crate) fn name_object(object: usize, site: Site) {
-    with_thread(|detector, thread| {
-        thread.last_read = Some((object, site, detector.counters.collections));
-    });
+    if let Some(thread) = CURRENT.get()
+        && let Ok(mut thread) = thread.try_borrow_mut()
+    {
+        let collections = thread.shared.collections.load(Ordering::Relaxed);
+        thread.last_read = Some((object, site, collections));
+    }
 }
 
 /// A thread is going to wait for a lock.
@@ -1556,7 +1874,14 @@ pub(crate) fn start_work(item: Sync, frame: usize, site: Site) {
         if let Some(outer) = thread.running.last() {
             detector.pass(outer.strand, thread.data());
         }
+        let scheduler = thread.scheduler(detector);
         let strand = thread.start(detector, frame);
+        if let Some(scheduler) = scheduler {
+            detector.follow(strand, scheduler);
+            if let Some(running) = thread.running.last_mut() {
+                running.scheduler = Some(scheduler);
+            }
+        }
         detector.acquire(strand, item, site);
         if item.kind == SyncKind::Handoff
             && let Some(locks) = &mut detector.locks
@@ -1601,6 +1926,28 @@ pub(crate) fn leave_service(frame: usize) {
     });
 }
 
+/// A scheduler runs a task itself until the end of a method. What it does before and after is ordered with the task.
+pub(crate) fn enter_scheduler(frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        thread.schedulers.push(frame);
+    });
+}
+
+pub(crate) fn leave_scheduler(frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        thread.schedulers.pop_if(|scheduler| *scheduler == frame);
+    });
+}
+
+/// A library created a collection that the program never gets.
+pub(crate) fn ignore_collection(collection: usize) {
+    with_thread(|detector, _| {
+        detector.ignored_collections.insert(collection);
+    });
+}
+
 /// A synchronized method starts: the runtime already took its lock.
 pub(crate) fn enter_synchronized(lock: Sync, frame: usize, site: Site) {
     request_lock(lock, false, frame, site);
@@ -1614,6 +1961,7 @@ pub(crate) fn enter_synchronized(lock: Sync, frame: usize, site: Site) {
             lock,
             is_leaving: false,
         });
+        thread.is_synchronized = true;
     });
 }
 
@@ -1625,6 +1973,7 @@ pub(crate) fn leave_synchronized(lock: Sync, frame: usize, site: Site) {
         detector
             .held
             .retain(|held| held.thread != number || held.frame != frame);
+        thread.note_synchronized(detector);
     });
 }
 

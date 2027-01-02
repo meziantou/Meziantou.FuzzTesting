@@ -82,7 +82,7 @@ Each hidden report is counted in the last line of the output.
 
 ## What is checked
 
-By default, the detector checks the accesses of your projects and of the packages that they reference directly. It follows the synchronization everywhere, so a lock taken in another package counts. `--include` and `--exclude` change what is checked.
+By default, the detector checks the accesses of your projects, and of the assemblies that they reference by path. **The packages are not checked**: use `--include` with the name of their assemblies, such as `--include "MyCompany.*"`. The assemblies `System.*` and `Microsoft.*` must be named: `--include "*"` doesn't add them. `--exclude` removes some assemblies. The synchronization is followed everywhere, so a lock taken in a package counts.
 
 It knows `lock`, `Monitor`, `Lock`, `Interlocked`, `Volatile`, the reader-writer locks, semaphores, mutexes and events, threads, tasks, `async` methods, timers, channels, `Lazy<T>`, the concurrent collections, and the data sent through sockets, pipes and files.
 
@@ -97,7 +97,9 @@ It checks the fields, the elements of arrays, spans and `ref` variables, and the
 - an ordinary access that conflicts with a `volatile` field or with `Volatile`;
 - bugs that are not data races: a check and an action that are each under a lock, but not together;
 - a collection inside another type of .NET, and `Hashtable`;
+- a race between two tasks that a custom `TaskScheduler` runs one after the other in the same work item, when it could also run them at the same time;
 - a deadlock with `SemaphoreSlim.WaitAsync`, or between a thread and a `Task.WaitAll`;
+- a race on a field whose type is an enumeration, or a structure of .NET that is not a common value (`int?`, `DateTime`, `Guid`, numbers, tuples...), when it is only used through its methods;
 - what was forgotten at the memory limit. A warning says when this happens.
 
 **A report can be wrong** when the detector doesn't see what orders the threads:

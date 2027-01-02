@@ -1,9 +1,10 @@
 //! The history of the memory: who accessed each byte, and when.
 
-use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::clock::{Epoch, Mark, Strand};
+use super::clock::{Clock, Epoch, Mark, Strand};
+use super::hash::FastMap;
 use super::moves::Moves;
 use super::order::Order;
 use super::stacks::StackId;
@@ -114,6 +115,47 @@ impl Page {
         start..start.saturating_add(length)
     }
 
+    /// Records an access to a block made by who has this clock, and adds the past accesses that it races with.
+    fn access(
+        &mut self,
+        clock: &Clock,
+        current: &PastAccess,
+        block: u8,
+        bytes: u8,
+        races: &mut Vec<PastAccess>,
+    ) {
+        let is_write = current.kind == AccessKind::Write;
+        let range = self.block(block);
+        let mut is_recorded = false;
+        let mut is_replaced = false;
+        for record in self.records.get_mut(range.clone()).unwrap_or_default() {
+            let past = record.access();
+            if record.bytes & bytes != 0 {
+                if clock.covers(past.epoch) {
+                    // Whatever races with the old access later also races with this one, so the old one is not needed
+                    if is_write || past.kind != AccessKind::Write {
+                        record.bytes &= !bytes;
+                    }
+                } else if (is_write || past.kind == AccessKind::Write) && !races.contains(&past) {
+                    races.push(past);
+                }
+            }
+
+            if past == *current && !is_recorded {
+                record.bytes |= bytes;
+                is_recorded = true;
+            }
+            is_replaced |= record.bytes == 0;
+        }
+
+        if !is_recorded {
+            self.insert(range.end, Record::new(current, block, bytes));
+        }
+        if is_replaced {
+            self.records.retain(|record| record.bytes != 0);
+        }
+    }
+
     fn insert(&mut self, index: usize, record: Record) {
         let length = self.records.len();
         if length == self.records.capacity() {
@@ -125,80 +167,94 @@ impl Page {
     }
 }
 
-/// The accesses that can still be part of a race.
+/// The number of parts of the history. Two threads only wait for each other when they use the same one.
+const SHARDS: usize = 64;
+
+/// A part of the history: one page of this number.
 #[derive(Debug, Default)]
+struct Pages {
+    pages: FastMap<usize, Page>,
+    /// The number of accesses, which would be slow to count in a single place
+    accesses: u64,
+}
+
+/// Each lock has its own cache lines, otherwise the threads would also wait for their neighbors.
+#[derive(Debug, Default)]
+#[repr(align(128))]
+struct Shard(Mutex<Pages>);
+
+/// The accesses that can still be part of a race. The threads can use it at the same time.
+#[derive(Debug)]
 pub(crate) struct History {
-    pages: HashMap<usize, Page>,
+    shards: Vec<Shard>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            shards: (0..SHARDS).map(|_| Shard::default()).collect(),
+        }
+    }
 }
 
 impl History {
+    /// The part that contains a page.
+    fn shard(&self, page: usize) -> Option<MutexGuard<'_, Pages>> {
+        self.shards
+            .get(page.checked_rem(SHARDS).unwrap_or(0))
+            .map(lock)
+    }
+
     /// Records an access, and returns the past accesses that it races with.
-    pub(crate) fn access(
-        &mut self,
-        order: &Order,
-        strand: Strand,
-        access: &Access,
-    ) -> Vec<PastAccess> {
+    pub(crate) fn access(&self, order: &Order, strand: Strand, access: &Access) -> Vec<PastAccess> {
+        order
+            .clock(strand)
+            .map_or_else(Vec::new, |clock| self.record(&clock, strand, access))
+    }
+
+    /// The same for a strand that has this clock, which must stay locked.
+    pub(crate) fn record(&self, clock: &Clock, strand: Strand, access: &Access) -> Vec<PastAccess> {
         let mut races = Vec::new();
+        let current = access.at(Epoch {
+            strand,
+            time: clock.get(strand),
+        });
         let end = access.address.saturating_add(access.size);
         let mut start = access.address;
+        let mut is_counted = false;
         while start < end {
-            let offset = start.checked_rem(BLOCK_SIZE).unwrap_or(0);
-            let block = start.saturating_sub(offset);
-            let next = block.saturating_add(BLOCK_SIZE).min(end);
-            let bytes = byte_mask(offset, next.saturating_sub(start));
-            self.access_block(order, strand, access, block, bytes, &mut races);
-            if next <= start {
+            let (number, _) = position(start);
+            let page_end = number.saturating_add(1).saturating_mul(PAGE_SIZE).min(end);
+            let Some(mut shard) = self.shard(number) else {
+                break;
+            };
+            if !is_counted {
+                shard.accesses = shard.accesses.saturating_add(1);
+                is_counted = true;
+            }
+            let page = shard.pages.entry(number).or_default();
+            while start < page_end {
+                let offset = start.checked_rem(BLOCK_SIZE).unwrap_or(0);
+                let block = start.saturating_sub(offset);
+                let next = block.saturating_add(BLOCK_SIZE).min(page_end);
+                let bytes = byte_mask(offset, next.saturating_sub(start));
+                page.access(clock, &current, position(block).1, bytes, &mut races);
+                start = next;
+            }
+            if page_end == usize::MAX {
                 break; // The end of the address space
             }
-            start = next;
         }
 
         races
     }
 
-    fn access_block(
-        &mut self,
-        order: &Order,
-        strand: Strand,
-        access: &Access,
-        block: usize,
-        bytes: u8,
-        races: &mut Vec<PastAccess>,
-    ) {
-        let current = access.at(order.now(strand));
-        let is_write = access.kind == AccessKind::Write;
-        let (page, block) = position(block);
-        let page = self.pages.entry(page).or_default();
-        let range = page.block(block);
-        let mut is_recorded = false;
-        let mut is_replaced = false;
-        for record in page.records.get_mut(range.clone()).unwrap_or_default() {
-            let past = record.access();
-            if record.bytes & bytes != 0 {
-                if order.is_before(past.epoch, strand) {
-                    // Whatever races with the old access later also races with this one, so the old one is not needed
-                    if is_write || past.kind != AccessKind::Write {
-                        record.bytes &= !bytes;
-                    }
-                } else if (is_write || past.kind == AccessKind::Write) && !races.contains(&past) {
-                    races.push(past);
-                }
-            }
-
-            if past == current && !is_recorded {
-                record.bytes |= bytes;
-                is_recorded = true;
-            }
-            is_replaced |= record.bytes == 0;
-        }
-
-        if !is_recorded {
-            page.insert(range.end, Record::new(&current, block, bytes));
-        }
-        if is_replaced {
-            page.records.retain(|record| record.bytes != 0);
-        }
+    /// The number of accesses so far.
+    pub(crate) fn access_count(&self) -> u64 {
+        self.shards
+            .iter()
+            .map(|shard| lock(shard).accesses)
+            .fold(0, u64::saturating_add)
     }
 
     /// The writes of this address that are not ordered before the strand.
@@ -210,24 +266,31 @@ impl History {
     ) -> Vec<PastAccess> {
         let bytes = byte_mask(address.checked_rem(BLOCK_SIZE).unwrap_or(0), 1);
         let (page, block) = position(address);
-        self.pages
+        // A strand is locked before a part of the history
+        let (Some(clock), Some(shard)) = (order.clock(strand), self.shard(page)) else {
+            return Vec::new();
+        };
+        shard
+            .pages
             .get(&page)
             .and_then(|page| page.records.get(page.block(block)))
             .unwrap_or_default()
             .iter()
             .filter(|record| record.bytes & bytes != 0)
             .map(Record::access)
-            .filter(|past| past.kind == AccessKind::Write && !order.is_before(past.epoch, strand))
+            .filter(|past| past.kind == AccessKind::Write && !clock.covers(past.epoch))
             .collect()
     }
 
     /// Follows the objects that moved, and forgets those that don't exist anymore.
-    pub(crate) fn relocate(&mut self, moves: &Moves) {
+    pub(crate) fn relocate(&self, moves: &Moves) {
         // Most of the memory doesn't change, and the program waits. An object can move to a page that stays here
-        let changed: Vec<(usize, Page)> = self
-            .pages
-            .extract_if(|page, _| !moves.is_unchanged(page.saturating_mul(PAGE_SIZE), PAGE_SIZE))
-            .collect();
+        let mut changed: Vec<(usize, Page)> = Vec::new();
+        for shard in &self.shards {
+            changed.extend(lock(shard).pages.extract_if(|page, _| {
+                !moves.is_unchanged(page.saturating_mul(PAGE_SIZE), PAGE_SIZE)
+            }));
+        }
         // The old pages are freed one by one while the new ones are added
         for (page, old) in changed {
             for records in old
@@ -243,7 +306,10 @@ impl History {
                     continue;
                 };
                 let (page, block) = position(address);
-                let page = self.pages.entry(page).or_default();
+                let Some(mut shard) = self.shard(page) else {
+                    continue;
+                };
+                let page = shard.pages.entry(page).or_default();
                 let mut index = page.block(block).end;
                 for record in records {
                     page.insert(index, Record { block, ..*record });
@@ -254,32 +320,54 @@ impl History {
     }
 
     /// Forgets the accesses made before a mark.
-    pub(crate) fn forget(&mut self, mark: &Mark) {
-        self.pages.retain(|_, page| {
-            page.records
-                .retain(|record| !mark.covers(record.access().epoch));
-            let length = page.records.len();
-            if page.records.capacity() > length.saturating_add(length.div_ceil(4)) {
-                page.records.shrink_to_fit();
+    ///
+    /// The orders up to this mark must still be known: the other threads continue to compare with what is not forgotten yet.
+    pub(crate) fn forget(&self, mark: &Mark) {
+        for shard in &self.shards {
+            let pages = &mut lock(shard).pages;
+            pages.retain(|_, page| {
+                page.records
+                    .retain(|record| !mark.covers(record.access().epoch));
+                let length = page.records.len();
+                if page.records.capacity() > length.saturating_add(length.div_ceil(4)) {
+                    page.records.shrink_to_fit();
+                }
+                length != 0
+            });
+            if pages.capacity() > pages.len().saturating_mul(4) {
+                pages.shrink_to_fit();
             }
-            length != 0
-        });
-        if self.pages.capacity() > self.pages.len().saturating_mul(4) {
-            self.pages.shrink_to_fit();
+        }
+    }
+
+    /// Forgets all the accesses.
+    pub(crate) fn clear(&self) {
+        for shard in &self.shards {
+            lock(shard).pages = FastMap::default();
         }
     }
 
     /// The number of blocks that are remembered.
     pub(crate) fn block_count(&self) -> usize {
-        self.pages
-            .values()
-            .map(|page| {
-                page.records
-                    .chunk_by(|left, right| left.block == right.block)
-                    .count()
+        self.shards
+            .iter()
+            .map(|shard| {
+                lock(shard)
+                    .pages
+                    .values()
+                    .map(|page| {
+                        page.records
+                            .chunk_by(|left, right| left.block == right.block)
+                            .count()
+                    })
+                    .sum::<usize>()
             })
             .sum()
     }
+}
+
+fn lock(shard: &Shard) -> MutexGuard<'_, Pages> {
+    shard.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The page of an address, and the index of its block in this page.
@@ -324,13 +412,7 @@ mod tests {
             }
         }
 
-        fn races(
-            &mut self,
-            strand: Strand,
-            kind: AccessKind,
-            address: usize,
-            size: usize,
-        ) -> usize {
+        fn races(&self, strand: Strand, kind: AccessKind, address: usize, size: usize) -> usize {
             let access = Access {
                 address,
                 size,
@@ -486,7 +568,18 @@ mod tests {
         memory.history.forget(&mark);
 
         assert_eq!(memory.history.block_count(), 1);
-        let page = memory.history.pages.values().next().unwrap();
-        assert!(page.records.capacity() < 8, "{}", page.records.capacity());
+        let capacity: usize = memory
+            .history
+            .shards
+            .iter()
+            .flat_map(|shard| {
+                lock(shard)
+                    .pages
+                    .values()
+                    .map(|page| page.records.capacity())
+                    .collect::<Vec<_>>()
+            })
+            .sum();
+        assert!(capacity < 8, "{capacity}");
     }
 }

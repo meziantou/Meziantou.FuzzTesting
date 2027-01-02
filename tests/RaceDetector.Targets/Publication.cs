@@ -32,6 +32,7 @@ internal static class Publication
         var nodes = new Node?[2];
         var holder = new Holder<Node>();
         var arrays = new Holder<int[]>();
+        var text = new Holder<string>();
         Action[] actions = scenario switch
         {
             "Field" => [() => root.Next = Create(), () => Use(root.Next!.Value)],
@@ -69,12 +70,25 @@ internal static class Publication
                     GC.Collect();
                     Use(node.Value);
                 }],
+            "EmptyString" => [
+                () => text.Value = "",
+                () =>
+                {
+                    Use(text.Value!.Length);
+                    GC.Collect(); // The detector checks the size of the objects
+                }],
             "ChangedByReader" => [() => root.Next = Create(), () => root.Next!.Value++],
+            "MethodAsDelegate" => [UseMethodAsDelegate, UseMethodAsDelegate],
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
         Unordered.Run(actions);
         return 0;
     }
+
+    /// <summary>The compiler keeps the delegate in a static field that it writes without any order.</summary>
+    private static void UseMethodAsDelegate() => Use(new[] { 1, 2 }.Count(IsEven));
+
+    private static bool IsEven(int value) => value % 2 == 0;
 
     public static int Racy(string? scenario)
     {

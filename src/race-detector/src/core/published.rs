@@ -23,13 +23,18 @@ pub(crate) struct Published {
 }
 
 impl Published {
-    /// Makes what this clock knows visible in an object.
-    pub(crate) fn add(&mut self, address: usize, length: usize, clock: &Clock) {
-        let content = self.objects.entry(address).or_insert_with(|| Content {
-            length,
-            clock: Clock::default(),
+    /// Makes what this clock knows visible in an object. Returns whether the object was not known.
+    pub(crate) fn add(&mut self, address: usize, length: usize, clock: &Clock) -> bool {
+        let mut is_new = false;
+        let content = self.objects.entry(address).or_insert_with(|| {
+            is_new = true;
+            Content {
+                length,
+                clock: Clock::default(),
+            }
         });
         content.clock.join(clock);
+        is_new
     }
 
     /// What was finished when the object that contains this address was published.

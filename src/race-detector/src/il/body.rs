@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::opcodes::{Opcode, Operand, long_branch};
+use super::opcodes::{self as op, Opcode, Operand, long_branch};
 use super::reader::{IlError, Reader};
 
 const TINY_FORMAT: u8 = 2;
@@ -53,6 +53,12 @@ impl Instruction {
             Argument::Int(token) => Some(token),
             _ => None,
         }
+    }
+
+    /// Skips the instructions that follow this one in the same edit, when the condition of the branch is true. A branch
+    /// that is not in the original method contains its distance.
+    pub(crate) fn skip(code: u16, skipped: &[Self]) -> Result<Self, IlError> {
+        Ok(Self::new(code, Argument::Int(to_u32(total_size(skipped))?)))
     }
 
     const fn size(&self) -> usize {
@@ -270,6 +276,25 @@ impl Body {
         }
 
         Ok(())
+    }
+
+    /// The instructions that jump to each instruction, without the ones that empty the stack.
+    pub(crate) fn jumps(&self) -> HashMap<usize, Vec<usize>> {
+        let mut result: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (index, instruction) in self.instructions.iter().enumerate() {
+            let targets = match &instruction.argument {
+                Argument::Branch(target) if instruction.code != op::LEAVE => {
+                    std::slice::from_ref(target)
+                }
+                Argument::Switch(targets) => targets,
+                _ => continue,
+            };
+            for target in targets {
+                result.entry(*target).or_default().push(index);
+            }
+        }
+
+        result
     }
 
     /// Whether an instruction can be reached from elsewhere than the previous one.
@@ -520,7 +545,7 @@ fn write_instructions(
 
 #[cfg(test)]
 mod tests {
-    use super::super::opcodes::{BR, LDC_I4, RET};
+    use super::super::opcodes::{BR, BRTRUE, DUP, LDC_I4, RET};
     use super::*;
 
     const NOP: u16 = 0;
@@ -591,6 +616,26 @@ mod tests {
         assert_eq!(result.instructions[4].argument, Argument::Branch(1));
         assert_eq!(output.offsets, [(0, 0), (1, 8), (3, 14)]);
         assert_eq!(result.max_stack, 9);
+    }
+
+    #[test]
+    fn an_added_branch_skips_the_next_instructions() {
+        let body = Body::read(&tiny(&[0x17, 0x26, 0x2A])).unwrap();
+        let skipped = [
+            Instruction::new(LDC_I4, Argument::Int(7)),
+            Instruction::new(POP, Argument::None),
+        ];
+        let mut edits = Edits::default();
+        edits.after(0, [Instruction::new(DUP, Argument::None)]);
+        edits.after(0, [Instruction::skip(BRTRUE, &skipped).unwrap()]);
+        edits.after(0, skipped);
+        edits.after(0, [Instruction::new(NOP, Argument::None)]);
+        let output = body.write(&edits, 0, 1).unwrap();
+        let result = Body::read(&output.bytes).unwrap();
+
+        let codes: Vec<u16> = result.instructions.iter().map(|next| next.code).collect();
+        assert_eq!(codes, [0x17, DUP, BRTRUE, LDC_I4, POP, NOP, POP, RET]);
+        assert_eq!(result.instructions[2].argument, Argument::Branch(5));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use super::Error;
 use crate::clr::metadata::{
-    FIELD_DEF, GENERIC_PARAMETER, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Member, Metadata,
+    FIELD_DEF, GENERIC_PARAMETER, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Metadata,
     STANDALONE_SIGNATURE, TYPE_DEF, TYPE_SPEC, token_kind,
 };
 use crate::il::signature::{
@@ -14,6 +14,23 @@ use crate::il::signature::{
 
 /// A field is only written by the constructors.
 const INIT_ONLY: u32 = 0x20;
+/// A field belongs to the type, and not to its values.
+const STATIC: u32 = 0x10;
+
+/// The structures can contain others. None of .NET is that deep, so the search stops there.
+const MAXIMUM_DEPTH: usize = 16;
+
+/// How the accesses to a field are checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldUse {
+    Checked,
+    /// Only the constructors write it
+    ReadOnly,
+    /// The compiler uses it for itself
+    Generated,
+    /// Each thread has its own
+    ThreadStatic,
+}
 
 /// A field, as seen by an instruction.
 #[derive(Debug)]
@@ -25,10 +42,16 @@ pub(crate) struct Field {
     pub(crate) value: TypeSig,
     /// Whether the field belongs to a structure. `None` when its type is in another module
     pub(crate) in_value_type: Option<bool>,
-    /// The accesses to this field are never a race
-    pub(crate) is_ignored: bool,
-    /// Each thread has its own
-    pub(crate) is_thread_static: bool,
+    pub(crate) usage: FieldUse,
+    /// The value is never a structure that only exists on the stack, as its type can't contain one
+    pub(crate) is_in_heap: bool,
+}
+
+impl Field {
+    /// Whether the accesses to this field are never a race.
+    pub(crate) fn is_ignored(&self) -> bool {
+        self.usage != FieldUse::Checked
+    }
 }
 
 /// A method, as seen by the instruction that calls it.
@@ -36,6 +59,8 @@ pub(crate) struct Field {
 pub(crate) struct Callee {
     /// The full name of the type, or an empty string for an array
     pub(crate) type_name: String,
+    /// The token of the type, with its arguments
+    pub(crate) parent: u32,
     pub(crate) name: String,
     pub(crate) signature: MethodSig,
 }
@@ -44,6 +69,18 @@ pub(crate) struct Callee {
 fn is_generated(type_name: &str) -> bool {
     let name = type_name.rsplit(['+', '.']).next().unwrap_or(type_name);
     name.starts_with("<>") || name.starts_with("<PrivateImplementationDetails>")
+}
+
+/// Whether the compiler uses this name for a cached delegate, or for the state of an async method or of an iterator.
+fn is_generated_field(name: &str) -> bool {
+    // The delegate of a method used as a value, such as "<0>__IsValid". A captured variable has its name between < and >.
+    let is_cached_method = name
+        .strip_prefix('<')
+        .and_then(|name| name.split_once(">__"))
+        .is_some_and(|(number, _)| {
+            !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+        });
+    is_cached_method || name.starts_with("<>") || name.starts_with("CS$<>")
 }
 
 /// All the tokens of this kind.
@@ -103,6 +140,8 @@ pub(crate) struct Members {
     value_types: Option<HashMap<u32, bool>>,
     /// The type parameters whose values can't always be converted to an object, once it was needed
     stack_only: Option<HashSet<(u32, u32)>>,
+    /// The types of the fields that the values of each type of this module have, once they were needed
+    contents: Option<HashMap<u32, Vec<TypeSig>>>,
 }
 
 /// What must be known about a value to follow the references.
@@ -111,7 +150,39 @@ pub(crate) enum ValueKind {
     Reference,
     /// It depends on a type parameter, and is only known when the program runs
     Generic,
+    /// A structure that contains references, or that can contain some
+    Structure,
     Other,
+}
+
+/// Whether a structure of .NET contains no reference. The other ones are only known when the program runs.
+fn has_no_reference(type_name: &str) -> bool {
+    matches!(
+        type_name.strip_prefix("System."),
+        Some(
+            "DateTime"
+                | "DateTimeOffset"
+                | "DateOnly"
+                | "TimeOnly"
+                | "TimeSpan"
+                | "Guid"
+                | "Decimal"
+                | "Int128"
+                | "UInt128"
+                | "Half"
+                | "Index"
+                | "Range"
+                | "Text.Rune"
+        )
+    )
+}
+
+/// Whether a structure of .NET only contains values of its type arguments, and numbers.
+fn only_contains_arguments(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "System.Nullable`1" | "System.Collections.Generic.KeyValuePair`2"
+    ) || type_name.starts_with("System.ValueTuple`")
 }
 
 impl Members {
@@ -122,6 +193,7 @@ impl Members {
             callees: HashMap::new(),
             value_types: None,
             stack_only: None,
+            contents: None,
         }
     }
 
@@ -159,13 +231,10 @@ impl Members {
                 .flatten()
         });
         let type_name = self.metadata.type_name(parent).unwrap_or_default();
-        let is_thread_static = definition.is_some_and(|token| {
-            self.metadata
-                .has_attribute(token, "System.ThreadStaticAttribute")
-        });
         Ok(Field {
-            is_ignored: is_thread_static || self.is_ignored(&member, definition),
-            is_thread_static,
+            is_in_heap: in_value_type == Some(false)
+                || (token_kind(parent) == TYPE_DEF && !self.is_stack_only(parent)),
+            usage: self.field_use(&member.name, definition),
             name: format!("{type_name}.{}", member.name),
             constructed_by: (!is_generated(&type_name)).then_some(type_name),
             value,
@@ -173,17 +242,36 @@ impl Members {
         })
     }
 
-    fn is_ignored(&self, member: &Member, definition: Option<u32>) -> bool {
-        // The compiler uses these names for cached delegates, and for the state of async methods and iterators
-        if member.name.starts_with("<>") || member.name.starts_with("CS$<>") {
-            return true;
-        }
-
-        definition.is_some_and(|token| {
+    fn field_use(&self, name: &str, definition: Option<u32>) -> FieldUse {
+        let is_thread_static = definition.is_some_and(|token| {
+            self.metadata
+                .has_attribute(token, "System.ThreadStaticAttribute")
+        });
+        let is_read_only = definition.is_some_and(|token| {
             self.metadata
                 .field(token)
                 .is_ok_and(|field| field.attributes & INIT_ONLY != 0)
-        })
+        });
+        if is_thread_static {
+            FieldUse::ThreadStatic
+        } else if is_generated_field(name) {
+            FieldUse::Generated
+        } else if is_read_only {
+            FieldUse::ReadOnly
+        } else {
+            FieldUse::Checked
+        }
+    }
+
+    /// The full name of a type given by its token, without its arguments.
+    pub(crate) fn type_name(&self, token: u32) -> Result<String, Error> {
+        let definition = if token_kind(token) == TYPE_SPEC {
+            GenericInstance::read(&self.metadata.type_spec(token)?)?
+                .map_or(token, |instance| instance.definition)
+        } else {
+            token
+        };
+        Ok(self.metadata.type_name(definition).unwrap_or_default())
     }
 
     /// The signature of a type given by its token.
@@ -208,10 +296,76 @@ impl Members {
         .signature()?)
     }
 
-    /// What a value is, for the code of this method of this type.
-    pub(crate) fn value_kind(&mut self, value: &TypeSig, owners: Owners) -> ValueKind {
+    /// Whether the values of a type of this module only exist on the stack.
+    fn is_stack_only(&self, token: u32) -> bool {
+        self.metadata.has_attribute(
+            token,
+            "System.Runtime.CompilerServices.IsByRefLikeAttribute",
+        )
+    }
+
+    /// Whether a value of this type contains a reference, or can contain one.
+    fn has_references(&mut self, value: &TypeSig, depth: usize) -> bool {
+        if value.is_object() || value.type_parameter().is_some() || depth == 0 {
+            return true;
+        }
+        let Some((token, arguments)) = value.structure() else {
+            return false;
+        };
+
+        let depth = depth.saturating_sub(1);
+        if token_kind(token) != TYPE_DEF {
+            let name = self.metadata.type_name(token).unwrap_or_default();
+            return if only_contains_arguments(&name) {
+                arguments
+                    .iter()
+                    .any(|argument| self.has_references(argument, depth))
+            } else {
+                !has_no_reference(&name)
+            };
+        }
+
+        let metadata = self.metadata;
+        let contents = self.contents.get_or_insert_with(|| {
+            let mut contents: HashMap<u32, Vec<TypeSig>> = HashMap::new();
+            for field in valid_tokens(&metadata, FIELD_DEF)
+                .filter_map(|token| metadata.field(token).ok())
+                .filter(|field| field.attributes & STATIC == 0)
+            {
+                if let Ok(value) = read_field(&field.signature) {
+                    contents.entry(field.parent).or_default().push(value);
+                }
+            }
+            contents
+        });
+        let fields = contents.get(&token).cloned().unwrap_or_default();
+        fields.into_iter().any(|field| {
+            field
+                .substitute(&arguments, &[])
+                .map_or(true, |field| self.has_references(&field, depth))
+        })
+    }
+
+    /// What a value is, for the code of this method of this type. `is_in_heap` tells that the value is stored where a
+    /// structure that only exists on the stack can't be.
+    pub(crate) fn value_kind(
+        &mut self,
+        value: &TypeSig,
+        owners: Owners,
+        is_in_heap: bool,
+    ) -> ValueKind {
         if value.is_object() {
             return ValueKind::Reference;
+        }
+        if let Some((token, _)) = value.structure() {
+            // A structure of another module can be a span, which can't be converted to an object
+            let can_be_boxed =
+                is_in_heap || (token_kind(token) == TYPE_DEF && !self.is_stack_only(token));
+            return if can_be_boxed && self.has_references(value, MAXIMUM_DEPTH) {
+                ValueKind::Structure
+            } else {
+                ValueKind::Other
+            };
         }
 
         let Some((index, is_of_method)) = value.type_parameter() else {
@@ -279,8 +433,37 @@ impl Members {
 
         Ok(Callee {
             type_name: self.metadata.type_name(parent).unwrap_or_default(),
+            parent: member.parent,
             name: member.name,
             signature,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_generated_field;
+
+    #[test]
+    fn the_fields_of_the_compiler_are_known() {
+        for name in [
+            "<>9__8_0",
+            "<>1__state",
+            "CS$<>8__locals1",
+            "<0>__IsValid",
+            "<12>__Parse",
+        ] {
+            assert!(is_generated_field(name), "{name}");
+        }
+
+        for name in [
+            "count",
+            "_count",
+            "<count>5__2",
+            "<Name>k__BackingField",
+            "<a1>__b",
+        ] {
+            assert!(!is_generated_field(name), "{name}");
+        }
     }
 }

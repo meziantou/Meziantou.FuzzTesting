@@ -180,6 +180,11 @@ pub(crate) fn is_used_through(type_name: &str) -> bool {
         || is_view(type_name)
 }
 
+/// Whether this type is a collection, and not another access to one.
+pub(crate) fn is_collection(type_name: &str) -> bool {
+    COLLECTIONS.contains(&type_name)
+}
+
 /// Whether the member of a view is its collection.
 pub(crate) fn is_owner(member: &str) -> bool {
     OWNERS.contains(&member)

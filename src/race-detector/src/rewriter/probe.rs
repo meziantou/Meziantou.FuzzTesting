@@ -7,7 +7,7 @@ use super::{Error, ModuleRewriter, UNMANAGED_C};
 use crate::clr::metadata::Member;
 use crate::il::body::{Argument, Body, Edits, Instruction};
 use crate::il::opcodes as op;
-use crate::il::signature::{BYREF, I4, I8, NATIVE_INT, TypeSig};
+use crate::il::signature::{BYREF, I4, I8, NATIVE_INT, TypeSig, VOID};
 use crate::probe;
 
 pub(super) const TYPE_NAME: &str = "RaceDetectorProbe";
@@ -26,6 +26,7 @@ impl ModuleRewriter {
             "CheckManaged" => self.check(MANAGED, false)?,
             "CheckUnmanaged" => self.check(UNMANAGED_C, false)?,
             "CheckAddress" => self.check(UNMANAGED_C, true)?,
+            "StartInput" => self.start_input()?,
             _ => return Ok(false),
         };
 
@@ -33,6 +34,20 @@ impl ModuleRewriter {
         let output = body.write(&Edits::default(), 0, 0)?;
         self.info.set_il_body(self.module, token, &output.bytes)?;
         Ok(true)
+    }
+
+    /// `startInput(&input, input)`. The address of the argument tells where the frame of the method is.
+    fn start_input(&mut self) -> Result<Vec<Instruction>, Error> {
+        let mut signature = vec![MANAGED, 2, VOID];
+        signature.extend([NATIVE_INT, I8]);
+        let mut instructions = vec![
+            Instruction::new(op::LDARGA_S, Argument::Byte(0)),
+            Instruction::new(op::CONV_U, Argument::None),
+            Instruction::new(op::LDARG_0, Argument::None),
+        ];
+        instructions.extend(self.call_address(probe::start_input_address(), signature)?);
+        instructions.push(Instruction::new(op::RET, Argument::None));
+        Ok(instructions)
     }
 
     /// `return check(ref value, expected, rounds)`, with one of the ways to call the detector.

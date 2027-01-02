@@ -797,4 +797,35 @@ public sealed partial class RaceDetectorTests
 
     [GeneratedRegex("^(?<name>[A-Za-z]+): calls=(?<calls>[0-9]+) moved=[0-9]+ wrong=(?<wrong>[0-9]+) collections=(?<collections>[0-9]+)", RegexOptions.ExplicitCapture | RegexOptions.Multiline, matchTimeoutMilliseconds: 1000)]
     private static partial Regex ProbeLine();
+
+    /// <summary>The work that an input leaves running still belongs to it.</summary>
+    [Theory]
+    [InlineData("SameInput", 11, 11)]
+    [InlineData("WorkLeftRunning", 10, 12)]
+    [InlineData("LongLivedWorker", 11, 11)]
+    [InlineData("StartedBefore", 10, 10)]
+    [InlineData("WithoutInput", null, null)]
+    public async Task Reports_GiveTheInputOfEachAccess(string scenario, int? first, int? second)
+    {
+        foreach (var result in await Execution.RunManyAsync(5, "RacyInputs", scenario))
+        {
+            Assert.NotEmpty(result.Races);
+            Assert.All(result.Races, race => Assert.Equal([first, second], race.Accesses.Select(access => access.Input).Order()));
+        }
+    }
+
+    [Fact]
+    public async Task RaceSeenAgain_IsCountedAndGivesTheOtherInputs()
+    {
+        var result = await Execution.RunAsync("RacyInputs", "SameInput");
+
+        var reports = result.OfKind("race").Select(race => race.GetProperty("report").GetInt32()).ToArray();
+        Assert.Equal(reports.Distinct(), reports);
+        var again = result.OfKind("again").Select(line => Assert.Single(line.GetProperty("inputs").EnumerateArray().Select(input => input.GetProperty("input").GetInt32()).Distinct())).ToHashSet();
+        Assert.Equal([12, 13], again.Order());
+
+        // Also before the end, as the process can be killed
+        var counts = result.OfKind("count").GroupBy(line => line.GetProperty("report").GetInt32()).Select(group => string.Join(' ', group.Select(line => line.GetProperty("count").GetInt32())));
+        Assert.Contains("2 3", counts);
+    }
 }

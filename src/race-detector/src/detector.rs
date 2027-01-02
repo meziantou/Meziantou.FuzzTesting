@@ -1,6 +1,7 @@
 //! The state of the detector: the history of the program, and what each thread is doing.
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -11,6 +12,7 @@ use crate::core::clock::{Clock, Strand};
 use crate::core::delays::{Decider, Identity, Place};
 use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
+use crate::core::inputs::{Inputs, Origin, Origins};
 use crate::core::limit::{Limit, Memory};
 use crate::core::moves::Moves;
 use crate::core::order::{Order, Sync, SyncKind};
@@ -121,9 +123,11 @@ pub(crate) struct Detector {
     stacks: Stacks,
     methods: Vec<MethodInfo>,
     sites: Vec<SiteInfo>,
-    reported: HashSet<(Site, Site)>,
-    /// The same for the references that were shared without any order
-    publications: HashSet<(Site, Site)>,
+    /// The pairs of places that were reported
+    reports: HashMap<(Site, Site, ReportKind), Report>,
+    /// The inputs of the fuzzer
+    inputs: Inputs,
+    origins: Origins,
     threads: u32,
     moves: Moves,
     /// The locks of the synchronized methods that are running
@@ -142,6 +146,34 @@ pub(crate) struct Detector {
     limit: Option<Limit>,
     /// What the user already knows
     warned: Warned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ReportKind {
+    Race,
+    /// A reference that was shared without any order
+    Publication,
+}
+
+/// What was written about two places.
+#[derive(Clone, Copy, Debug)]
+struct Report {
+    number: usize,
+    /// The number of times that it happened
+    count: u64,
+    /// The last input where it happened
+    input: Option<u64>,
+}
+
+impl Report {
+    /// Tells how many times it happened.
+    fn write_count(&self) {
+        log::write(
+            &Object::new("count")
+                .count("report", self.number)
+                .number("count", self.count),
+        );
+    }
 }
 
 /// The warnings that were written.
@@ -286,6 +318,7 @@ impl Detector {
             info.and_then(|site| site.field.as_deref())
         }
         .unwrap_or_default();
+        let origin = self.origins.get(access.origin);
         Object::default()
             .string(
                 "operation",
@@ -296,7 +329,8 @@ impl Detector {
                 },
             )
             .string("field", field)
-            .number("thread", access.origin)
+            .number("thread", origin.thread)
+            .optional_number("input", origin.input)
             .list(
                 "stack",
                 sites.into_iter().map(|site| self.describe_site(site)),
@@ -314,27 +348,67 @@ impl Detector {
             .unwrap_or(Site(u32::MAX))
     }
 
-    /// Writes a race, the first time that it is seen between these two places.
+    /// Writes a race, the first time that it is seen between these two places. Then, it is only counted, and the other
+    /// inputs that show it are written.
     fn report(&mut self, past: &PastAccess, current: &PastAccess, is_reference: bool) {
         let first = self.innermost_site(past.stack);
         let second = self.innermost_site(current.stack);
         let is_publication =
             is_reference && self.site(first).is_some_and(|site| site.can_be_reference);
-        let (reported, kind) = if is_publication {
-            (&mut self.publications, "publication")
+        let (kind, name) = if is_publication {
+            (ReportKind::Publication, "publication")
         } else {
-            (&mut self.reported, "race")
+            (ReportKind::Race, "race")
         };
-        if reported.insert((first.min(second), first.max(second))) {
-            let mut report = Object::new(kind);
-            if let Some(delays) = DELAYS.get() {
-                report = report.number("seed", delays.seed);
+        let inputs = [past, current].map(|access| self.origins.get(access.origin).input);
+        let input = inputs.into_iter().max().flatten();
+        let number = self.reports.len();
+        match self
+            .reports
+            .entry((first.min(second), first.max(second), kind))
+        {
+            Entry::Vacant(entry) => {
+                entry.insert(Report {
+                    number,
+                    count: 1,
+                    input,
+                });
+                log::write(
+                    &Object::new(name)
+                        .count("report", number)
+                        .optional_number("seed", DELAYS.get().map(|delays| delays.seed))
+                        .list(
+                            "accesses",
+                            [self.describe_access(past), self.describe_access(current)],
+                        ),
+                );
             }
-            log::write(&report.list(
-                "accesses",
-                [self.describe_access(past), self.describe_access(current)],
-            ));
+            Entry::Occupied(mut entry) => {
+                let report = entry.get_mut();
+                report.count = report.count.saturating_add(1);
+                // The process can be killed at any time, so the count is not only written at the end
+                if report.count.is_power_of_two() {
+                    report.write_count();
+                }
+                if report.input < input {
+                    report.input = input;
+                    log::write(&Object::new("again").count("report", report.number).list(
+                        "inputs",
+                        inputs.map(|input| Object::default().optional_number("input", input)),
+                    ));
+                }
+            }
         }
+    }
+
+    /// The input that an action of a strand belongs to. `known` is what was found for its previous action: the order that
+    /// gave it can be forgotten since, to use less memory.
+    fn input_of(&self, strand: Strand, known: Option<u64>) -> Option<u64> {
+        self.inputs.last()?; // Most programs have no input
+        self.order
+            .clock(strand)
+            .and_then(|clock| self.inputs.of(clock))
+            .max(known)
     }
 
     fn acquire(&mut self, strand: Strand, sync: Sync, site: Site) {
@@ -462,11 +536,24 @@ impl Detector {
         self.counters.collections = self.counters.collections.saturating_add(1);
     }
 
-    /// What was done, for the last line of the log.
-    pub(crate) fn summary(&self) -> Object {
+    /// Writes what was done. This is the end of the log.
+    pub(crate) fn finish(&self) {
+        for report in self.reports.values().filter(|report| report.count > 1) {
+            report.write_count();
+        }
+        log::write(&self.summary());
+    }
+
+    fn summary(&self) -> Object {
+        let count = |kind| {
+            self.reports
+                .keys()
+                .filter(|(_, _, reported)| *reported == kind)
+                .count()
+        };
         Object::new("end")
-            .count("races", self.reported.len())
-            .count("publications", self.publications.len())
+            .count("races", count(ReportKind::Race))
+            .count("publications", count(ReportKind::Publication))
             .number("rewritten", self.counters.rewritten)
             .number("skipped", self.counters.skipped)
             .number("accesses", self.counters.accesses)
@@ -485,6 +572,8 @@ struct Running {
     /// The frame of the method that runs it
     frame: usize,
     strand: Strand,
+    /// The last input whose start is known to be before it
+    input: Option<u64>,
 }
 
 /// What a thread is doing. Everything is removed when its frame is gone, as in `Frames`.
@@ -681,7 +770,7 @@ impl Thread {
             size: value.size,
             kind,
             stack,
-            origin: self.number,
+            origin: self.origin(detector),
         };
         let unordered = detector.history.access(&detector.order, strand, &access);
         let current = access.at(detector.order.now(strand));
@@ -707,6 +796,19 @@ impl Thread {
         }
 
         unordered
+    }
+
+    /// Who makes the accesses of the innermost work item.
+    fn origin(&mut self, detector: &mut Detector) -> u32 {
+        let known = self.running.last_mut().and_then(|running| {
+            running.input = detector.input_of(running.strand, running.input);
+            running.input
+        });
+        detector.origins.number(Origin {
+            thread: self.number,
+            // What nothing orders belongs to the input that is running
+            input: known.or_else(|| detector.inputs.last()),
+        })
     }
 
     /// Tells who will run an object.
@@ -747,7 +849,11 @@ impl Thread {
         self.forget_stack_orders(detector, frame);
         detector.counters.strands = detector.counters.strands.saturating_add(1);
         let strand = detector.order.start();
-        self.running.push(Running { frame, strand });
+        self.running.push(Running {
+            frame,
+            strand,
+            input: None,
+        });
         strand
     }
 }
@@ -806,6 +912,18 @@ fn decide(frame: usize, place: Place) -> Option<Duration> {
         );
     }
     Some(duration)
+}
+
+/// The fuzzer runs an input on this thread.
+pub(crate) fn start_input(frame: usize, input: u64) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        let strand = thread.strand(detector);
+        // What was done before is not a part of this input, even when another thread finds it without any release
+        detector.order.tick(strand);
+        let now = detector.order.now(strand);
+        detector.inputs.start(now, input);
+    });
 }
 
 pub(crate) fn enter(frame: usize, site: Site) {

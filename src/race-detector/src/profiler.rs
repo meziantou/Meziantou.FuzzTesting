@@ -112,8 +112,7 @@ fn random_seed() -> u64 {
 }
 
 pub(crate) extern "system" fn shutdown(_: *mut c_void) -> Hresult {
-    let summary = detector::lock().summary();
-    log::write(&summary);
+    detector::lock().finish();
     Hresult::OK
 }
 

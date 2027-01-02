@@ -282,6 +282,13 @@ The price is time:
 
 - **A loop that waits** for something, such as `while (!done) Thread.Sleep(1)`, makes a number of calls that depends on the schedule. Its delays are not always the same.
 
+The twelfth part prepares the reports for `dotnet fuzz race`:
+
+- **The input of each access** is in the reports. The agent calls `StartInput` with a number before each input. An access belongs to the last input whose start is ordered before it, so the work that an input left running keeps its input, even when it runs during the next one. Without any order, it is the input that is running.
+- **Each race is written once**, at once, so a process that crashes keeps its reports. The same race with other inputs adds a short line, and the number of times is written at each power of two and at the end.
+- **One file per process**: when `MEZIANTOU_RACE_LOG` is a folder, a command that starts several processes gives one log for each.
+- **The .NET SDK isn't checked** by default, like .NET itself: with `dotnet test`, it runs in the same processes as the code of the user or next to them.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:

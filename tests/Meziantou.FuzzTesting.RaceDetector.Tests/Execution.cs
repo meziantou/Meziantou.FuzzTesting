@@ -15,7 +15,8 @@ internal sealed record Frame(string Method, string? File, int Line)
     public override string ToString() => $"{Method} ({File}:{Line})";
 }
 
-internal sealed record Access(string Operation, string Field, IReadOnlyList<Frame> Stack);
+/// <param name="Input">The input of the fuzzer, or <see langword="null"/> when the program has no input</param>
+internal sealed record Access(string Operation, string Field, int? Input, IReadOnlyList<Frame> Stack);
 
 internal sealed record Race(IReadOnlyList<Access> Accesses)
 {
@@ -153,6 +154,7 @@ internal sealed partial class Execution
     private static Access ReadAccess(JsonElement access) => new(
         access.GetProperty("operation").GetString()!,
         access.GetProperty("field").GetString()!,
+        access.TryGetProperty("input", out var input) ? input.GetInt32() : null,
         [.. access.GetProperty("stack").EnumerateArray().Select(ReadFrame)]);
 
     private static Frame ReadFrame(JsonElement frame)

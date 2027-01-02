@@ -146,6 +146,11 @@ impl Order {
         Epoch { strand, time }
     }
 
+    /// What a strand knows.
+    pub(crate) fn clock(&self, strand: Strand) -> Option<&Clock> {
+        self.strands.get(strand.0)
+    }
+
     /// Whether the epoch is ordered before the next action of the strand.
     pub(crate) fn is_before(&self, epoch: Epoch, strand: Strand) -> bool {
         self.strands

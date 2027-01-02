@@ -1000,6 +1000,7 @@ impl<'a> MethodRewriter<'a> {
             Source::Argument(index) => {
                 vec![Instruction::new(op::LDARG_S, Argument::Byte(index))]
             }
+            Source::Handles => vec![Instruction::new(op::LDARGA_S, Argument::Byte(0))],
             Source::StartHelper => vec![
                 Instruction::new(op::LDARG_0, Argument::None),
                 Instruction::new(op::LDFLD, Argument::Int(self.module.start_helper_field()?)),
@@ -1048,8 +1049,28 @@ impl<'a> MethodRewriter<'a> {
 
     fn add_model_start(&mut self, model: Model) -> Result<(), Error> {
         let instructions = match model {
-            Model::Acquire(..) | Model::Join(..) | Model::TakeContent(_) | Model::Service => {
-                Vec::new()
+            Model::Acquire(..)
+            | Model::Join(..)
+            | Model::TakeContent(_)
+            | Model::Stop(_)
+            | Model::WaitHandle(_)
+            | Model::WaitHandles
+            | Model::Service => Vec::new(),
+            Model::Signal(source) => self.object_hook(Hook::WaitHandleRelease, source)?,
+            Model::SignalAndWait => {
+                self.object_hook(Hook::WaitHandleRelease, Source::Argument(0))?
+            }
+            Model::SignalAny => self
+                .place_hook(Hook::AnyWaitHandleRelease, 0, None)?
+                .collect(),
+            Model::RegisteredWait => self
+                .place_hook(Hook::RegisteredWaitAcquire, 0, None)?
+                .collect(),
+            Model::Receive(source) => {
+                let mut instructions = self.load_source(source)?;
+                instructions.push(load_number(1));
+                instructions.extend(self.place_hook(Hook::HandoffAcquire, 0, None)?);
+                instructions
             }
             Model::UseThreadData => self.place_hook(Hook::UseThreadData, 0, None)?.collect(),
             Model::Release(source) | Model::Wait(source) => {
@@ -1059,7 +1080,15 @@ impl<'a> MethodRewriter<'a> {
                 self.object_hook(Hook::HandoffRelease, source)?
             }
             Model::GiveContent(source) => self.object_hook(Hook::ContentRelease, source)?,
-            Model::Run(source) | Model::RunThread(source) => {
+            Model::NotifyEnd(source) => {
+                let hook = if self.module.isolates_services() {
+                    Hook::StartNotification
+                } else {
+                    Hook::CallbacksAcquire
+                };
+                self.object_hook(hook, source)?
+            }
+            Model::Run(source) | Model::RunThread(source) | Model::RunCallback(source) => {
                 if self.module.isolates_services() {
                     self.object_hook(Hook::StartWork, source)?
                 } else {
@@ -1097,16 +1126,43 @@ impl<'a> MethodRewriter<'a> {
             }
             Model::TakeContent(source) => self.object_hook(Hook::ContentAcquire, source)?,
             Model::RunThread(_) => self.object_hook(Hook::HandoffRelease, Source::CurrentThread)?,
+            Model::WaitHandle(source) => {
+                self.conditional_hook(Hook::WaitHandleAcquire, source, Condition::Result)?
+            }
+            Model::SignalAndWait => self.conditional_hook(
+                Hook::WaitHandleAcquire,
+                Source::Argument(1),
+                Condition::Result,
+            )?,
+            Model::WaitHandles => {
+                let result = self.temporary(&TypeSig::primitive(I4), usize::MAX)?;
+                let mut instructions = vec![
+                    Instruction::new(op::DUP, Argument::None),
+                    Instruction::new(op::STLOC, Argument::Short(result)),
+                ];
+                instructions.extend(self.load_source(Source::Handles)?);
+                instructions.push(Instruction::new(op::LDARG_S, Argument::Byte(1)));
+                instructions.push(Instruction::new(op::LDLOC, Argument::Short(result)));
+                instructions.extend(self.place_hook(Hook::WaitHandlesAcquire, 0, None)?);
+                instructions
+            }
+            Model::RunCallback(source) => self.object_hook(Hook::CallbacksRelease, source)?,
+            Model::Stop(source) => self.object_hook(Hook::CallbacksAcquire, source)?,
             Model::Release(_)
             | Model::Give(_)
             | Model::GiveToService(_)
             | Model::GiveContent(_)
             | Model::Run(_)
+            | Model::NotifyEnd(_)
+            | Model::Receive(_)
+            | Model::Signal(_)
+            | Model::SignalAny
+            | Model::RegisteredWait
             | Model::UseThreadData
             | Model::Service => Vec::new(),
         };
         self.edits.before(index, instructions);
-        if matches!(model, Model::Run(_) | Model::RunThread(_)) && is_isolated {
+        if model.is_work() && is_isolated {
             let instructions = self.frame_hook(Hook::EndWork)?;
             self.edits.before(index, instructions);
         }

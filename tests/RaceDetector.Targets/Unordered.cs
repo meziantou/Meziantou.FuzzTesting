@@ -2,31 +2,42 @@ using System.Runtime.InteropServices;
 
 namespace RaceDetector.Targets;
 
-internal static class Unordered
+/// <summary>Waits without ordering anything for the detector, so a program can have a race with always the same result.</summary>
+internal sealed class Unordered : IDisposable
 {
-    /// <summary>Runs each action in its own work item, one after the other. As nothing that the detector knows orders them, the result is always the same.</summary>
+    // Anything else would order the actions, and a delay is not always long enough
+    private readonly nint _count = Marshal.AllocHGlobal(sizeof(int));
+
+    public Unordered() => Marshal.WriteInt32(_count, 0);
+
+    public void Dispose() => Marshal.FreeHGlobal(_count);
+
+    /// <summary>Only one thread at a time can call it.</summary>
+    public void Signal() => Marshal.WriteInt32(_count, Marshal.ReadInt32(_count) + 1);
+
+    public void Wait(int count = 1)
+    {
+        while (Marshal.ReadInt32(_count) < count)
+        {
+            Thread.Sleep(1);
+        }
+    }
+
+    /// <summary>Runs each action in its own work item, one after the other.</summary>
     public static void Run(params Action[] actions)
     {
-        // Anything else would order the actions, and a delay is not always long enough
-        var finished = Marshal.AllocHGlobal(sizeof(int));
-        Marshal.WriteInt32(finished, 0);
+        using var finished = new Unordered();
         for (var i = 0; i < actions.Length; i++)
         {
             var action = actions[i];
-            var count = i + 1;
             ThreadPool.UnsafeQueueUserWorkItem(
                 _ =>
                 {
                     action();
-                    Marshal.WriteInt32(finished, count);
+                    finished.Signal();
                 },
                 state: null);
-            while (Marshal.ReadInt32(finished) < count)
-            {
-                Thread.Sleep(1);
-            }
+            finished.Wait(i + 1);
         }
-
-        Marshal.FreeHGlobal(finished);
     }
 }

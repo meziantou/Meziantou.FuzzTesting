@@ -9,7 +9,7 @@ use crate::clr::object::content_length;
 use crate::core::history::AccessKind;
 use crate::core::order::{Sync, SyncKind};
 use crate::core::stacks::Site;
-use crate::detector::{self, Target};
+use crate::detector::{self, FIRST_VALID_ADDRESS, Target};
 use crate::il::signature::{BYREF, I4, NATIVE_INT, OBJECT, TypeSig, U1};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,10 +32,21 @@ pub(crate) enum Hook {
     LockRelease,
     HandoffAcquire,
     HandoffRelease,
+    WaitHandleAcquire,
+    WaitHandleRelease,
+    /// After a wait for several handles
+    WaitHandlesAcquire,
+    AnyWaitHandleRelease,
+    RegisteredWaitAcquire,
+    /// After the end of the previous callbacks of a timer
+    CallbacksAcquire,
+    CallbacksRelease,
     /// The content of an object is given to who takes the object, but the strands are not ordered
     ContentAcquire,
     ContentRelease,
     StartWork,
+    /// Starts a strand that is only ordered after the callbacks of a timer
+    StartNotification,
     EndWork,
     EnterService,
     LeaveService,
@@ -74,9 +85,17 @@ impl Hook {
             Self::LockRelease => lock_release as *const (),
             Self::HandoffAcquire => handoff_acquire as *const (),
             Self::HandoffRelease => handoff_release as *const (),
+            Self::WaitHandleAcquire => wait_handle_acquire as *const (),
+            Self::WaitHandleRelease => wait_handle_release as *const (),
+            Self::WaitHandlesAcquire => wait_handles_acquire as *const (),
+            Self::AnyWaitHandleRelease => any_wait_handle_release as *const (),
+            Self::RegisteredWaitAcquire => registered_wait_acquire as *const (),
+            Self::CallbacksAcquire => callbacks_acquire as *const (),
+            Self::CallbacksRelease => callbacks_release as *const (),
             Self::ContentAcquire => content_acquire as *const (),
             Self::ContentRelease => content_release as *const (),
             Self::StartWork => start_work as *const (),
+            Self::StartNotification => start_notification as *const (),
             Self::EndWork => end_work as *const (),
             Self::EnterService => enter_service as *const (),
             Self::LeaveService => leave_service as *const (),
@@ -100,7 +119,11 @@ impl Hook {
         let number = || TypeSig::primitive(I4);
         match self {
             Self::Leave | Self::EndWork | Self::EnterService | Self::LeaveService => vec![frame()],
-            Self::Enter | Self::Visit | Self::UseThreadData => vec![frame(), number()],
+            Self::AnyWaitHandleRelease
+            | Self::RegisteredWaitAcquire
+            | Self::Enter
+            | Self::Visit
+            | Self::UseThreadData => vec![frame(), number()],
             Self::Read | Self::Write | Self::StaticFieldAcquire => {
                 vec![address(), number(), frame(), number()]
             }
@@ -110,16 +133,21 @@ impl Hook {
             Self::ObserveValue => vec![frame(), number(), object()],
             Self::ObtainReference => vec![address(), object(), frame()],
             Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
-            Self::LockAcquire | Self::HandoffAcquire => {
+            Self::LockAcquire | Self::HandoffAcquire | Self::WaitHandleAcquire => {
                 vec![object(), number(), frame(), number()]
             }
             Self::LockRelease
             | Self::HandoffRelease
             | Self::ContentAcquire
             | Self::ContentRelease
+            | Self::CallbacksAcquire
+            | Self::CallbacksRelease
+            | Self::WaitHandleRelease
             | Self::StartWork
+            | Self::StartNotification
             | Self::EnterSynchronized
             | Self::LeaveSynchronized => vec![object(), frame(), number()],
+            Self::WaitHandlesAcquire => vec![address(), number(), number(), frame(), number()],
             Self::StaticConstructorAcquire
             | Self::StaticConstructorRelease
             | Self::EnterStaticSynchronized
@@ -200,6 +228,11 @@ fn type_sync(kind: SyncKind, type_number: u32) -> Sync {
     sync(kind, usize::try_from(type_number).unwrap_or(0))
 }
 
+/// Something that the whole process shares.
+const fn shared(kind: SyncKind) -> Sync {
+    sync(kind, FIRST_VALID_ADDRESS)
+}
+
 /// `taken` is a `bool` of .NET: only its first byte is meaningful.
 const fn is_true(taken: u32) -> bool {
     taken & 0xFF != 0
@@ -243,6 +276,78 @@ extern "C" fn content_release(object: usize, frame: usize, site: u32) {
 
 extern "C" fn start_work(item: usize, frame: usize, site: u32) {
     detector::start_work(sync(SyncKind::Handoff, item), frame, Site(site));
+}
+
+extern "C" fn wait_handle_acquire(handle: usize, signaled: u32, frame: usize, site: u32) {
+    if is_true(signaled) {
+        detector::acquire(sync(SyncKind::WaitHandle, handle), frame, Site(site));
+        detector::acquire(shared(SyncKind::AnyWaitHandle), frame, Site(site));
+    }
+}
+
+extern "C" fn wait_handle_release(handle: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::WaitHandle, handle), frame, Site(site));
+    detector::release(shared(SyncKind::RegisteredWait), frame, Site(site));
+}
+
+/// The memory of a `ReadOnlySpan<WaitHandle>`.
+#[repr(C)]
+struct WaitHandles {
+    first: *const usize,
+    count: i32,
+}
+
+/// `result` is the index of the handle that ended the wait, even when the method waits for all of them. Another number
+/// means that the wait failed.
+extern "C" fn wait_handles_acquire(
+    handles: usize,
+    wait_all: u32,
+    result: u32,
+    frame: usize,
+    site: u32,
+) {
+    let handles: *const WaitHandles = std::ptr::with_exposed_provenance(handles);
+    // SAFETY: it is the address of an argument of the method that called the hook.
+    let handles = unsafe { handles.read() };
+    let (Ok(count), Ok(result)) = (usize::try_from(handles.count), usize::try_from(result)) else {
+        return;
+    };
+    if result >= count {
+        return;
+    }
+
+    let signaled = if is_true(wait_all) {
+        0..count
+    } else {
+        result..result.saturating_add(1)
+    };
+    for index in signaled {
+        let handle = handles.first.wrapping_add(index);
+        // SAFETY: the index is valid, and a collection waits for the end of the hook.
+        let handle = unsafe { handle.read() };
+        detector::acquire(sync(SyncKind::WaitHandle, handle), frame, Site(site));
+    }
+    detector::acquire(shared(SyncKind::AnyWaitHandle), frame, Site(site));
+}
+
+extern "C" fn any_wait_handle_release(frame: usize, site: u32) {
+    detector::release(shared(SyncKind::AnyWaitHandle), frame, Site(site));
+}
+
+extern "C" fn registered_wait_acquire(frame: usize, site: u32) {
+    detector::acquire(shared(SyncKind::RegisteredWait), frame, Site(site));
+}
+
+extern "C" fn callbacks_acquire(timer: usize, frame: usize, site: u32) {
+    detector::acquire(sync(SyncKind::Callbacks, timer), frame, Site(site));
+}
+
+extern "C" fn callbacks_release(timer: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Callbacks, timer), frame, Site(site));
+}
+
+extern "C" fn start_notification(timer: usize, frame: usize, site: u32) {
+    detector::start_work(sync(SyncKind::Callbacks, timer), frame, Site(site));
 }
 
 extern "C" fn end_work(frame: usize) {

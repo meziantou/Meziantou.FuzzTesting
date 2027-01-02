@@ -69,6 +69,11 @@ impl TypeSig {
         )
     }
 
+    /// A structure with type arguments, such as a span.
+    pub(crate) fn is_generic_structure(&self) -> bool {
+        matches!(*self.0, [GENERICINST, VALUETYPE, ..])
+    }
+
     /// The index of the type parameter that this type is, and whether it belongs to a method.
     pub(crate) fn type_parameter(&self) -> Option<(u32, bool)> {
         let (code, index) = self.0.split_first()?;

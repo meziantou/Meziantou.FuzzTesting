@@ -15,6 +15,9 @@ internal static class RaceDetectorLibrary
 
     private const string ClassId = "{65CDE301-BC68-4514-BE29-81B5C6FCAED4}";
 
+    // MAX_PATH of Windows, with the null character
+    private const int WindowsMaxPath = 260;
+
     // .NET 10 only reads the first prefix, and .NET 11 reads both
     private static readonly string[] s_prefixes = ["CORECLR_", "DOTNET_"];
 
@@ -28,16 +31,38 @@ internal static class RaceDetectorLibrary
         : "linux";
 
     /// <summary>Adds the variables that load the detector in a process, and in the processes that it starts.</summary>
+    /// <param name="environment">The variables of the process.</param>
+    /// <param name="libraryPath">Another library to use.</param>
+    /// <param name="temporaryDirectory">Where to copy the library when .NET can't load it from its own folder.</param>
     /// <exception cref="FuzzerException">The detector can't be loaded.</exception>
-    public static void AddVariables(IDictionary<string, string?> environment, string? libraryPath)
+    public static void AddVariables(IDictionary<string, string?> environment, string? libraryPath, string temporaryDirectory)
     {
         ThrowIfDisabled(environment);
         environment["CORECLR_ENABLE_PROFILING"] = "1";
         environment["CORECLR_PROFILER"] = ClassId;
         foreach (var (variable, path) in Find(libraryPath))
         {
-            environment[variable] = path;
+            environment[variable] = GetLoadablePath(path, Path.Combine(temporaryDirectory, variable));
         }
+    }
+
+    /// <summary>
+    /// On Windows, .NET silently starts without the detector when its path is too long. This is common for a tool: its folder
+    /// contains its name and its version twice.
+    /// </summary>
+    private static string GetLoadablePath(string path, string temporaryDirectory)
+    {
+        if (!OperatingSystem.IsWindows() || path.Length < WindowsMaxPath)
+            return path;
+
+        var copy = Path.Combine(temporaryDirectory, FileName);
+        if (!File.Exists(copy))
+        {
+            Directory.CreateDirectory(temporaryDirectory);
+            File.Copy(path, copy);
+        }
+
+        return copy;
     }
 
     /// <summary>The library for each architecture that this machine can run: .NET chooses the variable of its own architecture.</summary>

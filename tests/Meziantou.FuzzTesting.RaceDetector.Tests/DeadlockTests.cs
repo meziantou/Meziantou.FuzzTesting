@@ -57,7 +57,8 @@ public sealed class DeadlockTests
 
         Assert.Empty(result.Races);
         Assert.Empty(result.Deadlocks);
-        AssertIsCycle(Assert.Single(result.PossibleDeadlocks), count);
+        // The thread pool can run the tasks one after the other on the same thread
+        AssertIsCycle(Assert.Single(result.PossibleDeadlocks), count, areThreadsDifferent: scenario != "Tasks");
     }
 
     [Theory]

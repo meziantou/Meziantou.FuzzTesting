@@ -45,6 +45,17 @@ pub(crate) struct Counters {
     strands: u64,
 }
 
+/// The lock that a synchronized method holds. The runtime releases it, also when an exception leaves the method.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    thread: u32,
+    frame: usize,
+    method: u32,
+    lock: Sync,
+    /// An exception is leaving the method
+    is_leaving: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Detector {
     pub(crate) counters: Counters,
@@ -56,6 +67,10 @@ pub(crate) struct Detector {
     reported: HashSet<(Site, Site)>,
     threads: u32,
     moves: Moves,
+    /// The locks of the synchronized methods that are running
+    held: Vec<Held>,
+    /// The number of each type that has something static
+    types: HashMap<String, u32>,
     /// The last release of each object, when the orders are traced
     releases: Option<HashMap<Sync, Site>>,
 }
@@ -80,6 +95,18 @@ impl Detector {
         u32::try_from(self.methods.len())
             .unwrap_or(u32::MAX)
             .saturating_sub(1)
+    }
+
+    /// The number that identifies a type, in all the modules.
+    pub(crate) fn type_number(&mut self, name: &str) -> u32 {
+        if let Some(number) = self.types.get(name) {
+            return *number;
+        }
+
+        let number =
+            u32::try_from(self.types.len().saturating_add(FIRST_VALID_ADDRESS)).unwrap_or(u32::MAX);
+        self.types.insert(name.to_owned(), number);
+        number
     }
 
     pub(crate) fn add_site(&mut self, site: SiteInfo) -> Site {
@@ -182,6 +209,15 @@ impl Detector {
         }
     }
 
+    /// Releases the locks of the synchronized methods that an exception is leaving.
+    fn release_left_locks(&mut self, thread: u32, strand: Strand) {
+        for held in &self.held {
+            if held.thread == thread && held.is_leaving {
+                self.order.release(strand, held.lock);
+            }
+        }
+    }
+
     /// Starts a garbage collection of these ranges of memory.
     pub(crate) fn start_collection(&mut self, ranges: impl IntoIterator<Item = (usize, usize)>) {
         self.moves = Moves::default();
@@ -199,6 +235,10 @@ impl Detector {
         moves.prepare();
         // An order is always needed: losing it would give false races
         self.order.relocate(&moves);
+        for held in &mut self.held {
+            // The object exists as long as its method runs. Otherwise, the entry is only waiting to be removed
+            held.lock = held.lock.relocate(&moves).unwrap_or(held.lock);
+        }
         match mode {
             GcMode::Follow => self.history.relocate(&moves),
             GcMode::Forget => self.history = History::default(),
@@ -269,6 +309,12 @@ impl Thread {
             detector.order.finish(ended.strand);
         }
         while self.services.pop_if(|service| *service < frame).is_some() {}
+        if !detector.held.is_empty() {
+            let number = self.number;
+            detector
+                .held
+                .retain(|held| held.thread != number || held.frame >= frame);
+        }
     }
 
     fn strand(&mut self, detector: &mut Detector) -> Strand {
@@ -347,6 +393,7 @@ pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usi
             origin: thread.number,
         };
         let races = detector.history.access(&detector.order, strand, &access);
+        detector.release_left_locks(thread.number, strand);
         if !races.is_empty() {
             let current = access.at(detector.order.now(strand));
             for past in races {
@@ -411,9 +458,49 @@ pub(crate) fn leave_service(frame: usize) {
     });
 }
 
+/// A synchronized method starts: the runtime already took its lock.
+pub(crate) fn enter_synchronized(lock: Sync, frame: usize, site: Site) {
+    acquire(lock, frame, site);
+    with_thread(|detector, thread| {
+        let method = detector.method_of(site);
+        detector.held.push(Held {
+            thread: thread.number,
+            frame,
+            method,
+            lock,
+            is_leaving: false,
+        });
+    });
+}
+
+/// A synchronized method ends: the runtime is going to release its lock.
+pub(crate) fn leave_synchronized(lock: Sync, frame: usize, site: Site) {
+    release(lock, frame, site);
+    with_thread(|detector, thread| {
+        let number = thread.number;
+        detector
+            .held
+            .retain(|held| held.thread != number || held.frame != frame);
+    });
+}
+
 /// An exception starts to leave a method. `None` is a method without hooks.
 pub(crate) fn start_unwinding(method: Option<u32>) {
-    with_thread(|_, thread| thread.unwinding = method);
+    with_thread(|detector, thread| {
+        thread.unwinding = method;
+        let held = detector
+            .held
+            .iter_mut()
+            .rev()
+            .find(|held| held.thread == thread.number && Some(held.method) == method);
+        if let Some(held) = held {
+            // The handlers of the method run before the lock is released, and can access the memory: each of their
+            // accesses releases it again. The method can also catch the exception, and then release it normally.
+            held.is_leaving = true;
+            let strand = thread.strand(detector);
+            detector.release_left_locks(thread.number, strand);
+        }
+    });
 }
 
 pub(crate) fn finish_unwinding() {

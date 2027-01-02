@@ -132,13 +132,20 @@ Two consequences:
 4. **T3 and T4:** there is no official image of .NET 10 on Alpine 3.21. CI tests the official images, and Alpine 3.21 with the files of .NET copied in it.
 5. **The pinned toolchain installs itself.** With `rust-toolchain.toml`, `cargo` in `src/race-detector` downloads Rust 1.100.1 through rustup if it is missing. The documentation for contributors should say so.
 
+## Added since the prototype
+
+The first part of the second milestone removes the false races of what .NET orders by itself for a type.
+
+- **Static constructors:** the end of a static constructor is before the uses of its type. Before an access to a static field, the added code computes the address of the field: this makes .NET run the constructor, or wait for the thread that runs it, so the order is always recorded after it. An explicit static constructor also runs before the static methods and the constructors of its type, so these start with the same order.
+- **Synchronized methods:** they take the lock of their object, which is the same one as `lock (this)`. The static ones take a lock of their type. When an exception leaves the method, .NET releases the lock after the `finally` blocks, whose accesses are still protected.
+
+Two limits remain. All the instances of a generic type share the order of their static constructors, which can hide a race. A static synchronized method and `lock (typeof(T))` use the same lock, but the detector sees two, which can give a false race.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. These can give **false races**, which was checked with a small program for each:
 
 - Publication (O5): the content of an object shared through an ordinary reference is reported.
-- Static constructors: reading a field that one of them wrote is reported.
-- Synchronized methods (`MethodImplOptions.Synchronized`) are not seen as locks.
 
 The others only miss races:
 

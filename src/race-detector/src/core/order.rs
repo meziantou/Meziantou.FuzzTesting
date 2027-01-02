@@ -20,6 +20,17 @@ pub(crate) enum SyncKind {
     Handoff,
     /// A location used with atomic operations
     Atomic,
+    /// A static constructor, identified by the number of its type
+    StaticConstructor,
+    /// The lock of the static synchronized methods of a type, identified by the number of the type
+    StaticLock,
+}
+
+impl SyncKind {
+    /// Whether the address is the one of an object, which can move.
+    const fn is_in_memory(self) -> bool {
+        matches!(self, Self::Lock | Self::Handoff | Self::Atomic)
+    }
 }
 
 /// Something that orders the strands that use it.
@@ -27,6 +38,19 @@ pub(crate) enum SyncKind {
 pub(crate) struct Sync {
     pub(crate) kind: SyncKind,
     pub(crate) address: usize,
+}
+
+impl Sync {
+    /// The same object after a collection, or `None` if it doesn't exist anymore.
+    pub(crate) fn relocate(self, moves: &Moves) -> Option<Self> {
+        if !self.kind.is_in_memory() {
+            return Some(self);
+        }
+
+        moves
+            .locate(self.address)
+            .map(|address| Self { address, ..self })
+    }
 }
 
 /// The clocks of the strands and of the synchronization objects.
@@ -103,11 +127,7 @@ impl Order {
     pub(crate) fn relocate(&mut self, moves: &Moves) {
         self.syncs = std::mem::take(&mut self.syncs)
             .into_iter()
-            .filter_map(|(sync, clock)| {
-                moves
-                    .locate(sync.address)
-                    .map(|address| (Sync { address, ..sync }, clock))
-            })
+            .filter_map(|(sync, clock)| sync.relocate(moves).map(|sync| (sync, clock)))
             .collect();
     }
 
@@ -205,6 +225,27 @@ mod tests {
                 ..LOCK
             }
         ));
+        assert!(order.is_before(before, second));
+    }
+
+    #[test]
+    fn what_belongs_to_a_type_does_not_move() {
+        let constructor = Sync {
+            kind: SyncKind::StaticConstructor,
+            ..LOCK
+        };
+        let mut order = Order::default();
+        let (first, second) = (order.start(), order.start());
+        let before = order.now(first);
+        order.release(first, constructor);
+
+        // An object at the same address is collected
+        let mut moves = Moves::default();
+        moves.collect(0x1000, 0x1000);
+        moves.prepare();
+        order.relocate(&moves);
+
+        assert!(order.acquire(second, constructor));
         assert!(order.is_before(before, second));
     }
 }

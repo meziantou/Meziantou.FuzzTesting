@@ -171,16 +171,17 @@ impl ModuleRewriter {
                 break;
             }
 
-            let Ok((member, has_il)) = self.metadata.method(token) else {
+            let Ok((member, implementation)) = self.metadata.method(token) else {
                 continue;
             };
             let type_name = self.metadata.type_name(member.parent).unwrap_or_default();
-            let result = if !has_il {
+            let result = if !implementation.has_il {
                 Ok(false)
             } else if type_name == probe::TYPE_NAME {
                 self.rewrite_probe(token, &member)
             } else if mode == Mode::Race {
-                self.rewrite_method(token, &member, &type_name, &mut known)
+                let is_synchronized = implementation.is_synchronized;
+                self.rewrite_method(token, &member, is_synchronized, &type_name, &mut known)
             } else {
                 Ok(false)
             };
@@ -225,6 +226,7 @@ impl ModuleRewriter {
         &mut self,
         token: u32,
         member: &Member,
+        is_synchronized: bool,
         type_name: &str,
         known: &mut HashSet<usize>,
     ) -> Result<bool, Error> {
@@ -245,9 +247,18 @@ impl ModuleRewriter {
             None
         };
         let body = Body::read(&self.info.il_body(self.module, token)?)?;
+        let is_checked = self.role == Role::Checked;
+        let is_called_on_type = !signature.has_this || member.name == ".ctor";
         let target = Target {
             token,
             name: format!("{type_name}.{}", member.name),
+            type_name: type_name.to_owned(),
+            is_static_constructor: is_checked && member.name == ".cctor",
+            needs_static_constructor: is_checked
+                && is_called_on_type
+                && member.name != ".cctor"
+                && self.metadata.runs_constructor_on_call(member.parent),
+            is_synchronized,
             signature,
             model,
         };

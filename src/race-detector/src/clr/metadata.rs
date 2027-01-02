@@ -165,6 +165,15 @@ pub(crate) struct Member {
     pub(crate) signature: Vec<u8>,
 }
 
+/// How a method is implemented.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Implementation {
+    /// The method has a body made of IL
+    pub(crate) has_il: bool,
+    /// The runtime takes a lock around the method
+    pub(crate) is_synchronized: bool,
+}
+
 /// The metadata of a module.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Metadata {
@@ -186,8 +195,8 @@ impl Metadata {
         unsafe { (self.import.vtable().is_valid_token)(self.import.this(), token) != 0 }
     }
 
-    /// The name of a type of this module, and the token of its base type.
-    fn type_def(&self, token: u32) -> Result<(String, u32), Hresult> {
+    /// The name of a type of this module, the token of its base type, and its attributes.
+    fn type_def(&self, token: u32) -> Result<(String, u32, u32), Hresult> {
         let mut name = NO_NAME;
         let (mut length, mut flags, mut base) = (0, 0, 0);
         // SAFETY: the arguments are valid for the duration of the call, and the size is the one of the buffer.
@@ -203,7 +212,7 @@ impl Metadata {
             )
         }
         .check()?;
-        Ok((narrow(&name, length), base))
+        Ok((narrow(&name, length), base, flags))
     }
 
     /// The name of a type of another module, and the token of what contains it.
@@ -263,14 +272,24 @@ impl Metadata {
             return None;
         }
 
-        let (name, base) = self.type_def(token).ok()?;
+        let (name, base, _) = self.type_def(token).ok()?;
         let base = self.type_name(base).unwrap_or_default();
         Some((base == "System.ValueType" && name != "System.Enum") || base == "System.Enum")
     }
 
-    /// A method of this module. The second result is whether it has a body made of IL.
-    pub(crate) fn method(&self, token: u32) -> Result<(Member, bool), Hresult> {
+    /// Whether calling a method or a constructor of a type of this module runs its static constructor first.
+    pub(crate) fn runs_constructor_on_call(&self, token: u32) -> bool {
+        const BEFORE_FIELD_INIT: u32 = 0x0010_0000;
+
+        self.type_def(token)
+            .is_ok_and(|(_, _, flags)| flags & BEFORE_FIELD_INIT == 0)
+            && self.find_method(token, ".cctor").is_some()
+    }
+
+    /// A method of this module.
+    pub(crate) fn method(&self, token: u32) -> Result<(Member, Implementation), Hresult> {
         const IL_MASK: u32 = 0x3 | 0x4 | 0x1000; // Native code, unmanaged, or internal call
+        const SYNCHRONIZED: u32 = 0x20;
 
         let mut name = NO_NAME;
         let (mut parent, mut length, mut attributes) = (0, 0, 0);
@@ -300,7 +319,11 @@ impl Metadata {
             // SAFETY: the runtime gave the address and the size of the signature.
             signature: unsafe { copy_bytes(signature, size) },
         };
-        Ok((member, address != 0 && implementation & IL_MASK == 0))
+        let implementation = Implementation {
+            has_il: address != 0 && implementation & IL_MASK == 0,
+            is_synchronized: implementation & SYNCHRONIZED != 0,
+        };
+        Ok((member, implementation))
     }
 
     /// A field of this module.

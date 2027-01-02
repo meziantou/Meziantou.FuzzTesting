@@ -427,7 +427,6 @@ public sealed partial class RaceDetectorTests
     [InlineData("OtherDirection")]
     [InlineData("TwoConnections")]
     [InlineData("TwoRequests")]
-    [InlineData("TwoHttpRequests")]
     [InlineData("SameLog")]
     [InlineData("TwoFiles")]
     public async Task DataSentThroughTheSystem_DoesNotHideARace(string scenario)
@@ -435,6 +434,15 @@ public sealed partial class RaceDetectorTests
         var result = await Execution.RunAsync("RacyTransfers", scenario);
 
         Assert.NotEmpty(result.Races);
+    }
+
+    /// <summary>It depends on timing: .NET shares caches and locks between the requests, and they sometimes order the two requests.</summary>
+    [Fact]
+    public async Task RaceBetweenTwoHttpRequests_IsFound()
+    {
+        var results = await Execution.RunManyAsync(10, "RacyTransfers", "TwoHttpRequests");
+
+        Assert.Contains(results, result => result.Races.Count > 0);
     }
 
     /// <summary>The limit is much lower than what these programs need.</summary>

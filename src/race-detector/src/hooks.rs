@@ -7,11 +7,12 @@
 
 use crate::channel::{Channel, Channels};
 use crate::clr::object::{characters, content_length, handle_value};
+use crate::core::delays::Place;
 use crate::core::history::AccessKind;
 use crate::core::order::{Sync, SyncKind};
 use crate::core::stacks::Site;
 use crate::detector::{self, FIRST_VALID_ADDRESS, Target};
-use crate::il::signature::{BYREF, I4, NATIVE_INT, OBJECT, TypeSig, U1};
+use crate::il::signature::{BYREF, I4, I8, NATIVE_INT, OBJECT, TypeSig, U1};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Hook {
@@ -83,6 +84,8 @@ pub(crate) enum Hook {
     /// The same for what has no identity
     SharedChannelRelease,
     SharedChannelAcquire,
+    /// Waits for a short random time. Unlike the others, it lets a collection run
+    Delay,
 }
 
 impl Hook {
@@ -145,8 +148,14 @@ impl Hook {
             Self::FileAcquire => file_acquire as *const (),
             Self::SharedChannelRelease => shared_channel_release as *const (),
             Self::SharedChannelAcquire => shared_channel_acquire as *const (),
+            Self::Delay => delay as *const (),
         }
         .expose_provenance()
+    }
+
+    /// Whether the thread leaves managed code during the hook, so that it can wait without blocking a collection.
+    pub(crate) const fn is_unmanaged(self) -> bool {
+        matches!(self, Self::Delay)
     }
 
     /// The types of the arguments, for the signature of the call.
@@ -171,6 +180,7 @@ impl Hook {
                 vec![address(), object(), frame(), number()]
             }
             Self::ObserveValue => vec![frame(), number(), object()],
+            Self::Delay => vec![frame(), TypeSig::primitive(I8)],
             Self::ObtainReference => vec![address(), object(), frame()],
             Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
             Self::UseCollection
@@ -224,6 +234,11 @@ extern "C" fn leave(frame: usize) {
 
 extern "C" fn visit(frame: usize, site: u32) {
     detector::visit(frame, Site(site));
+}
+
+/// A collection can move the objects during this hook: it must not receive any.
+extern "C" fn delay(frame: usize, place: u64) {
+    detector::wait(frame, Place(place));
 }
 
 extern "C" fn read(address: usize, length: u32, frame: usize, site: u32) {

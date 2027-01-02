@@ -1,6 +1,7 @@
 //! What the detector does when the runtime calls it.
 
 use std::ffi::c_void;
+use std::hash::{BuildHasher as _, RandomState};
 use std::sync::OnceLock;
 
 use crate::clr::com::{ComRef, Hresult, UnknownVtable};
@@ -86,10 +87,16 @@ unsafe fn start(info: *mut c_void, settings: Settings) -> Result<(), String> {
     if settings.trace {
         detector::lock().trace_orders();
     }
+    let mut ready = Object::new("ready");
+    if settings.delay {
+        let seed = settings.seed.unwrap_or_else(random_seed);
+        detector::delay(seed, settings.trace);
+        ready = ready.number("seed", seed);
+    }
 
     PROFILER.get_or_init(|| Profiler { info, settings });
     log::write(
-        &Object::new("ready")
+        &ready
             .number("version", crate::probe::VERSION)
             .number("process", std::process::id())
             .number("runtime", version)
@@ -97,6 +104,11 @@ unsafe fn start(info: *mut c_void, settings: Settings) -> Result<(), String> {
             .string("architecture", std::env::consts::ARCH),
     );
     Ok(())
+}
+
+/// A number that is different each time, and short enough to be typed again.
+fn random_seed() -> u64 {
+    RandomState::new().hash_one(0) >> 32
 }
 
 pub(crate) extern "system" fn shutdown(_: *mut c_void) -> Hresult {

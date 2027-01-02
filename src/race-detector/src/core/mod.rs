@@ -3,6 +3,7 @@
 //! Nothing here knows about .NET, so it can be tested by replaying a list of events.
 
 pub(crate) mod clock;
+pub(crate) mod delays;
 pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod limit;

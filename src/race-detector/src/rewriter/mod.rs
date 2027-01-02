@@ -127,11 +127,16 @@ struct ModuleRewriter {
     /// Whether the accesses to the memory are checked
     is_checked: bool,
     sync: SyncMode,
+    /// Whether the threads wait around the synchronization of the checked code
+    waits: bool,
     /// The tokens of the signatures of the hooks
     signatures: HashMap<Vec<u8>, u32>,
     /// The type `System.Threading.Thread`, once it was seen
     thread_type: Option<u32>,
 }
+
+/// The convention of C, which tells the runtime that the thread leaves managed code.
+const UNMANAGED_C: u8 = 0x01;
 
 /// Adds the hooks to all the methods of a module that need them.
 pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Settings) {
@@ -168,6 +173,7 @@ pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Se
         role,
         is_checked,
         sync: settings.sync,
+        waits: is_checked && settings.delay,
         signatures: HashMap::new(),
         thread_type: None,
     };
@@ -315,7 +321,13 @@ impl ModuleRewriter {
 
     /// Calls a hook, whose arguments are already on the stack.
     fn call(&mut self, hook: Hook) -> Result<[Instruction; 3], Error> {
-        self.call_address(hook.address(), write_static_method(&hook.parameters())?)
+        let mut signature = write_static_method(&hook.parameters())?;
+        if hook.is_unmanaged()
+            && let Some(convention) = signature.first_mut()
+        {
+            *convention = UNMANAGED_C;
+        }
+        self.call_address(hook.address(), signature)
     }
 
     fn call_address(

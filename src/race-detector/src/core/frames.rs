@@ -58,6 +58,12 @@ impl Frames {
         }
     }
 
+    /// Where the innermost method is, for a method that is called at this address without being a part of the stack.
+    pub(crate) fn site_of_caller(&mut self, address: usize) -> Option<Site> {
+        self.discard_callees(address);
+        self.frames.last().map(|frame| frame.site)
+    }
+
     /// The innermost method and its stack, for a method that is called at this address without being a part of the stack.
     pub(crate) fn caller_of(
         &mut self,

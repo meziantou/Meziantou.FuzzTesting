@@ -38,7 +38,11 @@ sh src/race-detector/test-linux.sh musl src/race-detector/target/musl
 | `CORECLR_PROFILER_PATH_ARM64` or `CORECLR_PROFILER_PATH_64` | The path of the library |
 | `MEZIANTOU_RACE_LOG` | The file that receives the reports, one JSON object per line |
 | `MEZIANTOU_RACE_MODE` | `race` (default), or `probe`: only check that the detector works |
-| `MEZIANTOU_RACE_TRACE` | `1` also writes each order between threads, and the two methods that made it |
+| `MEZIANTOU_RACE_INCLUDE`, `MEZIANTOU_RACE_EXCLUDE` | The assemblies to check in addition to the code of the user, and those not to check: patterns separated by semicolons |
+| `MEZIANTOU_RACE_MEMORY` | The memory that the detector can use, in megabytes (1024 by default) |
+| `MEZIANTOU_RACE_DELAY` | `1` makes the threads wait for a short random time around their synchronization, to find more races |
+| `MEZIANTOU_RACE_SEED` | The number that decides the delays. It is in each report |
+| `MEZIANTOU_RACE_TRACE` | `1` also writes each order between threads, with the two methods that made it, and each delay |
 | `MEZIANTOU_RACE_SYNC`, `MEZIANTOU_RACE_GC` | `all` and `forget` turn off parts of the detector, to measure what they bring |
 
 The log starts with `ready` and finishes with `end`. Without `ready`, the detector was not active. Without `end`, the process was killed. `error` and `skipped` say what was not checked.

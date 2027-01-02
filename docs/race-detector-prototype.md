@@ -257,6 +257,31 @@ A program that uses Newtonsoft.Json and Polly from 8 threads has no false race. 
 - **Packages:** an object stored by a package in an ordinary field, and found by another thread without any order, can give a false race when the package isn't checked.
 - **Skipped methods:** a method that uses a field of a value whose type is unknown is not checked. There was one in Newtonsoft.Json.
 
+The eleventh part adds random delays (R7). The detector only sees that two accesses are not ordered when nothing orders them by accident, such as an unrelated lock taken in between. The delays change who takes this lock first.
+
+- **`MEZIANTOU_RACE_DELAY=1`** makes the threads of the checked code wait before and after their synchronization: locks, atomic operations, volatile fields, concurrent collections, and the end of an `await`. They don't wait around the start of a thread or of a task, because that gives time to the ones that already started and hides races.
+- **The length** is between 1 microsecond and 10 milliseconds. A thread waits once in two calls at first, then less and less at the same place, but at least once in 1,024 calls. Small work items given at the same place count together.
+- **`MEZIANTOU_RACE_SEED`** gives the same delays again. Without it, each run has its own seed, which is in the `ready` line and in each report. A delay depends on the seed, on the place, on the number of calls, and on who gave the work item, but not on the schedule. So the same calls give the same delays, but not always the same schedule.
+- **A garbage collection doesn't wait** for a thread that is waiting: this hook is called with the convention of C, which tells .NET that the thread left managed code. Otherwise, the longest collections of a test took 9 ms instead of less than 1 ms.
+
+How many runs find a race that is often hidden, out of 12 (6 with .NET 10 and 6 with .NET 11). Each run tries 30 times:
+
+| Race | Without delays | With delays |
+|---|---|---|
+| Before a lock in one thread, after it in the other | 4 | 11 |
+| The same with two locks | 3 | 12 |
+| In a `Dictionary`, and after a semaphore | 12 | 12 |
+
+The price is time:
+
+| Program, .NET 11 | Without delays | With delays |
+|---|---|---|
+| 50,000 tasks that take a lock | 811 ms | 1,381 ms |
+| `Parallel.For` with a million atomic operations | 849 ms | 983 ms |
+| 4 async loops of 2,000 `Task.Yield` | 80 ms | 532 ms |
+
+- **A loop that waits** for something, such as `while (!done) Thread.Sleep(1)`, makes a number of calls that depends on the schedule. Its delays are not always the same.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:

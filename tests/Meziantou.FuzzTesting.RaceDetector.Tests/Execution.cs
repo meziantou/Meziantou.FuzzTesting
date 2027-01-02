@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -39,6 +40,9 @@ internal sealed partial class Execution
     /// <summary>The references that were shared without any order, which is often harmless.</summary>
     public IReadOnlyList<Race> Publications => ReadRaces("publication");
 
+    /// <summary>What decided the delays.</summary>
+    public ulong? Seed => Assert.Single(OfKind("ready")).TryGetProperty("seed", out var seed) ? seed.GetUInt64() : null;
+
     public IEnumerable<JsonElement> OfKind(string kind) => Log.Where(line => line.GetProperty("kind").GetString() == kind);
 
     private IReadOnlyList<Race> ReadRaces(string kind) => [.. OfKind(kind).Select(race => new Race([.. race.GetProperty("accesses").EnumerateArray().Select(ReadAccess)]))];
@@ -62,6 +66,22 @@ internal sealed partial class Execution
         }
 
         return result;
+    }
+
+    /// <summary>Runs the program twice: as it is, and with random delays around its synchronization.</summary>
+    public static Task<Execution[]> RunWithAndWithoutDelaysAsync(params string[] arguments)
+        => Task.WhenAll(RunAsync(arguments), RunDelayedAsync(seed: null, arguments));
+
+    /// <param name="seed">What decides the delays, or <see langword="null"/> for other ones each time</param>
+    public static Task<Execution> RunDelayedAsync(ulong? seed, params string[] arguments)
+    {
+        var variables = new Dictionary<string, string> { ["MEZIANTOU_RACE_DELAY"] = "1", ["MEZIANTOU_RACE_TRACE"] = "1" };
+        if (seed is not null)
+        {
+            variables["MEZIANTOU_RACE_SEED"] = seed.Value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return RunWithAsync(variables, arguments);
     }
 
     /// <summary>Runs the program many times, as a race depends on the scheduling of the threads.</summary>

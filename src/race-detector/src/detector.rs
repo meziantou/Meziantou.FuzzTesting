@@ -2,10 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use crate::channel::Channels;
 use crate::core::clock::{Clock, Strand};
+use crate::core::delays::{Decider, Identity, Place};
 use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
 use crate::core::limit::{Limit, Memory};
@@ -26,6 +29,20 @@ const STACKS_PART: usize = 4;
 
 /// The memory used by a stack, with its entry in the table.
 const STACK_SIZE: usize = 64;
+
+/// How the threads wait.
+#[derive(Debug)]
+struct Delays {
+    seed: u64,
+    /// Writes each delay
+    trace: bool,
+}
+
+/// Without it, the threads never wait.
+static DELAYS: OnceLock<Delays> = OnceLock::new();
+
+/// The number of times that a thread waited.
+static WAITS: AtomicU64 = AtomicU64::new(0);
 
 /// A method with hooks.
 #[derive(Debug)]
@@ -115,6 +132,8 @@ pub(crate) struct Detector {
     used_collections: HashSet<usize>,
     /// The channels of each `SafeSocketHandle`. Some systems forget them before the last data is received
     sockets: HashMap<usize, Channels>,
+    /// Who will run each object that was given to another thread, and how many times it ran
+    given: HashMap<Sync, (Identity, u64)>,
     /// The number of each type that has something static
     types: HashMap<String, u32>,
     /// The last release of each object, when the orders are traced
@@ -248,6 +267,14 @@ impl Detector {
         .number("offset", info.offset)
     }
 
+    /// Identifies a place in all the executions. The number of a site depends on the order of the modules.
+    fn place(&self, site: Site) -> Place {
+        match (self.method(site), self.site(site)) {
+            (Some(method), Some(site)) => place(&method.module, method.token, site.offset),
+            _ => Place(0),
+        }
+    }
+
     fn describe_access(&self, access: &PastAccess) -> Object {
         let mut sites = self.stacks.sites(access.stack);
         let info = sites.first().and_then(|site| self.site(*site));
@@ -299,7 +326,11 @@ impl Detector {
             (&mut self.reported, "race")
         };
         if reported.insert((first.min(second), first.max(second))) {
-            log::write(&Object::new(kind).list(
+            let mut report = Object::new(kind);
+            if let Some(delays) = DELAYS.get() {
+                report = report.number("seed", delays.seed);
+            }
+            log::write(&report.list(
                 "accesses",
                 [self.describe_access(past), self.describe_access(current)],
             ));
@@ -412,6 +443,11 @@ impl Detector {
             .iter()
             .filter_map(|(socket, channels)| Some((moves.locate(*socket)?, *channels)))
             .collect();
+        self.given = self
+            .given
+            .iter()
+            .filter_map(|(item, given)| Some((item.relocate(&moves)?, *given)))
+            .collect();
         for held in &mut self.held {
             // The object exists as long as its method runs. Otherwise, the entry is only waiting to be removed
             held.lock = held.lock.relocate(&moves).unwrap_or(held.lock);
@@ -439,6 +475,7 @@ impl Detector {
             .count("blocks", self.history.block_count())
             .count("syncs", self.order.sync_count())
             .count("memory", memory::highest())
+            .number("waits", WAITS.load(Ordering::Relaxed))
     }
 }
 
@@ -468,6 +505,18 @@ struct Thread {
     unwinding: Option<u32>,
     /// The last method of a collection called by the checked code
     collection_call: Option<CollectionCall>,
+    /// What decides the delays of each work item. The first one is for the rest of the thread
+    deciders: Vec<Deciding>,
+}
+
+/// What decides the delays of a work item.
+#[derive(Debug)]
+struct Deciding {
+    /// The frame of the method that runs it
+    frame: usize,
+    /// Who was told to run it. It is the same for all the runs
+    given: Identity,
+    decider: Decider,
 }
 
 /// A call to a method of a collection, which can call others.
@@ -498,7 +547,50 @@ impl Thread {
             observed: None,
             unwinding: None,
             collection_call: None,
+            deciders: DELAYS
+                .get()
+                .map(|delays| Deciding {
+                    frame: usize::MAX,
+                    given: Identity::root(delays.seed),
+                    decider: Decider::new(Identity::root(delays.seed)),
+                })
+                .into_iter()
+                .collect(),
         }
+    }
+
+    /// What decides the delays of the work item that contains a frame.
+    fn decider(&mut self, frame: usize) -> Option<&mut Decider> {
+        self.discard_deciders(frame);
+        self.deciders.last_mut().map(|last| &mut last.decider)
+    }
+
+    fn discard_deciders(&mut self, frame: usize) {
+        while self.deciders.pop_if(|last| last.frame < frame).is_some() {}
+    }
+
+    /// Decides the delays of an object that starts to run.
+    fn start_deciding(&mut self, detector: &mut Detector, item: Sync, frame: usize) {
+        self.discard_deciders(frame.saturating_add(1));
+        let (Some(outer), Some(delays)) = (self.deciders.last(), DELAYS.get()) else {
+            return; // The threads don't wait
+        };
+        let root = Identity::root(delays.seed);
+        let (given, identity) = match detector.given.get_mut(&item) {
+            // The thread pool runs a task, which runs itself
+            Some((given, _)) if *given == outer.given => (*given, outer.decider.identity()),
+            // The callback of a timer runs several times
+            Some((given, runs)) => {
+                *runs = runs.saturating_add(1);
+                (*given, given.run(*runs))
+            }
+            None => (root, root),
+        };
+        self.deciders.push(Deciding {
+            frame,
+            given,
+            decider: Decider::new(identity),
+        });
     }
 
     /// Ends what a frame was running, when it returned to this one without saying so.
@@ -617,6 +709,20 @@ impl Thread {
         unordered
     }
 
+    /// Tells who will run an object.
+    fn give(&mut self, detector: &mut Detector, item: Sync, frame: usize, site: Site) {
+        let caller = self.frames.site_of_caller(frame);
+        if caller.is_none() && detector.given.contains_key(&item) {
+            return; // .NET only moves it between its own threads, which depends on the schedule
+        }
+
+        let caller = caller.map_or(Place(0), |caller| detector.place(caller));
+        if let Some(decider) = self.decider(frame) {
+            let identity = decider.give(caller, detector.place(site));
+            detector.given.insert(item, (identity, 0));
+        }
+    }
+
     fn strand(&mut self, detector: &mut Detector) -> Strand {
         if let Some(running) = self.running.last() {
             return running.strand;
@@ -646,18 +752,60 @@ impl Thread {
     }
 }
 
+fn current_thread(detector: &mut Detector) -> &'static RefCell<Thread> {
+    CURRENT.get().unwrap_or_else(|| {
+        let thread = Box::leak(Box::new(RefCell::new(Thread::new(detector))));
+        CURRENT.set(Some(thread));
+        thread
+    })
+}
+
 /// Runs an action with the state of the detector and of the current thread.
 fn with_thread(action: impl FnOnce(&mut Detector, &mut Thread)) {
     let mut detector = lock();
-    let thread = CURRENT.get().unwrap_or_else(|| {
-        let thread = Box::leak(Box::new(RefCell::new(Thread::new(&mut detector))));
-        CURRENT.set(Some(thread));
-        thread
-    });
+    let thread = current_thread(&mut detector);
     // It can't be borrowed already: an action never calls managed code
     if let Ok(mut thread) = thread.try_borrow_mut() {
         action(detector.within_limit(), &mut thread);
     }
+}
+
+/// Makes the threads wait for a short random time around their synchronization.
+pub(crate) fn delay(seed: u64, trace: bool) {
+    DELAYS.get_or_init(|| Delays { seed, trace });
+}
+
+/// The place of an instruction. The path of a module depends on where the program is installed.
+pub(crate) fn place(module: &str, token: u32, offset: u32) -> Place {
+    let file = module.rsplit(['/', '\\']).next().unwrap_or(module);
+    Place::new(file, token, offset)
+}
+
+/// Waits at a place, or not. A collection can run at the same time, so this must not use what follows the objects.
+pub(crate) fn wait(frame: usize, place: Place) {
+    if let Some(duration) = decide(frame, place) {
+        WAITS.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(duration);
+    }
+}
+
+fn decide(frame: usize, place: Place) -> Option<Duration> {
+    let thread = CURRENT.get().unwrap_or_else(|| current_thread(&mut lock()));
+    let mut thread = thread.try_borrow_mut().ok()?;
+    let decider = thread.decider(frame)?;
+    let duration = decider.decide(place)?;
+    if DELAYS.get().is_some_and(|delays| delays.trace) {
+        log::write(
+            &Object::new("delay")
+                .string("strand", &format!("{:016x}", decider.identity().number()))
+                .string("place", &format!("{:016x}", place.0))
+                .number(
+                    "microseconds",
+                    u64::try_from(duration.as_micros()).unwrap_or(0),
+                ),
+        );
+    }
+    Some(duration)
 }
 
 pub(crate) fn enter(frame: usize, site: Site) {
@@ -694,8 +842,6 @@ pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usi
     });
 }
 
-/// A reference was read. .NET guarantees that whoever finds a reference sees what was written to its object before the
-/// reference was stored, even if the threads are not ordered.
 /// A method of a collection starts. Without a kind, the collection is only created.
 pub(crate) fn use_collection(
     collection: usize,
@@ -750,6 +896,8 @@ pub(crate) fn use_collection(
     });
 }
 
+/// A reference was read. .NET guarantees that whoever finds a reference sees what was written to its object before the
+/// reference was stored, even if the threads are not ordered.
 pub(crate) fn read_reference(address: usize, object: Option<Target>, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         let value = thread.take_observed();
@@ -819,6 +967,9 @@ pub(crate) fn acquire_content(object: Target, frame: usize) {
 pub(crate) fn release(sync: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
+        if matches!(sync.kind, SyncKind::Handoff | SyncKind::Callbacks) {
+            thread.give(detector, sync, frame, site);
+        }
         if sync.address >= FIRST_VALID_ADDRESS && thread.follows(sync.kind) {
             let strand = thread.strand(detector);
             detector.release(strand, sync, site);
@@ -855,6 +1006,7 @@ pub(crate) fn start_work(item: Sync, frame: usize, site: Site) {
         }
         let strand = thread.start(detector, frame);
         detector.acquire(strand, item, site);
+        thread.start_deciding(detector, item, frame);
     });
 }
 
@@ -864,6 +1016,7 @@ pub(crate) fn end_work(frame: usize) {
         if let Some(ended) = thread.running.pop_if(|running| running.frame == frame) {
             thread.finish(detector, &ended);
         }
+        thread.discard_deciders(frame.saturating_add(1));
     });
 }
 
@@ -942,4 +1095,17 @@ pub(crate) fn finish_unwinding() {
             thread.frames.unwind(method);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_does_not_depend_on_the_folder_of_the_program() {
+        let expected = place("/app/App.dll", 1, 2);
+        assert_eq!(place("C:\\other\\App.dll", 1, 2), expected);
+        assert_eq!(place("App.dll", 1, 2), expected);
+        assert_ne!(place("/app/Library.dll", 1, 2), expected);
+    }
 }

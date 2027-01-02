@@ -61,11 +61,14 @@ internal sealed partial class Execution
     }
 
     /// <param name="library">The detector, or <see langword="null"/> to run without it</param>
-    public static async Task<Execution> StartAsync(string? library, Dictionary<string, string> variables, params string[] arguments)
+    public static Task<Execution> StartAsync(string? library, Dictionary<string, string> variables, params string[] arguments)
+        => StartProgramAsync(TargetsPath, library, variables, arguments);
+
+    public static async Task<Execution> StartProgramAsync(string path, string? library, Dictionary<string, string> variables, params string[] arguments)
     {
         var log = Path.Combine(Path.GetTempPath(), $"race-{Guid.NewGuid():N}.jsonl");
         var host = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet" ? Environment.ProcessPath! : "dotnet";
-        var start = new ProcessStartInfo(host, [TargetsPath, .. arguments])
+        var start = new ProcessStartInfo(host, [path, .. arguments])
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,

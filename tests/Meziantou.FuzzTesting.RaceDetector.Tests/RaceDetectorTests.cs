@@ -136,6 +136,19 @@ public sealed partial class RaceDetectorTests
         Assert.All(results, result => Assert.Empty(result.Races));
     }
 
+    /// <summary>The test framework has thousands of methods that were not written for these tests.</summary>
+    [Fact]
+    public async Task LargeProgram_Works()
+    {
+        var path = typeof(RaceDetectorTests).Assembly.Location;
+        var result = await Execution.StartProgramAsync(path, DetectorLibrary.GetPath(), variables: [], "--list-tests");
+
+        Assert.True(result.ExitCode == 0, $"Exit code {result.ExitCode}\n{result.Output}\n{result.Error}");
+        Assert.Contains(nameof(LargeProgram_Works), result.Output, StringComparison.Ordinal);
+        Assert.Empty(result.OfKind("error"));
+        Assert.Single(result.OfKind("end"));
+    }
+
     [Fact]
     public async Task Race_IsFound_WhenTheObjectMoves()
     {

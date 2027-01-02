@@ -2,12 +2,14 @@
 
 use std::rc::Rc;
 
+use super::collections::{self, Owner, Usage};
 use super::members::{Callee, Field, Owners, ValueKind};
 use super::runtime::{Condition, INTERLOCKED, Model, Share, Source, is_atomic_type};
 use super::{Error, ModuleRewriter, Role};
+use crate::core::history::AccessKind;
 use crate::core::stacks::Site;
-use crate::detector::{self, MethodInfo, SiteInfo};
-use crate::hooks::Hook;
+use crate::detector::{self, CollectionSite, MethodInfo, SiteInfo};
+use crate::hooks::{Hook, collection_usage};
 use crate::il::body::{Argument, Body, Edits, Instruction, Output};
 use crate::il::opcodes::{self as op, Opcode, VARIABLE};
 use crate::il::reader::IlError;
@@ -38,6 +40,8 @@ pub(super) struct Target {
     pub(super) is_synchronized: bool,
     pub(super) signature: MethodSig,
     pub(super) model: Option<Model>,
+    /// What the method does with a collection of .NET
+    pub(super) collection: Option<(Usage, Owner)>,
 }
 
 /// An access to check.
@@ -65,6 +69,11 @@ enum Origin {
     Shape(Shape),
 }
 
+/// The names of the fields contain the name of their type.
+fn is_owner_field(name: &str) -> bool {
+    name.rsplit('.').next().is_some_and(collections::is_owner)
+}
+
 pub(super) struct MethodRewriter<'a> {
     module: &'a mut ModuleRewriter,
     target: &'a Target,
@@ -76,6 +85,8 @@ pub(super) struct MethodRewriter<'a> {
     /// The index of the method in the detector, once it has a hook
     method: Option<u32>,
     edits: Edits,
+    /// What the next place has to do with a collection
+    next_site: CollectionSite,
 }
 
 impl<'a> MethodRewriter<'a> {
@@ -98,6 +109,7 @@ impl<'a> MethodRewriter<'a> {
             temporaries: Vec::new(),
             method: None,
             edits: Edits::default(),
+            next_site: CollectionSite::None,
         })
     }
 
@@ -116,6 +128,9 @@ impl<'a> MethodRewriter<'a> {
         }
         if let Some(model) = self.target.model {
             self.add_model_start(model)?;
+        }
+        if let Some((usage, owner)) = self.target.collection {
+            self.add_collection(usage, owner)?;
         }
 
         let mut start = 0;
@@ -280,6 +295,7 @@ impl<'a> MethodRewriter<'a> {
             offset,
             field: name,
             can_be_reference: kind != ValueKind::Other,
+            collection: std::mem::take(&mut self.next_site),
         });
         let [address, convert] = self.load_frame()?;
         Ok([address, convert, load_number(site)])
@@ -319,6 +335,50 @@ impl<'a> MethodRewriter<'a> {
     ) -> Result<impl Iterator<Item = Instruction> + use<>, Error> {
         let frame = self.load_frame()?;
         Ok(frame.into_iter().chain(self.call(hook)?))
+    }
+
+    /// Tells how the method uses its collection, when it starts.
+    fn add_collection(&mut self, usage: Usage, owner: Owner) -> Result<(), Error> {
+        let mut instructions = vec![Instruction::new(op::LDARG_0, Argument::None)];
+        if owner == Owner::Member {
+            // The instruction of the method already has the right token for a generic type
+            let Some(member) = self.find_owner() else {
+                return Ok(());
+            };
+            instructions.push(member);
+        }
+        instructions.push(load_number(collection_usage(match usage {
+            Usage::Create => None,
+            Usage::Read => Some(AccessKind::Read),
+            Usage::Write => Some(AccessKind::Write),
+        })));
+        self.next_site = CollectionSite::Member;
+        instructions.extend(self.place_hook(Hook::UseCollection, 0, None)?);
+        self.edits.start.extend(instructions);
+        Ok(())
+    }
+
+    /// The first instruction that gets the collection from a view.
+    fn find_owner(&mut self) -> Option<Instruction> {
+        let members = &mut self.module.members;
+        self.body
+            .instructions
+            .iter()
+            .find(|instruction| {
+                let Some(token) = instruction.token() else {
+                    return false;
+                };
+                match instruction.code {
+                    op::LDFLD => members
+                        .field(token)
+                        .is_ok_and(|field| is_owner_field(&field.name)),
+                    op::CALL => members
+                        .callee(token)
+                        .is_ok_and(|callee| collections::is_owner(&callee.name)),
+                    _ => false,
+                }
+            })
+            .cloned()
     }
 
     fn add_entry(&mut self, hook: Hook) -> Result<(), Error> {
@@ -422,6 +482,15 @@ impl<'a> MethodRewriter<'a> {
             _ => false,
         };
         if !is_pair {
+            let is_user = instruction.token().is_some_and(|token| {
+                self.module
+                    .members
+                    .callee(token)
+                    .is_ok_and(|callee| collections::is_used_through(&callee.type_name))
+            });
+            if is_user {
+                self.next_site = CollectionSite::Caller;
+            }
             let instructions = self.place_hook(Hook::Visit, instruction.offset, None)?;
             self.edits.before(start, instructions);
         }

@@ -34,7 +34,7 @@ pub(crate) struct Field {
 /// A method, as seen by the instruction that calls it.
 #[derive(Debug)]
 pub(crate) struct Callee {
-    /// The full name of the type, or an empty string for an array or a generic type
+    /// The full name of the type, or an empty string for an array
     pub(crate) type_name: String,
     pub(crate) name: String,
     pub(crate) signature: MethodSig,
@@ -265,6 +265,9 @@ impl Members {
         } else {
             None
         };
+        let parent = instance
+            .as_ref()
+            .map_or(member.parent, |instance| instance.definition);
         let types = instance.map_or_else(Vec::new, |instance| instance.arguments);
         let mut signature = MethodSig::read(&member.signature)?;
         if !types.is_empty() || !arguments.is_empty() {
@@ -275,7 +278,7 @@ impl Members {
         }
 
         Ok(Callee {
-            type_name: self.metadata.type_name(member.parent).unwrap_or_default(),
+            type_name: self.metadata.type_name(parent).unwrap_or_default(),
             name: member.name,
             signature,
         })

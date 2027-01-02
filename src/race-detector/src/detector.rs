@@ -52,6 +52,18 @@ pub(crate) struct SiteInfo {
     pub(crate) field: Option<String>,
     /// Whether the value accessed can be a reference to an object
     pub(crate) can_be_reference: bool,
+    pub(crate) collection: CollectionSite,
+}
+
+/// What a place has to do with a collection of .NET.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CollectionSite {
+    #[default]
+    None,
+    /// The checked code calls a method of a collection
+    Caller,
+    /// The start of a method of a collection, which is not a part of the stacks in the reports
+    Member,
 }
 
 #[derive(Debug, Default)]
@@ -90,6 +102,8 @@ pub(crate) struct Detector {
     moves: Moves,
     /// The locks of the synchronized methods that are running
     held: Vec<Held>,
+    /// The collections of .NET that the checked code uses. The other ones belong to .NET
+    used_collections: HashSet<usize>,
     /// The number of each type that has something static
     types: HashMap<String, u32>,
     /// The last release of each object, when the orders are traced
@@ -144,13 +158,16 @@ impl Detector {
         self.site(site).map_or(u32::MAX, |site| site.method)
     }
 
+    fn method(&self, site: Site) -> Option<&MethodInfo> {
+        self.methods
+            .get(usize::try_from(self.site(site)?.method).ok()?)
+    }
+
     fn describe_site(&self, site: Site) -> Object {
         let Some(info) = self.site(site) else {
             return Object::default();
         };
-        let method = usize::try_from(info.method)
-            .ok()
-            .and_then(|index| self.methods.get(index));
+        let method = self.method(site);
         let object = Object::default();
         match method {
             Some(method) => object
@@ -163,12 +180,16 @@ impl Detector {
     }
 
     fn describe_access(&self, access: &PastAccess) -> Object {
-        let sites = self.stacks.sites(access.stack);
-        let field = sites
-            .first()
-            .and_then(|site| self.site(*site))
-            .and_then(|site| site.field.as_deref())
-            .unwrap_or_default();
+        let mut sites = self.stacks.sites(access.stack);
+        let info = sites.first().and_then(|site| self.site(*site));
+        let field = if info.is_some_and(|site| site.collection == CollectionSite::Member) {
+            // The report starts at the code that called the collection
+            let method = self.method(sites.remove(0));
+            method.map(|method| method.name.as_str())
+        } else {
+            info.and_then(|site| site.field.as_deref())
+        }
+        .unwrap_or_default();
         Object::default()
             .string(
                 "operation",
@@ -189,8 +210,11 @@ impl Detector {
     fn innermost_site(&self, stack: StackId) -> Site {
         self.stacks
             .sites(stack)
-            .first()
-            .copied()
+            .into_iter()
+            .find(|site| {
+                self.site(*site)
+                    .is_none_or(|site| site.collection != CollectionSite::Member)
+            })
             .unwrap_or(Site(u32::MAX))
     }
 
@@ -309,6 +333,11 @@ impl Detector {
         // An order is always needed: losing it would give false races
         self.order.relocate(&moves);
         self.published.relocate(&moves);
+        self.used_collections = self
+            .used_collections
+            .iter()
+            .filter_map(|collection| moves.locate(*collection))
+            .collect();
         for held in &mut self.held {
             // The object exists as long as its method runs. Otherwise, the entry is only waiting to be removed
             held.lock = held.lock.relocate(&moves).unwrap_or(held.lock);
@@ -362,6 +391,18 @@ struct Thread {
     observed: Option<Observed>,
     /// The method that an exception is leaving
     unwinding: Option<u32>,
+    /// The last method of a collection called by the checked code
+    collection_call: Option<CollectionCall>,
+}
+
+/// A call to a method of a collection, which can call others.
+#[derive(Clone, Copy, Debug)]
+struct CollectionCall {
+    caller: StackId,
+    collection: usize,
+    frame: usize,
+    kind: AccessKind,
+    site: Site,
 }
 
 thread_local! {
@@ -381,6 +422,7 @@ impl Thread {
             stack_orders: Vec::new(),
             observed: None,
             unwinding: None,
+            collection_call: None,
         }
     }
 
@@ -453,6 +495,18 @@ impl Thread {
             return Vec::new();
         }
 
+        self.record(detector, address, value, kind, stack)
+    }
+
+    /// Checks an access made by the innermost work item.
+    fn record(
+        &mut self,
+        detector: &mut Detector,
+        address: usize,
+        value: Observed,
+        kind: AccessKind,
+        stack: StackId,
+    ) -> Vec<PastAccess> {
         detector.counters.accesses = detector.counters.accesses.saturating_add(1);
         let strand = self.strand(detector);
         let access = Access {
@@ -567,6 +621,60 @@ pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usi
 
 /// A reference was read. .NET guarantees that whoever finds a reference sees what was written to its object before the
 /// reference was stored, even if the threads are not ordered.
+/// A method of a collection starts. Without a kind, the collection is only created.
+pub(crate) fn use_collection(
+    collection: usize,
+    kind: Option<AccessKind>,
+    frame: usize,
+    site: Site,
+) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        if collection < FIRST_VALID_ADDRESS || thread.is_in_service() {
+            return;
+        }
+
+        let Some((caller, call)) = thread.frames.caller_of(&mut detector.stacks, frame) else {
+            return; // Only .NET is responsible
+        };
+        let is_called = detector
+            .site(call)
+            .is_some_and(|call| call.collection == CollectionSite::Caller);
+        if is_called {
+            detector.used_collections.insert(collection);
+        }
+        if let Some(kind) = kind
+            && (is_called || detector.used_collections.contains(&collection))
+        {
+            // The reports give the method that the checked code called, and not the ones that it uses
+            let call = match thread.collection_call {
+                Some(call)
+                    if call.caller == caller
+                        && call.collection == collection
+                        && frame < call.frame
+                        && (call.kind == kind || call.kind == AccessKind::Write) =>
+                {
+                    call
+                }
+                _ => CollectionCall {
+                    caller,
+                    collection,
+                    frame,
+                    kind,
+                    site,
+                },
+            };
+            thread.collection_call = Some(call);
+            let stack = detector.stacks.add(Some(caller), call.site);
+            let whole = Observed {
+                size: size_of::<usize>(),
+                is_reference: false,
+            };
+            thread.record(detector, collection, whole, kind, stack);
+        }
+    });
+}
+
 pub(crate) fn read_reference(address: usize, object: Option<Target>, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         let value = thread.take_observed();

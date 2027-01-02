@@ -186,6 +186,20 @@ The sixth part tests the other types of .NET that order threads (O7): 35 correct
 - **Asynchronous streams on .NET 10:** `ManualResetValueTaskSourceCore.OnCompleted` reads a field without an atomic operation when the result is already there. This gave a false race in half of the runs. The ordinary reads of this method are now followed like volatile reads.
 - **Waiting for a task in the thread pool:** the thread looks for the task in its queue, moves its other tasks to the shared queue, and counts what it ran. All the threads of the pool use these, so `Parallel.For` hid a race in about one run of ten. These three methods are now ignored, and the race was found in 400 of 400 runs.
 
+The seventh part checks the ordinary collections of .NET (C3) and `StringBuilder`.
+
+- **The whole collection:** each public method tells that it reads or changes its collection, when it starts. So changing two different elements of a `List<T>` from two threads is a race, as the documentation of .NET doesn't allow it. The fields of the collections are not checked.
+- **Every way to use them:** the methods themselves are changed, and not the calls. So `foreach`, LINQ, the interfaces, the keys of a dictionary, `CollectionsMarshal` and the classes that inherit from a collection are covered.
+- **The report** starts at the code that called .NET, and names the method that it called, such as `System.Collections.Generic.List`1.Add`.
+- **Only the collections of the program:** a collection is checked once the checked code creates it or calls it. .NET also shares collections between its own work items, in ways that are correct but not followed. Without this rule, a correct program that uses HTTP, JSON and exceptions had 3 or 4 false races. With it, there were none.
+- **Cost:** no difference could be measured for the tests of xunit. A program that only creates collections used about 10% more processor time.
+
+These uses are not found:
+
+- **A collection inside another type of .NET**, such as the list of a `JsonArray`.
+- **`Hashtable`**, which allows one thread to change it while others read.
+- **A part of a `SortedSet<T>`** given by `GetViewBetween` is not linked to its set.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The other causes of **false races** are described above. The tests above found one more:
@@ -195,6 +209,6 @@ These are rules of the specification, for the next milestones. The other causes 
 These only miss races:
 
 - An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
-- The collections of .NET (C3) are not checked, and the checked code can't be selected (C2).
+- The checked code can't be selected (C2).
 - The memory used by the history is not limited.
 - Deadlocks, `dotnet fuzz race`, and the packages.

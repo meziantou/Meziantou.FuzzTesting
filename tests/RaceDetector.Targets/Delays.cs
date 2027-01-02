@@ -139,17 +139,18 @@ internal static class Delays
         timer = new Timer(
             _ =>
             {
-                if (Interlocked.Increment(ref callbacks) == 2)
+                // The second callback can't start before the end of the first one: on a slow machine, either of them could be the last
+                Use();
+                if (Interlocked.Increment(ref callbacks) == 1)
                 {
-                    timer.Change(Timeout.Infinite, Timeout.Infinite);
+                    timer.Change(dueTime: 1, Timeout.Infinite);
                 }
 
-                Use();
                 finished.Signal();
             },
             state: null,
             dueTime: 250,
-            period: 250);
+            Timeout.Infinite);
         garbage = null;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
 

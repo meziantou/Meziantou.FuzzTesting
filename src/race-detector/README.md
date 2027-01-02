@@ -39,6 +39,7 @@ sh src/race-detector/test-linux.sh musl src/race-detector/target/musl
 | `MEZIANTOU_RACE_LOG` | The file that receives the reports, one JSON object per line. With an existing folder, each process creates its own file in it |
 | `MEZIANTOU_RACE_MODE` | `race` (default), or `probe`: only check that the detector works |
 | `MEZIANTOU_RACE_INCLUDE`, `MEZIANTOU_RACE_EXCLUDE` | The assemblies to check in addition to the code of the user, and those not to check: patterns separated by semicolons |
+| `MEZIANTOU_RACE_DEADLOCKS` | `0` only looks for races |
 | `MEZIANTOU_RACE_MEMORY` | The memory that the detector can use, in megabytes (1024 by default) |
 | `MEZIANTOU_RACE_DELAY` | `1` makes the threads wait for a short random time around their synchronization, to find more races |
 | `MEZIANTOU_RACE_SEED` | The number that decides the delays. It is in each report |

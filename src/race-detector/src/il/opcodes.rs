@@ -101,6 +101,7 @@ pub(crate) const ADD: u16 = 0x58;
 pub(crate) const LEAVE: u16 = 0xdd;
 pub(crate) const LEAVE_S: u16 = 0xde;
 pub(crate) const STIND_I: u16 = 0xdf;
+pub(crate) const CONV_I4: u16 = 0x69;
 pub(crate) const CONV_U: u16 = 0xe0;
 pub(crate) const LDFTN: u16 = 0xfe06;
 pub(crate) const LDVIRTFTN: u16 = 0xfe07;

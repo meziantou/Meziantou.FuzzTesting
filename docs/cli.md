@@ -195,7 +195,10 @@ The file of a race (`race-*`, see [`race`](#race)) runs under the race detector 
 
 ## `race`
 
-Finds data races: two threads that use the same memory without synchronization, when one of them writes. The other commands only see them when the result is wrong, which is rare.
+Finds two kinds of bugs that the other commands only see by chance:
+
+- **Data races**: two threads use the same memory without synchronization, and one of them writes.
+- **Deadlocks**: threads take the same locks in different orders, so they can block each other.
 
 ```shell
 dotnet fuzz race -t ParseHeader                                        # the corpus, the regressions and the seeds of the target
@@ -216,10 +219,29 @@ Hash: 39f9bc4cbbae6c0a
 Input: .fuzz/ParserFuzzTargets.ParseHeader/corpus/0a1b2c (5 bytes)
 Saved: .fuzz/ParserFuzzTargets.ParseHeader/crashes/race-39f9bc4cbbae6c0a
 
-1 race(s), 0 publication(s)
+1 race(s), 0 publication(s), 0 deadlock(s)
 ```
 
 The two accesses don't have to happen at the same time: the race is found when nothing orders them. So one run is often enough, and a correct program stays silent even when it is slow.
+
+It is the same for a deadlock. The threads don't have to block each other, each one only has to run:
+
+```
+==possible deadlock== MyBank.Account.Gate
+These threads take the same locks in different orders: they can block each other.
+Thread 4 holds lock 0 (MyBank.Account.Gate)
+   at MyBank.Bank.Transfer in /src/MyBank/Bank.cs:line 12
+  and requests lock 1 (MyBank.Account.Gate)
+   at MyBank.Bank.Transfer in /src/MyBank/Bank.cs:line 14
+Thread 6 holds lock 1 (MyBank.Account.Gate)
+   at MyBank.Bank.Transfer in /src/MyBank/Bank.cs:line 12
+  and requests lock 0 (MyBank.Account.Gate)
+   at MyBank.Bank.Transfer in /src/MyBank/Bank.cs:line 14
+```
+
+The same thread can be there twice: these are two tasks that ran one after the other on it, but that could run at the same time.
+
+When threads really block each other, the report says `==deadlock==`. This includes a thread that waits for a task or for another thread (`Wait`, `Result`, `Join`) while it holds a lock that this one needs.
 
 | Option | Description |
 | --- | --- |
@@ -227,16 +249,20 @@ The two accesses don't have to happen at the same time: the race is found when n
 | `--delay` | Make the threads wait for a short random time around their synchronization, to show the races that an unrelated lock usually hides. Slower. |
 | `--seed` | The seed of the delays, with `--delay`. Default: random. It is in each report. The same seed gives the same delays, not always the same schedule. |
 | `--include`, `--exclude` | The assemblies to check, as for `run`: by default, the projects and their direct references. The other ones are still followed, so their locks count. |
-| `--suppress` | A file with the races to hide. Each line is the name of a method, a field or a collection (`*` is a wildcard, `#` starts a comment). The output says how many races were hidden. |
+| `--suppress` | A file with the reports to hide. Each line is the name of a method, a field, a collection or a lock (`*` is a wildcard, `#` starts a comment). The output says how many were hidden. |
+| `--no-deadlocks` | Only look for races. |
 | `--publication` | Exit with 1 for a `publication` too. |
 | `--detector-memory` | What the detector can use in each process before it forgets the oldest accesses. Default: 1GB. A warning says when it happens, as races may then be missed. |
 | `--output`, `-o` | The directory of the corpus and crashes, as for `run`. |
 
 - **A race is saved in the crash directory**: `race-<hash>` is the smallest input that showed it, and `race-<hash>.txt` the report. The hash depends on the methods and on the fields, not on the lines, so it is the same after an unrelated change. Check the fix with [`repro`](#repro). `minimize` doesn't work on it.
+- **A deadlock is saved in the same way**, as `deadlock-<hash>`.
+- **The locks that count** are `lock`, `Monitor`, `Lock`, synchronized methods, `Mutex`, the write and upgradeable locks of `ReaderWriterLockSlim`, and the semaphores with an initial count of 1 that are released by the thread that took them. A lock requested with a time limit, or with `SemaphoreSlim.WaitAsync`, is not reported.
+- **A command whose threads are blocked** is stopped after 30 seconds, as it may never end.
 - **A race between two inputs** happens when the work that an input left running uses the same memory as a later one. The report names both.
 - **A `publication`** is an object given to another thread through an ordinary field. .NET guarantees that its fields are visible, so it is often harmless: it is printed, but not saved.
 - **The limits** apply to the target, not to the detector: its memory is added to `--memory-limit`, and the timeouts are multiplied by 10. The crashes and the timeouts of the target are saved, as `run` does.
-- **Exit codes**: 0 when nothing is found, 1 for a race or a crash, 2 for an error. With `-- <command>`, when nothing is found, it is the exit code of the command.
+- **Exit codes**: 0 when nothing is found, 1 for a race, a deadlock or a crash, 2 for an error. With `-- <command>`, when nothing is found, it is the exit code of the command.
 - **Requirements**: .NET 10 or 11, x64 or Arm64, and no other profiler. When the detector can't work, or when no assembly is checked, the command fails: it never says that there is no race in that case. Native AOT isn't supported.
 
 ## `promote`

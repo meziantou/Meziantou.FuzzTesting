@@ -8,6 +8,7 @@ pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod inputs;
 pub(crate) mod limit;
+pub(crate) mod locks;
 pub(crate) mod moves;
 pub(crate) mod order;
 pub(crate) mod published;

@@ -383,9 +383,10 @@ internal sealed class CliApplication
             },
             file,
             cancellationToken: cancellationToken);
+        var problem = Path.GetFileName(file).StartsWith("deadlock-", StringComparison.OrdinalIgnoreCase) ? "deadlock" : "race";
         _output.WriteLine(attempts is null
-            ? string.Create(CultureInfo.InvariantCulture, $"OK: {file} (the race was not seen again in {RaceRunner.ReproductionAttempts} attempts)")
-            : string.Create(CultureInfo.InvariantCulture, $"RACE: {file} (seen again after {attempts} attempt(s))"));
+            ? string.Create(CultureInfo.InvariantCulture, $"OK: {file} (the {problem} was not seen again in {RaceRunner.ReproductionAttempts} attempts)")
+            : string.Create(CultureInfo.InvariantCulture, $"{problem.ToUpperInvariant()}: {file} (seen again after {attempts} attempt(s))"));
         return attempts is not null;
     }
 
@@ -396,10 +397,11 @@ internal sealed class CliApplication
         var repeat = new Option<int>("--repeat") { Description = "Number of times each input runs.", DefaultValueFactory = _ => 1 };
         var delay = new Option<bool>("--delay") { Description = "Make the threads wait for a short random time around their synchronization, to show rare races (slower)." };
         var seed = new Option<ulong?>("--seed") { Description = "Seed of the delays (with --delay). It is in each report." };
-        var suppress = new Option<string[]>("--suppress") { Description = "Files with the methods, fields and collections whose races are hidden: one per line, * is a wildcard, # starts a comment." };
+        var suppress = new Option<string[]>("--suppress") { Description = "Files with the methods, fields, collections and locks whose reports are hidden: one per line, * is a wildcard, # starts a comment." };
+        var noDeadlocks = new Option<bool>("--no-deadlocks") { Description = "Only look for races, and not for threads that block each other." };
         var publication = new Option<bool>("--publication") { Description = "Exit with 1 when an object is shared with another thread without synchronization, even if nothing else is wrong." };
         var detectorMemory = new Option<int?>("--detector-memory") { Description = "Memory that the detector can use in each process before it forgets the oldest accesses (default: 1GB).", CustomParser = ValueParsers.ParseSizeMB };
-        var command = new Command("race", "Find data races while inputs, or any command that starts .NET, run.");
+        var command = new Command("race", "Find data races and deadlocks while inputs, or any command that starts .NET, run.");
         AddTargetSourceOptions(command);
         command.Options.Add(_target);
         command.Options.Add(output);
@@ -409,6 +411,7 @@ internal sealed class CliApplication
         command.Options.Add(_include);
         command.Options.Add(_exclude);
         command.Options.Add(suppress);
+        command.Options.Add(noDeadlocks);
         command.Options.Add(publication);
         command.Options.Add(detectorMemory);
         AddLimitOptions(command);
@@ -438,6 +441,7 @@ internal sealed class CliApplication
             {
                 Delay = parseResult.GetValue(delay),
                 Seed = parseResult.GetValue(seed),
+                Deadlocks = !parseResult.GetValue(noDeadlocks),
                 MemoryLimitMB = parseResult.GetValue(detectorMemory) ?? RaceDetectorOptions.DefaultMemoryLimitMB,
             };
             foreach (var value in parseResult.GetValue(_include) ?? [])

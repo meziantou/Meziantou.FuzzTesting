@@ -18,6 +18,8 @@ const EXCLUDE: &str = "MEZIANTOU_RACE_EXCLUDE";
 const DELAY: &str = "MEZIANTOU_RACE_DELAY";
 /// The number that decides the delays
 const SEED: &str = "MEZIANTOU_RACE_SEED";
+/// Whether the order of the locks is followed
+const DEADLOCKS: &str = "MEZIANTOU_RACE_DEADLOCKS";
 /// In megabytes
 pub(crate) const MEMORY: &str = "MEZIANTOU_RACE_MEMORY";
 
@@ -61,6 +63,8 @@ pub(crate) struct Settings {
     pub(crate) memory: usize,
     /// Which assemblies are checked
     pub(crate) patterns: Patterns,
+    /// Whether the deadlocks are reported
+    pub(crate) deadlocks: bool,
     /// Whether the threads wait around the synchronization
     pub(crate) delay: bool,
     /// What decides the delays. Without it, each execution has different ones
@@ -122,6 +126,7 @@ impl Settings {
                 include: patterns(INCLUDE),
                 exclude: patterns(EXCLUDE),
             },
+            deadlocks: option(DEADLOCKS, &["1", "0"])? == 0,
             delay: option(DELAY, &["0", "1"])? == 1,
             seed: variable(SEED)
                 .map(|value| {

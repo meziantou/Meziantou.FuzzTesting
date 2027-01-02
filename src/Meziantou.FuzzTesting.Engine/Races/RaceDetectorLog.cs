@@ -116,6 +116,14 @@ internal sealed class RaceDetectorLog(string path, RaceSymbols symbols)
                 AddRace(RaceReportKind.Publication, line, occurrences);
                 break;
 
+            case "possible-deadlock":
+                AddDeadlock(RaceReportKind.PossibleDeadlock, line, occurrences);
+                break;
+
+            case "deadlock":
+                AddDeadlock(RaceReportKind.Deadlock, line, occurrences);
+                break;
+
             case "again":
                 if (_races.TryGetValue(line.GetProperty("report").GetInt32(), out var again))
                 {
@@ -135,12 +143,33 @@ internal sealed class RaceDetectorLog(string path, RaceSymbols symbols)
     }
 
     private void AddRace(RaceReportKind kind, JsonElement line, List<RaceOccurrence> occurrences)
+        => Add(new RaceReport(kind, [.. line.GetProperty("accesses").EnumerateArray().Select(ReadAccess)], GetSeed(line)), line, occurrences);
+
+    private void AddDeadlock(RaceReportKind kind, JsonElement line, List<RaceOccurrence> occurrences)
+        => Add(new RaceReport(kind, [.. line.GetProperty("sides").EnumerateArray().Select(ReadSide)], GetSeed(line)), line, occurrences);
+
+    private void Add(RaceReport report, JsonElement line, List<RaceOccurrence> occurrences)
     {
-        var accesses = line.GetProperty("accesses").EnumerateArray().Select(ReadAccess).ToArray();
-        ulong? seed = line.TryGetProperty("seed", out var value) ? value.GetUInt64() : null;
-        var race = new LoggedRace(new RaceReport(kind, accesses, seed));
+        var race = new LoggedRace(report);
         _races[line.GetProperty("report").GetInt32()] = race;
-        occurrences.Add(new RaceOccurrence(race, [.. accesses.Select(access => access.Input).OfType<long>().Distinct()]));
+        occurrences.Add(new RaceOccurrence(race, [.. report.Inputs]));
+    }
+
+    private static ulong? GetSeed(JsonElement line) => line.TryGetProperty("seed", out var value) ? value.GetUInt64() : null;
+
+    private DeadlockSide ReadSide(JsonElement side) => new(
+        side.GetProperty("thread").GetInt32(),
+        GetInput(side),
+        ReadResource(side.GetProperty("holds")[0]),
+        ReadResource(side.GetProperty("requests")[0]));
+
+    private DeadlockResource ReadResource(JsonElement resource)
+    {
+        var name = GetString(resource, "name");
+        return new DeadlockResource(
+            resource.TryGetProperty("number", out var number) ? number.GetInt32() : null,
+            name.Length > 0 ? RaceNames.GetMember(name) : "",
+            [.. resource.GetProperty("stack").EnumerateArray().Select(ReadFrame)]);
     }
 
     private RaceAccess ReadAccess(JsonElement access) => new(

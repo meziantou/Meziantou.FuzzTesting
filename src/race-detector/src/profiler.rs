@@ -84,6 +84,9 @@ unsafe fn start(info: *mut c_void, settings: Settings) -> Result<(), String> {
         .map_err(|error| format!("the runtime refused the events: {error}"))?;
     detector::lock().limit_memory(settings.memory);
     rewriter::select(settings.patterns.clone());
+    if settings.deadlocks {
+        detector::lock().follow_locks();
+    }
     if settings.trace {
         detector::lock().trace_orders();
     }

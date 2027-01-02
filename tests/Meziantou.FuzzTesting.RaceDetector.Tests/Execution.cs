@@ -23,6 +23,15 @@ internal sealed record Race(IReadOnlyList<Access> Accesses)
     public override string ToString() => string.Join(" / ", Accesses.Select(access => $"{access.Operation} {access.Field} at {string.Join(" < ", access.Stack)}"));
 }
 
+/// <param name="Kind"><c>lock</c>, or <c>work</c> for a task or a thread</param>
+/// <param name="Number">The number of the lock in the report</param>
+internal sealed record LockUse(string Kind, int? Number, string Name, IReadOnlyList<Frame> Stack);
+
+internal sealed record DeadlockSide(int Thread, LockUse Holds, LockUse Requests);
+
+/// <summary>Threads that wait, or can wait, for each other.</summary>
+internal sealed record Deadlock(IReadOnlyList<DeadlockSide> Sides);
+
 /// <summary>The execution of a program of RaceDetector.Targets, in its own process.</summary>
 internal sealed partial class Execution
 {
@@ -41,12 +50,26 @@ internal sealed partial class Execution
     /// <summary>The references that were shared without any order, which is often harmless.</summary>
     public IReadOnlyList<Race> Publications => ReadRaces("publication");
 
+    public IReadOnlyList<Deadlock> PossibleDeadlocks => ReadDeadlocks("possible-deadlock");
+
+    public IReadOnlyList<Deadlock> Deadlocks => ReadDeadlocks("deadlock");
+
     /// <summary>What decided the delays.</summary>
     public ulong? Seed => Assert.Single(OfKind("ready")).TryGetProperty("seed", out var seed) ? seed.GetUInt64() : null;
 
     public IEnumerable<JsonElement> OfKind(string kind) => Log.Where(line => line.GetProperty("kind").GetString() == kind);
 
     private IReadOnlyList<Race> ReadRaces(string kind) => [.. OfKind(kind).Select(race => new Race([.. race.GetProperty("accesses").EnumerateArray().Select(ReadAccess)]))];
+
+    private IReadOnlyList<Deadlock> ReadDeadlocks(string kind) => [.. OfKind(kind).Select(deadlock => new Deadlock([.. deadlock.GetProperty("sides").EnumerateArray().Select(ReadSide)]))];
+
+    private static DeadlockSide ReadSide(JsonElement side) => new(side.GetProperty("thread").GetInt32(), ReadLockUse(side.GetProperty("holds")[0]), ReadLockUse(side.GetProperty("requests")[0]));
+
+    private static LockUse ReadLockUse(JsonElement use) => new(
+        use.GetProperty("kind").GetString()!,
+        use.TryGetProperty("number", out var number) ? number.GetInt32() : null,
+        use.TryGetProperty("name", out var name) ? name.GetString()! : "",
+        [.. use.GetProperty("stack").EnumerateArray().Select(ReadFrame)]);
 
     public static Task<Execution> RunAsync(params string[] arguments) => RunWithAsync(variables: [], arguments);
 
@@ -61,6 +84,12 @@ internal sealed partial class Execution
         Assert.Empty(result.OfKind("skipped"));
         Assert.Single(result.OfKind("ready"));
         Assert.Single(result.OfKind("end"));
+        if (arguments is not ["LockOrder" or "RacyLocks" or "BlockedLocks", ..])
+        {
+            Assert.Empty(result.PossibleDeadlocks);
+            Assert.Empty(result.Deadlocks);
+        }
+
         if (!variables.ContainsKey("MEZIANTOU_RACE_MEMORY"))
         {
             Assert.Empty(result.OfKind("warning"));

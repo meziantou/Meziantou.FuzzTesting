@@ -63,6 +63,11 @@ internal sealed class RaceDetectorSession : IDisposable
             environment[VariablePrefix + "EXCLUDE"] = string.Join(';', _options.Exclude);
         }
 
+        if (!_options.Deadlocks)
+        {
+            environment[VariablePrefix + "DEADLOCKS"] = "0";
+        }
+
         if (_options.Delay)
         {
             environment[VariablePrefix + "DELAY"] = "1";

@@ -6,6 +6,7 @@ use super::collections::{self, Owner, Usage};
 use super::members::{Callee, Field, Owners, ValueKind};
 use super::runtime::{
     self, ASYNC_HELPERS, Condition, INTERLOCKED, Model, Share, Source, Waits, is_atomic_type,
+    is_lock_type,
 };
 use super::{Error, ModuleRewriter};
 use crate::core::delays::Place;
@@ -101,6 +102,8 @@ pub(super) struct MethodRewriter<'a> {
     edits: Edits,
     /// What the next place has to do with a collection
     next_site: CollectionSite,
+    /// Whether the method calls one that takes a lock, once this is known
+    takes_locks: Option<bool>,
 }
 
 impl<'a> MethodRewriter<'a> {
@@ -124,6 +127,7 @@ impl<'a> MethodRewriter<'a> {
             method: None,
             edits: Edits::default(),
             next_site: CollectionSite::None,
+            takes_locks: None,
         })
     }
 
@@ -597,6 +601,18 @@ impl<'a> MethodRewriter<'a> {
         }
         self.add_thread_static(start, &field, instruction.offset)?;
         if field.is_ignored {
+            if matches!(instruction.code, op::LDFLD | op::LDSFLD)
+                && field.value.is_object()
+                && self.takes_locks()
+            {
+                // Most locks are in read-only fields, whose reads are not checked
+                let name = Some(field.name.clone());
+                let site = self.load_site(instruction.offset, name, ValueKind::Other)?;
+                let call = self.call(Hook::NameObject)?;
+                let keep_object = Instruction::new(op::DUP, Argument::None);
+                self.edits
+                    .after(index, std::iter::once(keep_object).chain(site).chain(call));
+            }
             return Ok(());
         }
 
@@ -668,6 +684,24 @@ impl<'a> MethodRewriter<'a> {
         instructions.extend(value.map(|value| Instruction::new(op::LDLOC, Argument::Short(value))));
         self.edits.before(start, instructions);
         Ok(())
+    }
+
+    /// Whether the method calls one that takes a lock.
+    fn takes_locks(&mut self) -> bool {
+        if let Some(takes_locks) = self.takes_locks {
+            return takes_locks;
+        }
+
+        let members = &mut self.module.members;
+        let takes_locks = self.body.instructions.iter().any(|instruction| {
+            matches!(instruction.code, op::CALL | op::CALLVIRT)
+                && instruction
+                    .token()
+                    .and_then(|token| members.callee(token).ok())
+                    .is_some_and(|callee| is_lock_type(&callee.type_name))
+        });
+        self.takes_locks = Some(takes_locks);
+        takes_locks
     }
 
     /// The read of a reference, or of what can be one. It is recorded after the instruction, as the hook needs the object
@@ -1278,14 +1312,97 @@ impl<'a> MethodRewriter<'a> {
         Ok(instructions)
     }
 
+    /// Loads the time limit of a method that waits, in milliseconds. It is negative when there is none.
+    fn load_time_limit(&self) -> Option<Vec<Instruction>> {
+        let signature = &self.target.signature;
+        let index = signature
+            .parameters
+            .iter()
+            .position(|parameter| parameter.is(I4) || parameter.is(I8))?;
+        let is_long = signature.parameters.get(index)?.is(I8);
+        let index = index.checked_add(usize::from(signature.has_this))?;
+        let mut instructions = vec![Instruction::new(
+            op::LDARG_S,
+            Argument::Byte(u8::try_from(index).ok()?),
+        )];
+        if is_long {
+            instructions.push(Instruction::new(op::CONV_I4, Argument::None));
+        }
+        Some(instructions)
+    }
+
+    /// Before a method waits for a lock, or for the end of something.
+    fn request(
+        &mut self,
+        hook: Hook,
+        source: Source,
+        condition: Condition,
+    ) -> Result<Vec<Instruction>, Error> {
+        let limit = match (self.load_time_limit(), condition) {
+            (Some(limit), _) => limit,
+            (None, Condition::Always) => vec![load_number(u32::MAX)],
+            // The method doesn't wait
+            (None, _) => return Ok(Vec::new()),
+        };
+        let mut instructions = self.load_source(source)?;
+        instructions.extend(limit);
+        instructions.extend(self.place_hook(hook, 0, None)?);
+        Ok(instructions)
+    }
+
+    /// At the start of a method that takes, releases or waits for something. `None` for the other methods.
+    fn start_wait(&mut self, model: Model) -> Result<Option<Vec<Instruction>>, Error> {
+        Ok(Some(match model {
+            Model::Acquire(source, condition) => {
+                self.request(Hook::LockRequest, source, condition)?
+            }
+            Model::RequestWriteLock(source) => {
+                self.request(Hook::WriteLockRequest, source, Condition::Result)?
+            }
+            Model::WaitHandle(source) => {
+                self.request(Hook::WaitHandleRequest, source, Condition::Result)?
+            }
+            Model::TakeSemaphore(source) => {
+                self.request(Hook::SemaphoreRequest, source, Condition::Result)?
+            }
+            Model::Join(source, condition) => self.request(Hook::Block, source, condition)?,
+            Model::Block(source) => self.request(Hook::Block, source, Condition::Result)?,
+            Model::Wait(source) => self.object_hook(Hook::MonitorSuspend, source)?,
+            Model::ReleaseSemaphore(source) => self.object_hook(Hook::SemaphoreRelease, source)?,
+            Model::Pulse(source) => self.object_hook(Hook::MonitorPulse, source)?,
+            Model::Release(source) => self.object_hook(Hook::LockRelease, source)?,
+            Model::ReleaseShared(source, share) => {
+                let hook = match share {
+                    Share::Read => Hook::ReadLockRelease,
+                    Share::Write => Hook::WriteLockRelease,
+                    Share::Upgradeable => Hook::UpgradeableLockRelease,
+                };
+                self.object_hook(hook, source)?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     fn add_model_start(&mut self, model: Model) -> Result<(), Error> {
         let instructions = match model {
             Model::Acquire(..)
-            | Model::AcquireShared(..)
+            | Model::RequestWriteLock(_)
+            | Model::WaitHandle(_)
+            | Model::TakeSemaphore(_)
             | Model::Join(..)
+            | Model::Block(_)
+            | Model::Wait(_)
+            | Model::ReleaseSemaphore(_)
+            | Model::Release(_)
+            | Model::ReleaseShared(..)
+            | Model::Pulse(_) => self.start_wait(model)?.unwrap_or_default(),
+            Model::AcquireShared(..)
+            | Model::CreateMutex
+            | Model::CreateNamedMutex
+            | Model::CreateSemaphore
+            | Model::CreateSlimSemaphore
             | Model::TakeContent(_)
             | Model::Stop(_)
-            | Model::WaitHandle(_)
             | Model::WaitHandles
             | Model::AcquireReads
             | Model::ReceiveData(..)
@@ -1330,17 +1447,6 @@ impl<'a> MethodRewriter<'a> {
                 instructions
             }
             Model::UseThreadData => self.place_hook(Hook::UseThreadData, 0, None)?.collect(),
-            Model::Release(source) | Model::Wait(source) => {
-                self.object_hook(Hook::LockRelease, source)?
-            }
-            Model::ReleaseShared(source, share) => {
-                let hook = match share {
-                    Share::Read => Hook::ReadLockRelease,
-                    Share::Write => Hook::WriteLockRelease,
-                    Share::Upgradeable => Hook::UpgradeableLockRelease,
-                };
-                self.object_hook(hook, source)?
-            }
             Model::Give(source) | Model::GiveToService(source) => {
                 self.object_hook(Hook::HandoffRelease, source)?
             }
@@ -1365,12 +1471,23 @@ impl<'a> MethodRewriter<'a> {
             }
         };
         self.edits.start.extend(instructions);
+        if matches!(model, Model::RunThread(_)) {
+            let instructions = self.object_hook(Hook::RunThread, Source::CurrentThread)?;
+            self.edits.start.extend(instructions);
+        }
         if model.is_service() && self.module.isolates_services() {
             let instructions = self.frame_hook(Hook::EnterService)?;
             self.edits.start.extend(instructions);
         }
 
         Ok(())
+    }
+
+    /// Describes the lock that a method created in `this`.
+    fn create_hook(&mut self, hook: Hook, value: Instruction) -> Result<Vec<Instruction>, Error> {
+        let mut instructions = vec![Instruction::new(op::LDARG_0, Argument::None), value];
+        instructions.extend(self.place_hook(hook, 0, None)?);
+        Ok(instructions)
     }
 
     fn add_model_end(&mut self, index: usize, model: Model) -> Result<(), Error> {
@@ -1391,11 +1508,22 @@ impl<'a> MethodRewriter<'a> {
                 };
                 self.conditional_hook(hook, source, condition)?
             }
-            Model::Wait(source) => {
-                self.conditional_hook(Hook::LockAcquire, source, Condition::Always)?
-            }
+            Model::Wait(source) => self.object_hook(Hook::MonitorResume, source)?,
             Model::Join(source, condition) => {
-                self.conditional_hook(Hook::HandoffAcquire, source, condition)?
+                let mut instructions =
+                    self.conditional_hook(Hook::HandoffAcquire, source, condition)?;
+                instructions.extend(self.frame_hook(Hook::Unblock)?);
+                instructions
+            }
+            Model::Block(_) => self.frame_hook(Hook::Unblock)?.collect(),
+            Model::TakeSemaphore(source) => {
+                self.conditional_hook(Hook::SemaphoreAcquire, source, Condition::Result)?
+            }
+            Model::CreateMutex => self.create_hook(Hook::MutexCreate, FIRST_ARGUMENT)?,
+            Model::CreateNamedMutex => self.create_hook(Hook::MutexCreate, load_number(0))?,
+            Model::CreateSemaphore => self.create_hook(Hook::SemaphoreCreate, FIRST_ARGUMENT)?,
+            Model::CreateSlimSemaphore => {
+                self.create_hook(Hook::SlimSemaphoreCreate, FIRST_ARGUMENT)?
             }
             Model::TakeContent(source) => self.object_hook(Hook::ContentAcquire, source)?,
             Model::RunThread(_) => self.object_hook(Hook::HandoffRelease, Source::CurrentThread)?,
@@ -1429,6 +1557,9 @@ impl<'a> MethodRewriter<'a> {
                 .collect(),
             Model::ReadFile(source) => self.object_hook(Hook::FileAcquire, path_of(source))?,
             Model::Release(_)
+            | Model::RequestWriteLock(_)
+            | Model::ReleaseSemaphore(_)
+            | Model::Pulse(_)
             | Model::Send(_)
             | Model::SendShared
             | Model::ReceiveSharedFirst
@@ -1586,6 +1717,9 @@ const fn path_of(source: Source) -> Source {
         source => source,
     }
 }
+
+/// Loads the first argument of an instance method.
+const FIRST_ARGUMENT: Instruction = Instruction::new(op::LDARG_S, Argument::Byte(1));
 
 const fn load_number(value: u32) -> Instruction {
     Instruction::new(op::LDC_I4, Argument::Int(value))

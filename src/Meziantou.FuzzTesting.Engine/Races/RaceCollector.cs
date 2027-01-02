@@ -5,7 +5,7 @@ namespace Meziantou.FuzzTesting.Engine.Races;
 /// <summary>What the race detector found.</summary>
 public sealed class RaceResult
 {
-    /// <summary>The races, and the publications.</summary>
+    /// <summary>The races, the deadlocks and the publications.</summary>
     public IReadOnlyList<RaceFinding> Findings { get; init; } = [];
 
     /// <summary>The number of findings hidden by the suppressions.</summary>
@@ -17,6 +17,7 @@ public sealed class RaceResult
     /// <summary>The exit code of the command, or <see langword="null"/> when a target ran.</summary>
     public int? CommandExitCode { get; init; }
 
+    /// <summary>Whether there is a race or a deadlock.</summary>
     public bool HasRaces => Findings.Any(finding => finding.Report.Kind != RaceReportKind.Publication);
 
     public bool HasPublications => Findings.Any(finding => finding.Report.Kind == RaceReportKind.Publication);
@@ -97,6 +98,7 @@ internal sealed class RaceCollector(RaceDetectorSession session, RaceSuppression
         }
 
         var races = Findings.Count(finding => finding.Report.Kind == RaceReportKind.Race);
-        log(string.Create(CultureInfo.InvariantCulture, $"{races} race(s), {Findings.Count - races} publication(s)") + (SuppressedCount > 0 ? string.Create(CultureInfo.InvariantCulture, $", {SuppressedCount} suppressed") : ""));
+        var publications = Findings.Count(finding => finding.Report.Kind == RaceReportKind.Publication);
+        log(string.Create(CultureInfo.InvariantCulture, $"{races} race(s), {publications} publication(s), {Findings.Count - races - publications} deadlock(s)") + (SuppressedCount > 0 ? string.Create(CultureInfo.InvariantCulture, $", {SuppressedCount} suppressed") : ""));
     }
 }

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace Meziantou.FuzzTesting.RaceDetector.Tests;
@@ -104,6 +105,12 @@ public sealed partial class RaceCommandTests : IDisposable
         Assert.Equal(Found, exitCode);
         Assert.Contains(CounterRace, output, StringComparison.Ordinal);
         Assert.Equal(2, _tool.SavedInputs.Count());
+        if (input == "overflow" && OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64 && output.Contains("The process exited with code 138", StringComparison.Ordinal))
+        {
+            // The stack can end inside the detector. .NET then doesn't say that it is an overflow, and the process gets a bus error
+            crash = "exit-";
+        }
+
         Assert.Single(_tool.SavedInputs, path => Path.GetFileName(path).StartsWith(crash, StringComparison.Ordinal));
         Assert.Single(_tool.SavedInputs, path => Path.GetFileName(path).StartsWith("race-", StringComparison.Ordinal));
     }

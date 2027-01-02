@@ -132,6 +132,7 @@ Two consequences:
 4. **T3 and T4:** there is no official image of .NET 10 on Alpine 3.21. CI tests the official images, and Alpine 3.21 with the files of .NET copied in it.
 5. **The pinned toolchain installs itself.** With `rust-toolchain.toml`, `cargo` in `src/race-detector` downloads Rust 1.100.1 through rustup if it is missing. The documentation for contributors should say so.
 6. **D2** should also exclude two requests that are ordered by something else than a lock, such as the end of a thread. Otherwise, correct programs that work in phases are reported.
+7. **C6 and the pass criteria contradict each other.** C6 always excludes `Meziantou.FuzzTesting.*`, but the detector must find the races of this repository, whose code has this name. Only the agent and the runtime assemblies, which run in the process of the target, must always be excluded. The other ones are excluded by default, and checked with `--include "Meziantou.FuzzTesting.*"`.
 
 ## Added since the prototype
 
@@ -308,6 +309,12 @@ The price of the second order, on macOS Arm64 with .NET 11 (median of 5 runs):
 | 5,000 tasks | 2,886 ms | 3,496 ms | 93 MB | 177 MB |
 | Many objects, without locks | 1,306 ms | 1,211 ms | 61 MB | 74 MB |
 | Two tasks that share a lock | 175 ms | 174 ms | 8 MB | 8 MB |
+
+The fourteenth part checks the pass criteria:
+
+- **Random programs:** `RandomPrograms.cs` writes programs made of random valid IL. Each batch of 500 must give the same output with and without the detector. 30,000 of them did. The optimizations of .NET 10 can move the check of a null reference after a call, so a few programs have two right results without the detector.
+- **The number of runs** of the specification needs `MEZIANTOU_RACE_RELEASE_TESTS=1`. The workflow `race-detector.yml` sets it when it is started by hand, on the eight platforms.
+- **The tests of this repository:** in the code of January 2027, before the accesses of the watchdog to the process of the agent had a lock, the detector finds 2 distinct races in `AgentProcessTests` and `FuzzerTests`, in 2 runs of 2. Both are real.
 
 ## What the prototype doesn't do
 

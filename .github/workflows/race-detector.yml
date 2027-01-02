@@ -2,7 +2,14 @@ name: Race detector
 
 # Builds the native library of the race detector for each platform, as an artifact: race-detector-<platform>.
 # It must be built and tested on each of them: see docs/race-detector-spec.md (T2).
+# Before a release, start it by hand: the tests then have as many runs as the pass criteria of the specification.
 on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: Also run the tests, with the number of runs that a release needs
+        type: boolean
+        default: true
   workflow_call:
     inputs:
       test:
@@ -17,6 +24,7 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  MEZIANTOU_RACE_RELEASE_TESTS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
 
 jobs:
   build:
@@ -34,7 +42,7 @@ jobs:
           - { platform: linux-musl-x64, target: x86_64-unknown-linux-musl, os: ubuntu-latest, file: libmeziantou_race_detector.so, libc: musl }
           - { platform: linux-musl-arm64, target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, file: libmeziantou_race_detector.so, libc: musl }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 120 || 30 }}
     env:
       OUTPUT: src/race-detector/target/${{ matrix.target }}/release
     steps:

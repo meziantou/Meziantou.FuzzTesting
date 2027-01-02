@@ -224,6 +224,8 @@ Saved: .fuzz/ParserFuzzTargets.ParseHeader/crashes/race-39f9bc4cbbae6c0a
 
 The two accesses don't have to happen at the same time: the race is found when nothing orders them. So one run is often enough, and a correct program stays silent even when it is slow.
 
+[Finding data races and deadlocks](race-detector.md) explains the reports, how to fix them, and the limitations.
+
 It is the same for a deadlock. The threads don't have to block each other, each one only has to run:
 
 ```

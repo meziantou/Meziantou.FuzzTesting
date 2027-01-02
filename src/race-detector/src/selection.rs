@@ -54,6 +54,8 @@ pub(crate) struct Selection {
     patterns: Patterns,
     /// The manifests of each folder that was seen. `None` when it has no manifest
     folders: HashMap<String, Option<Manifest>>,
+    /// The folder where .NET is installed. It also contains the SDK, whose manifests say that it is made of projects
+    runtime: Option<String>,
 }
 
 impl Selection {
@@ -61,6 +63,7 @@ impl Selection {
         Self {
             patterns,
             folders: HashMap::new(),
+            runtime: None,
         }
     }
 
@@ -90,8 +93,25 @@ impl Selection {
             || (excludes.is_empty() && self.origin(path, assembly) != Some(Origin::Dependency))
     }
 
+    /// Finds where .NET is installed, from the path of its first assembly. An application can also contain .NET.
+    pub(crate) fn find_runtime(&mut self, core: &str) {
+        self.runtime = core
+            .replace('\\', "/")
+            .rfind("/shared/Microsoft.NETCore.App/")
+            .and_then(|end| core.get(..=end))
+            .map(str::to_owned);
+    }
+
     /// Where an assembly comes from, or `None` when no manifest can say it.
     fn origin(&mut self, path: &str, assembly: &str) -> Option<Origin> {
+        if self
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| path.starts_with(runtime))
+        {
+            return Some(Origin::Dependency);
+        }
+
         let name = assembly.to_lowercase();
         // The assemblies of a file that contains the whole application have no folder
         let folder = path.rfind(['/', '\\']).and_then(|end| path.get(..end))?;
@@ -282,6 +302,37 @@ mod tests {
             ]
         );
         assert!(!checked(&mut selection(&["Sys*"], &[]), "/app").contains(&"System.Text.Json"));
+    }
+
+    #[test]
+    fn what_is_installed_with_dotnet_is_not_a_part_of_the_program() {
+        for (core, sdk, app) in [
+            (
+                "/usr/share/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Private.CoreLib.dll",
+                "/usr/share/dotnet/sdk/11.0.101/My.App.dll",
+                "/usr/share/dotnet-app/My.App.dll",
+            ),
+            (
+                "C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App\\11.0.1\\System.Private.CoreLib.dll",
+                "C:\\Program Files\\dotnet\\sdk\\11.0.101\\My.App.dll",
+                "C:\\Program Files\\App\\My.App.dll",
+            ),
+        ] {
+            let mut selection = selection(&[], &[]);
+            assert!(selection.is_checked(sdk, "My.App"));
+            selection.find_runtime(core);
+            assert!(!selection.is_checked(sdk, "My.App"), "{sdk}");
+            assert!(selection.is_checked(app, "My.App"), "{app}");
+        }
+        let mut selection = selection(&["My.App"], &[]);
+        selection.find_runtime("/app/System.Private.CoreLib.dll");
+        assert!(selection.is_checked("/app/My.App.dll", "My.App"));
+        selection
+            .find_runtime("/net/shared/Microsoft.NETCore.App/11.0.1/System.Private.CoreLib.dll");
+        assert!(
+            selection.is_checked("/net/sdk/11.0.101/My.App.dll", "My.App"),
+            "it is named"
+        );
     }
 
     #[test]

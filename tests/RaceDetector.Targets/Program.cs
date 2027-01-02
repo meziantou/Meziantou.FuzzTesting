@@ -31,6 +31,7 @@ return args.FirstOrDefault() switch
     "RacySelection" => Selection.Racy(option),
     "OrderedDelays" => Delays.Ordered(option),
     "RacyDelays" => Delays.Racy(),
+    "RacyInputs" => Inputs.Racy(option),
     "RacyContainerWrites" => Containers.TwoWrites(option),
     "RacyContainerRead" => Containers.ReadAfterWrite(option),
     "RacyContainerWriteAfterRead" => Containers.WriteAfterRead(option),

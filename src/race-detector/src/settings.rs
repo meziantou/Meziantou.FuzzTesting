@@ -4,7 +4,8 @@ use std::env;
 
 use crate::selection::Patterns;
 
-/// The file that receives the reports. The process that starts the program reads it.
+/// The file that receives the reports, or the folder that receives a file for each process. The process that starts the
+/// program reads it.
 const LOG: &str = "MEZIANTOU_RACE_LOG";
 const MODE: &str = "MEZIANTOU_RACE_MODE";
 const SYNC: &str = "MEZIANTOU_RACE_SYNC";

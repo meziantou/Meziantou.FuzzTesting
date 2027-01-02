@@ -142,10 +142,13 @@ const UNMANAGED_C: u8 = 0x01;
 pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Settings) {
     let assembly = assembly_name(&path);
     let role = Role::of(assembly);
-    let is_checked = SELECTION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .is_checked(&path, assembly);
+    let is_checked = {
+        let mut selection = SELECTION.lock().unwrap_or_else(PoisonError::into_inner);
+        if role == Role::Core {
+            selection.find_runtime(&path);
+        }
+        selection.is_checked(&path, assembly)
+    };
     if settings.mode == Mode::Probe && !is_checked {
         return;
     }

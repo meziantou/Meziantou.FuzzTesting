@@ -5,13 +5,25 @@
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
-/// Opens the file. Several processes can write to the same one.
+/// Opens the file. Each process has its own one when the path is a folder.
 pub(crate) fn open(path: &str) -> std::io::Result<()> {
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let path = Path::new(path);
+    let file = if path.is_dir() {
+        // The number of a process can be used again
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |time| time.as_nanos());
+        &path.join(format!("{time:020}-{}.jsonl", std::process::id()))
+    } else {
+        path
+    };
+    let file = OpenOptions::new().create(true).append(true).open(file)?;
     LOG.get_or_init(|| Mutex::new(file));
     Ok(())
 }
@@ -57,6 +69,14 @@ impl Object {
         result
     }
 
+    /// Adds nothing without a value.
+    pub(crate) fn optional_number(self, name: &str, value: Option<u64>) -> Self {
+        match value {
+            Some(value) => self.number(name, value),
+            None => self,
+        }
+    }
+
     pub(crate) fn count(self, name: &str, value: usize) -> Self {
         self.number(name, u64::try_from(value).unwrap_or(u64::MAX))
     }
@@ -99,11 +119,15 @@ mod tests {
             .number("offset", 7_u32)
             .list(
                 "stack",
-                [Object::default().count("x", 1), Object::default()],
+                [
+                    Object::default().count("x", 1),
+                    Object::default().optional_number("y", None),
+                    Object::default().optional_number("z", Some(2)),
+                ],
             );
         assert_eq!(
             object.text(),
-            r#"{"kind":"race","path":"C:\\a \"b\"\u000a","offset":7,"stack":[{"x":1},{}]}"#
+            r#"{"kind":"race","path":"C:\\a \"b\"\u000a","offset":7,"stack":[{"x":1},{},{"z":2}]}"#
         );
     }
 }

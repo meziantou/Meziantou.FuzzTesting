@@ -1,4 +1,6 @@
-//! Checks that the address received by a hook stays valid.
+//! What the process that starts the program asks to the detector: whether it works, and the input that it runs.
+
+use crate::detector;
 
 /// The version of the detector, returned by the probe.
 pub(crate) const VERSION: u32 = 1;
@@ -10,6 +12,19 @@ pub(crate) const VERSION: u32 = 1;
 )]
 pub(crate) fn check_address() -> usize {
     (check as *const ()).expose_provenance()
+}
+
+/// The address of the function that tells that the fuzzer runs another input.
+#[expect(
+    clippy::as_conversions,
+    reason = "there is no other way to get the address of a function"
+)]
+pub(crate) fn start_input_address() -> usize {
+    (start_input as *const ()).expose_provenance()
+}
+
+extern "C" fn start_input(frame: usize, input: u64) {
+    detector::start_input(frame, input);
 }
 
 /// Reads a value several times, and returns how many times it was not the expected one: the object moved, and the

@@ -3,4 +3,13 @@
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)..\agent\*" Link="agent\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
+
+  <!-- The race detector: only the library of the platform where the project runs, which is the one that builds it by default -->
+  <PropertyGroup>
+    <_FuzzRaceDetectorPlatform>$(RuntimeIdentifier)</_FuzzRaceDetectorPlatform>
+    <_FuzzRaceDetectorPlatform Condition="'$(_FuzzRaceDetectorPlatform)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</_FuzzRaceDetectorPlatform>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)..\race-detector\$(_FuzzRaceDetectorPlatform)\*" Link="race-detector\$(_FuzzRaceDetectorPlatform)\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
 </Project>

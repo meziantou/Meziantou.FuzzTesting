@@ -35,6 +35,40 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    The race detector: a native library for each platform, in the "race-detector/<platform>" folder of the output and of the package.
+    A release gives all of them, with a folder for each one in RaceDetectorLibraries (see .github/workflows/race-detector.yml).
+    Without it, only the library built on this machine is used, if there is one: building the solution doesn't need Rust.
+  -->
+  <PropertyGroup Condition="'$(RaceDetectorLibraries)' != ''">
+    <_RaceDetectorLibraries>$([MSBuild]::EnsureTrailingSlash('$(RaceDetectorLibraries)'))</_RaceDetectorLibraries>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RaceDetectorLibraries)' != ''">
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-win-x64/meziantou_race_detector.dll" Platform="win-x64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-win-arm64/meziantou_race_detector.dll" Platform="win-arm64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-osx-x64/libmeziantou_race_detector.dylib" Platform="osx-x64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-osx-arm64/libmeziantou_race_detector.dylib" Platform="osx-arm64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-linux-x64/libmeziantou_race_detector.so" Platform="linux-x64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-linux-arm64/libmeziantou_race_detector.so" Platform="linux-arm64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-linux-musl-x64/libmeziantou_race_detector.so" Platform="linux-musl-x64" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorLibraries)race-detector-linux-musl-arm64/libmeziantou_race_detector.so" Platform="linux-musl-arm64" />
+  </ItemGroup>
+  <PropertyGroup>
+    <_RaceDetectorBuild>$(MSBuildThisFileDirectory)..\race-detector\target\release\</_RaceDetectorBuild>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RaceDetectorLibraries)' == ''">
+    <_RaceDetectorLibrary Include="$(_RaceDetectorBuild)meziantou_race_detector.dll" Platform="$(NETCoreSdkPortableRuntimeIdentifier)" Condition="Exists('$(_RaceDetectorBuild)meziantou_race_detector.dll')" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorBuild)libmeziantou_race_detector.dylib" Platform="$(NETCoreSdkPortableRuntimeIdentifier)" Condition="Exists('$(_RaceDetectorBuild)libmeziantou_race_detector.dylib')" />
+    <_RaceDetectorLibrary Include="$(_RaceDetectorBuild)libmeziantou_race_detector.so" Platform="$(NETCoreSdkPortableRuntimeIdentifier)" Condition="Exists('$(_RaceDetectorBuild)libmeziantou_race_detector.so')" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="@(_RaceDetectorLibrary)" Link="race-detector\%(Platform)\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="race-detector/%(Platform)/" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="CheckRaceDetectorLibraries" BeforeTargets="BeforeBuild;_GetPackageFiles" Condition="'$(RaceDetectorLibraries)' != ''">
+    <Error Condition="!Exists('%(_RaceDetectorLibrary.FullPath)')" Text="The race detector for '%(_RaceDetectorLibrary.Platform)' is missing: '%(_RaceDetectorLibrary.FullPath)'." />
+  </Target>
+
   <!-- Package: the agent files in "agent/", and the targets that copy them to the output of the projects using the package -->
   <ItemGroup>
     <None Include="buildTransitive\*" Pack="true" PackagePath="build/;buildTransitive/" />

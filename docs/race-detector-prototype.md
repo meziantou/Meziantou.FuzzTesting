@@ -294,4 +294,4 @@ The twelfth part prepares the reports for `dotnet fuzz race`:
 These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:
 
 - An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
-- Deadlocks, and the packages.
+- Deadlocks.

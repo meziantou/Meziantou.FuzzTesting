@@ -2,11 +2,7 @@
 
 The native library that finds data races in .NET programs. It is a CLR profiler written in Rust, without any dependency. What it must do is in [race-detector-spec.md](../../docs/race-detector-spec.md), and how it works is in [race-detector-prototype.md](../../docs/race-detector-prototype.md).
 
-`dotnet fuzz race` uses it: see [the command-line reference](../../docs/cli.md#race). It is not in the packages yet, so the path of the library must be in `MEZIANTOU_RACE_LIBRARY`:
-
-```shell
-MEZIANTOU_RACE_LIBRARY=src/race-detector/target/release/libmeziantou_race_detector.so dotnet fuzz race -- dotnet test
-```
+`dotnet fuzz race` uses it: see [the command-line reference](../../docs/cli.md#race).
 
 ## Build and test
 
@@ -52,6 +48,12 @@ sh src/race-detector/test-linux.sh musl src/race-detector/target/musl
 The log starts with `ready` and finishes with `end`. Without `ready`, the detector was not active. Without `end`, the process was killed. `error` and `skipped` say what was not checked.
 
 A race is written once, with a number (`report`). Then, `again` gives the other inputs that showed it, and `count` how many times it was seen: at each power of two, and at the end. The inputs are known when the program calls `RaceDetectorProbe.StartInput(long)`, as the fuzzing agent does.
+
+## Packages
+
+`Meziantou.FuzzTesting.Engine` and the tool contain the library of the eight platforms, in `race-detector/<platform>`. The workflow [race-detector.yml](../../.github/workflows/race-detector.yml) builds them for each pull request and for each release, and `dotnet pack` takes them from the folder given in `RaceDetectorLibraries`. It fails when one of them is missing. A project that references the engine only gets the library of its `RuntimeIdentifier`, or of the machine that builds it.
+
+Without this property, the engine uses the library of `target/release`, if it was built before the solution. `MEZIANTOU_RACE_LIBRARY` gives the path of another one.
 
 ## Structure
 

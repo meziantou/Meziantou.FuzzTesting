@@ -1,0 +1,100 @@
+name: Race detector
+
+# Builds the native library of the race detector for each platform, as an artifact: race-detector-<platform>.
+# It must be built and tested on each of them: see docs/race-detector-spec.md (T2).
+on:
+  workflow_call:
+    inputs:
+      test:
+        description: Also run the tests. The release doesn't need them, as they run on each pull request.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win-x64, target: x86_64-pc-windows-msvc, os: windows-latest, file: meziantou_race_detector.dll }
+          - { platform: win-arm64, target: aarch64-pc-windows-msvc, os: windows-11-arm, file: meziantou_race_detector.dll }
+          - { platform: osx-arm64, target: aarch64-apple-darwin, os: macos-latest, file: libmeziantou_race_detector.dylib }
+          - { platform: osx-x64, target: x86_64-apple-darwin, os: macos-15-intel, file: libmeziantou_race_detector.dylib }
+          - { platform: linux-x64, target: x86_64-unknown-linux-gnu, os: ubuntu-latest, file: libmeziantou_race_detector.so, libc: glibc }
+          - { platform: linux-arm64, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, file: libmeziantou_race_detector.so, libc: glibc }
+          - { platform: linux-musl-x64, target: x86_64-unknown-linux-musl, os: ubuntu-latest, file: libmeziantou_race_detector.so, libc: musl }
+          - { platform: linux-musl-arm64, target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, file: libmeziantou_race_detector.so, libc: musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      OUTPUT: src/race-detector/target/${{ matrix.target }}/release
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v6.1.0
+        if: inputs.test
+        with:
+          global-json-file: global.json
+          dotnet-version: 10.0.x
+
+      - name: Build the tests
+        if: inputs.test
+        run: dotnet build tests/Meziantou.FuzzTesting.RaceDetector.Tests --configuration Release
+
+      - name: Install Rust
+        if: ${{ !matrix.libc }}
+        working-directory: src/race-detector
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      # Clippy only checks the code compiled for the target, so it runs for each of them
+      - name: Check the format
+        if: ${{ !matrix.libc && inputs.test }}
+        working-directory: src/race-detector
+        run: cargo fmt --check
+
+      - name: Clippy
+        if: ${{ !matrix.libc && inputs.test }}
+        working-directory: src/race-detector
+        run: cargo clippy --all-targets --locked --target ${{ matrix.target }}
+
+      - name: Unit tests
+        if: ${{ !matrix.libc && inputs.test }}
+        working-directory: src/race-detector
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build the library
+        if: ${{ !matrix.libc }}
+        working-directory: src/race-detector
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Test
+        if: ${{ !matrix.libc && inputs.test }}
+        env:
+          MEZIANTOU_RACE_TEST_LIBRARY: ${{ github.workspace }}/${{ env.OUTPUT }}/${{ matrix.file }}
+        run: dotnet test --project tests/Meziantou.FuzzTesting.RaceDetector.Tests --configuration Release --no-build
+
+      # The same steps, in containers: the library must load on old distributions, and on Alpine
+      - name: Build and test in containers
+        if: ${{ matrix.libc && inputs.test }}
+        run: sh src/race-detector/test-linux.sh ${{ matrix.libc }} "$OUTPUT"
+
+      - name: Build in a container
+        if: ${{ matrix.libc && !inputs.test }}
+        run: docker build --build-arg LIBC=${{ matrix.libc }} --target library --output "$OUTPUT" src/race-detector
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: race-detector-${{ matrix.platform }}
+          path: ${{ env.OUTPUT }}/${{ matrix.file }}
+          if-no-files-found: error

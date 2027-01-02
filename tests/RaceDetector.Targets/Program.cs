@@ -23,6 +23,8 @@ return args.FirstOrDefault() switch
     "OrderedTimers" => await Timers.Ordered(option),
     "OrderedSynchronization" => await Synchronization.Ordered(option),
     "RacySynchronization" => Synchronization.Racy(option),
+    "OrderedTransfers" => await Transfers.Ordered(option),
+    "RacyTransfers" => await Transfers.Racy(option),
     "RacyContainerWrites" => Containers.TwoWrites(option),
     "RacyContainerRead" => Containers.ReadAfterWrite(option),
     "RacyContainerWriteAfterRead" => Containers.WriteAfterRead(option),

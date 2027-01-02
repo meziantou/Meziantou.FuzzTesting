@@ -3,6 +3,7 @@
 //! The library is loaded by the runtime as a profiler. It adds calls to the methods of the program when their module
 //! loads, and reports two accesses to the same memory that nothing orders.
 
+mod channel;
 mod clr;
 mod core;
 mod detector;

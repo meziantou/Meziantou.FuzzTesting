@@ -394,6 +394,58 @@ public sealed partial class RaceDetectorTests
     }
 
     [Theory]
+    [InlineData("Socket")]
+    [InlineData("SocketOfIPv6")]
+    [InlineData("SocketReply")]
+    [InlineData("SocketWithBuffers")]
+    [InlineData("SocketAsync")]
+    [InlineData("SocketAsyncWithBuffers")]
+    [InlineData("NetworkStream")]
+    [InlineData("SendFile")]
+    [InlineData("Shutdown")]
+    [InlineData("Close")]
+    [InlineData("ReceiveAfterTheEnd")]
+    [InlineData("Collection")]
+    [InlineData("UnixSocket")]
+    [InlineData("Datagram")]
+    [InlineData("ConnectedDatagram")]
+    [InlineData("HttpClient")]
+    [InlineData("AnonymousPipe")]
+    [InlineData("NamedPipe")]
+    [InlineData("NamedPipeAsync")]
+    [InlineData("File")]
+    [InlineData("FileAsync")]
+    public async Task DataSentThroughTheSystem_OrdersTheThreads(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedTransfers", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("ChangeAfterSend")]
+    [InlineData("OtherDirection")]
+    [InlineData("TwoConnections")]
+    [InlineData("TwoRequests")]
+    [InlineData("SameLog")]
+    [InlineData("TwoFiles")]
+    public async Task DataSentThroughTheSystem_DoesNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacyTransfers", scenario);
+
+        Assert.NotEmpty(result.Races);
+    }
+
+    /// <summary>It depends on timing: .NET shares caches and locks between the requests, and they sometimes order the two requests.</summary>
+    [Fact]
+    public async Task RaceBetweenTwoHttpRequests_IsFound()
+    {
+        var results = await Execution.RunManyAsync(10, "RacyTransfers", "TwoHttpRequests");
+
+        Assert.Contains(results, result => result.Races.Count > 0);
+    }
+
+    [Theory]
     [InlineData("WriteUnderReadLock")]
     [InlineData("WriteUnderOldReadLock")]
     [InlineData("AfterWriteLock")]

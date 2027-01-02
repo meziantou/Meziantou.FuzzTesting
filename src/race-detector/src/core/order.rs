@@ -40,6 +40,8 @@ pub(crate) enum SyncKind {
     StaticConstructor,
     /// The lock of the static synchronized methods of a type, identified by the number of the type
     StaticLock,
+    /// The data sent through the system, identified by the number of the connection or of the file
+    Channel,
     /// What a thread keeps for itself between its work items, identified by the number of the thread
     ThreadData,
 }

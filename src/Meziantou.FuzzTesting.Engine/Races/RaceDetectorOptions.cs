@@ -14,6 +14,9 @@ public sealed class RaceDetectorOptions
     /// <summary>The seed of the delays. <see langword="null"/>: another one in each process.</summary>
     public ulong? Seed { get; init; }
 
+    /// <summary>Also reports the threads that block each other, or that can do it.</summary>
+    public bool Deadlocks { get; init; } = true;
+
     /// <summary>Assemblies to check in addition to the user code (glob on the assembly name).</summary>
     public IList<string> Include { get; } = [];
 

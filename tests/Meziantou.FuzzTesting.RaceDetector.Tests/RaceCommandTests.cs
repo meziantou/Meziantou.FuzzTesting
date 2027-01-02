@@ -139,7 +139,7 @@ public sealed partial class RaceCommandTests : IDisposable
         var (exitCode, output) = await _tool.RaceAsync("InputGated", "--suppress", file, _tool.WriteFile("input", "FAST"u8));
 
         Assert.Equal(expected, exitCode);
-        Assert.Contains(expected == Success ? "0 race(s), 0 publication(s), 1 suppressed" : "1 race(s), 0 publication(s)", output, StringComparison.Ordinal);
+        Assert.Contains(expected == Success ? "0 race(s), 0 publication(s), 0 deadlock(s), 1 suppressed" : "1 race(s), 0 publication(s)", output, StringComparison.Ordinal);
         Assert.Equal(expected == Success ? 0 : 1, _tool.SavedInputs.Count());
     }
 
@@ -170,6 +170,48 @@ public sealed partial class RaceCommandTests : IDisposable
         (exitCode, var output) = await _tool.ReproAsync("InputGated", saved);
         Assert.Equal(Found, exitCode);
         Assert.Contains("Seed of the delays: 42", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LockOrder_GivesTheInput_ThenRepro()
+    {
+        var correct = _tool.WriteFile("correct", "SAME"u8);
+        var culprit = _tool.WriteFile("culprit", "SWAP!"u8);
+
+        var (exitCode, output) = await _tool.RaceAsync("LockOrder", correct, culprit);
+
+        Assert.Equal(Found, exitCode);
+        Assert.Contains("deadlock== Samples.Targets.RaceTargets.Account.Gate", output, StringComparison.Ordinal);
+        Assert.Contains($"Input: {culprit} (5 bytes)", output, StringComparison.Ordinal);
+        Assert.Contains("0 race(s), 0 publication(s), 1 deadlock(s)", output, StringComparison.Ordinal);
+        var saved = Assert.Single(_tool.SavedInputs);
+        Assert.StartsWith("deadlock-", Path.GetFileName(saved), StringComparison.Ordinal);
+
+        (exitCode, output) = await _tool.ReproAsync("LockOrder", saved);
+        Assert.Equal(Found, exitCode);
+        Assert.Contains("DEADLOCK: " + saved, output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NoDeadlocks_OnlyLooksForRaces()
+    {
+        var input = _tool.WriteFile("culprit", "SWAP"u8);
+
+        var (exitCode, output) = await _tool.RaceAsync("LockOrder", "--no-deadlocks", input);
+
+        Assert.Equal(Success, exitCode);
+        Assert.Contains("0 race(s), 0 publication(s), 0 deadlock(s)", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>A program that can't end because of its bug must not block the command.</summary>
+    [Fact]
+    public async Task CommandWhoseThreadsAreBlocked_IsStopped()
+    {
+        var (exitCode, output) = await _tool.RunAsync("race", "--", "dotnet", Path.Combine(AppContext.BaseDirectory, "RaceDetector.Targets.dll"), "BlockedLocks", "ForEver");
+
+        Assert.Equal(Found, exitCode);
+        Assert.Contains("==deadlock== lock 0, lock 1", output, StringComparison.Ordinal); // The locks come from tuples
+        Assert.Contains("the command was stopped", output, StringComparison.Ordinal);
     }
 
     [Theory]

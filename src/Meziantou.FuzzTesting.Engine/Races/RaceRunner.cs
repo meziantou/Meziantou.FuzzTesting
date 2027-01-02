@@ -48,6 +48,9 @@ public static class RaceRunner
     /// <summary>How many times an input runs before it is said not to show its race.</summary>
     public const int ReproductionAttempts = 20;
 
+    /// <summary>How long a command can continue after some of its threads blocked each other.</summary>
+    internal static readonly TimeSpan DeadlockGracePeriod = TimeSpan.FromSeconds(30);
+
     /// <summary>Runs the inputs one after the other.</summary>
     /// <exception cref="FuzzerException">The detector doesn't work.</exception>
     public static RaceResult RunInputs(RaceRunnerOptions options, IReadOnlyList<RaceInput> inputs, CancellationToken cancellationToken = default)
@@ -205,6 +208,7 @@ public static class RaceRunner
             MemoryLimitMB = options.Detector.MemoryLimitMB,
             Delay = options.Detector.Delay || seed is not null,
             Seed = options.Detector.Seed ?? seed,
+            Deadlocks = options.Detector.Deadlocks,
         };
         CopyTo(options.Detector.Include, detector.Include);
         CopyTo(options.Detector.Exclude, detector.Exclude);
@@ -263,13 +267,15 @@ public static class RaceRunner
         start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
         start.Environment["UseSharedCompilation"] = "false";
+        var log = options.Log ?? (_ => { });
+        var collector = new RaceCollector(session, options.Suppressions, log);
         int exitCode;
         try
         {
             using var process = Process.Start(start) ?? throw new FuzzerException($"Can't start '{command[0]}'.");
             try
             {
-                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                await WaitForExitAsync(process, collector, log, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -284,11 +290,34 @@ public static class RaceRunner
             throw new FuzzerException($"Can't start '{command[0]}': {ex.Message}", ex);
         }
 
-        var collector = new RaceCollector(session, options.Suppressions, options.Log ?? (_ => { }));
         collector.Read(getInput: null);
         session.ThrowIfNotActive();
         session.ThrowIfNothingChecked();
         collector.WriteSummary();
         return new RaceResult { Findings = [.. collector.Findings], SuppressedCount = collector.SuppressedCount, CommandExitCode = exitCode };
+    }
+
+    /// <summary>Waits for the end of the command. Threads that block each other can prevent it from ending.</summary>
+    private static async Task WaitForExitAsync(Process process, RaceCollector collector, Action<string> log, CancellationToken cancellationToken)
+    {
+        var exit = process.WaitForExitAsync(cancellationToken);
+        long? blocked = null;
+        while (await Task.WhenAny(exit, Task.Delay(TimeSpan.FromSeconds(1), cancellationToken)).ConfigureAwait(false) != exit && !cancellationToken.IsCancellationRequested)
+        {
+            collector.Read(getInput: null);
+            if (blocked is null && collector.Findings.Any(finding => finding.Report.Kind == RaceReportKind.Deadlock))
+            {
+                blocked = Stopwatch.GetTimestamp();
+            }
+            else if (blocked is { } start && Stopwatch.GetElapsedTime(start) > DeadlockGracePeriod)
+            {
+                log(string.Create(CultureInfo.InvariantCulture, $"WARNING: the command was stopped: it was still running {DeadlockGracePeriod.TotalSeconds} seconds after some of its threads blocked each other"));
+                process.Kill(entireProcessTree: true);
+                blocked = null;
+                break;
+            }
+        }
+
+        await exit.ConfigureAwait(false);
     }
 }

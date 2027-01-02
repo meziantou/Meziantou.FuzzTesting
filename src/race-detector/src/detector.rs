@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, sleep};
 use std::time::Duration;
 
 use crate::channel::Channels;
@@ -14,6 +15,7 @@ use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
 use crate::core::inputs::{Inputs, Origin, Origins};
 use crate::core::limit::{Limit, Memory};
+use crate::core::locks::{Deadlock, Findings, LockId, Locks, Requester, Resource, Side};
 use crate::core::moves::Moves;
 use crate::core::order::{Order, Sync, SyncKind};
 use crate::core::published::Published;
@@ -31,6 +33,10 @@ const STACKS_PART: usize = 4;
 
 /// The memory used by a stack, with its entry in the table.
 const STACK_SIZE: usize = 64;
+
+/// How long the threads of a deadlock do nothing before it is reported, when it is not certain. They must be reported
+/// within 5 seconds.
+const CONFIRMATION: Duration = Duration::from_secs(2);
 
 /// How the threads wait.
 #[derive(Debug)]
@@ -122,9 +128,16 @@ pub(crate) struct Detector {
     published: Published,
     stacks: Stacks,
     methods: Vec<MethodInfo>,
+    /// The methods of `SemaphoreSlim`. Its count is a field that they read and write with an order, like a signal, even
+    /// when the semaphore is used as a lock
+    semaphore_methods: HashSet<u32>,
     sites: Vec<SiteInfo>,
     /// The pairs of places that were reported
     reports: HashMap<(Site, Site, ReportKind), Report>,
+    /// The deadlocks that were reported, by the places where the threads wait
+    deadlocks: HashMap<(DeadlockKind, Vec<Site>), Report>,
+    /// The locks that the threads hold. Without it, the deadlocks are not reported
+    locks: Option<Locks>,
     /// The inputs of the fuzzer
     inputs: Inputs,
     origins: Origins,
@@ -155,7 +168,15 @@ enum ReportKind {
     Publication,
 }
 
-/// What was written about two places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DeadlockKind {
+    /// The threads can block each other
+    Possible,
+    /// The threads block each other
+    Actual,
+}
+
+/// What was written about some places.
 #[derive(Clone, Copy, Debug)]
 struct Report {
     number: usize,
@@ -174,6 +195,27 @@ impl Report {
                 .number("count", self.count),
         );
     }
+
+    /// Counts it again, and writes the inputs that show it when they are new.
+    fn repeat(&mut self, inputs: &[Option<u64>]) {
+        self.count = self.count.saturating_add(1);
+        // The process can be killed at any time, so the count is not only written at the end
+        if self.count.is_power_of_two() {
+            self.write_count();
+        }
+        let input = inputs.iter().copied().max().flatten();
+        if self.input < input {
+            self.input = input;
+            log::write(
+                &Object::new("again").count("report", self.number).list(
+                    "inputs",
+                    inputs
+                        .iter()
+                        .map(|input| Object::default().optional_number("input", *input)),
+                ),
+            );
+        }
+    }
 }
 
 /// The warnings that were written.
@@ -181,6 +223,7 @@ impl Report {
 struct Warned {
     memory: bool,
     stacks: bool,
+    locks: bool,
 }
 
 static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
@@ -217,6 +260,7 @@ impl Detector {
                     order: &mut self.order,
                     history: &mut self.history,
                     published: &mut self.published,
+                    locks: self.locks.as_mut(),
                 },
             )
         });
@@ -241,15 +285,31 @@ impl Detector {
             );
         }
 
+        if !self.warned.locks && self.locks.as_ref().is_some_and(Locks::is_incomplete) {
+            self.warned.locks = true;
+            log::write(
+                &Object::new("warning")
+                    .string("resource", "locks")
+                    .string("message", "the program takes too many locks inside each other: possible deadlocks may be missed"),
+            );
+        }
+
         self
+    }
+
+    /// Reports the deadlocks.
+    pub(crate) fn follow_locks(&mut self) {
+        self.locks = Some(Locks::default());
     }
 
     /// Adds a method, and returns its index.
     pub(crate) fn add_method(&mut self, method: MethodInfo) -> u32 {
+        let index = u32::try_from(self.methods.len()).unwrap_or(u32::MAX);
+        if method.name.starts_with("System.Threading.SemaphoreSlim.") {
+            self.semaphore_methods.insert(index);
+        }
         self.methods.push(method);
-        u32::try_from(self.methods.len())
-            .unwrap_or(u32::MAX)
-            .saturating_sub(1)
+        index
     }
 
     /// The number that identifies a type, in all the modules.
@@ -268,6 +328,13 @@ impl Detector {
         self.sites.push(site);
         let index = u32::try_from(self.sites.len()).unwrap_or(u32::MAX);
         Site(index.saturating_sub(1))
+    }
+
+    /// Whether the field read at this place says which lock it is. The fields of a tuple, such as `Item1`, don't.
+    fn names_lock(&self, site: Site) -> bool {
+        self.site(site)
+            .and_then(|site| site.field.as_deref())
+            .is_some_and(|field| !field.starts_with("System.ValueTuple`"))
     }
 
     fn site(&self, site: Site) -> Option<&SiteInfo> {
@@ -361,8 +428,8 @@ impl Detector {
             (ReportKind::Race, "race")
         };
         let inputs = [past, current].map(|access| self.origins.get(access.origin).input);
-        let input = inputs.into_iter().max().flatten();
-        let number = self.reports.len();
+        let input = inputs.iter().copied().max().flatten();
+        let number = self.report_count();
         match self
             .reports
             .entry((first.min(second), first.max(second), kind))
@@ -383,21 +450,161 @@ impl Detector {
                         ),
                 );
             }
-            Entry::Occupied(mut entry) => {
-                let report = entry.get_mut();
-                report.count = report.count.saturating_add(1);
-                // The process can be killed at any time, so the count is not only written at the end
-                if report.count.is_power_of_two() {
-                    report.write_count();
-                }
-                if report.input < input {
-                    report.input = input;
-                    log::write(&Object::new("again").count("report", report.number).list(
-                        "inputs",
-                        inputs.map(|input| Object::default().optional_number("input", input)),
-                    ));
+            Entry::Occupied(mut entry) => entry.get_mut().repeat(&inputs),
+        }
+    }
+
+    // The deadlocks
+
+    fn describe_resource(
+        &self,
+        resource: Resource,
+        stack: Option<StackId>,
+        numbers: &mut Vec<LockId>,
+    ) -> Object {
+        let object = match resource {
+            Resource::Lock(lock) => {
+                let number = numbers.iter().position(|known| *known == lock);
+                let number = number.unwrap_or_else(|| {
+                    numbers.push(lock);
+                    numbers.len().saturating_sub(1)
+                });
+                let name = self
+                    .locks
+                    .as_ref()
+                    .and_then(|locks| locks.name(lock))
+                    .and_then(|name| self.site(name)?.field.as_deref());
+                Object::new("lock")
+                    .count("number", number)
+                    .string("name", name.unwrap_or_default())
+            }
+            Resource::Work(_) => Object::new("work"),
+        };
+        let sites = stack.map(|stack| self.stacks.sites(stack));
+        object.list(
+            "stack",
+            sites
+                .into_iter()
+                .flatten()
+                .map(|site| self.describe_site(site)),
+        )
+    }
+
+    /// Writes a deadlock, the first time that it is seen at these places.
+    fn report_deadlock(&mut self, kind: DeadlockKind, sides: &[Side]) {
+        let places: Option<Vec<Site>> = sides
+            .iter()
+            .map(|side| Some(self.innermost_site(side.requested_at?)))
+            .collect();
+        let Some(mut places) = places else {
+            return; // Only .NET could act on it
+        };
+        places.sort_unstable();
+        let origins: Vec<Origin> = sides
+            .iter()
+            .map(|side| self.origins.get(side.origin))
+            .collect();
+        let inputs: Vec<Option<u64>> = origins.iter().map(|origin| origin.input).collect();
+        if let Some(report) = self.deadlocks.get_mut(&(kind, places.clone())) {
+            report.repeat(&inputs);
+            return;
+        }
+
+        let number = self.report_count();
+        let mut locks = Vec::new();
+        let sides: Vec<Object> = sides
+            .iter()
+            .zip(&origins)
+            .map(|(side, origin)| {
+                Object::default()
+                    .number("thread", origin.thread)
+                    .optional_number("input", origin.input)
+                    .list(
+                        "holds",
+                        [self.describe_resource(side.holds, side.taken_at, &mut locks)],
+                    )
+                    .list(
+                        "requests",
+                        [self.describe_resource(side.requests, side.requested_at, &mut locks)],
+                    )
+            })
+            .collect();
+        let name = match kind {
+            DeadlockKind::Possible => "possible-deadlock",
+            DeadlockKind::Actual => "deadlock",
+        };
+        log::write(
+            &Object::new(name)
+                .count("report", number)
+                .optional_number("seed", DELAYS.get().map(|delays| delays.seed))
+                .list("sides", sides),
+        );
+        self.deadlocks.insert(
+            (kind, places),
+            Report {
+                number,
+                count: 1,
+                input: inputs.into_iter().max().flatten(),
+            },
+        );
+    }
+
+    fn report_cycles(&mut self, cycles: &[Vec<Side>]) {
+        for cycle in cycles {
+            self.report_deadlock(DeadlockKind::Possible, cycle);
+        }
+    }
+
+    fn report_findings(&mut self, findings: Findings) {
+        match findings.deadlock {
+            Some(deadlock) if deadlock.is_certain => {
+                self.report_deadlock(DeadlockKind::Actual, &deadlock.sides);
+            }
+            deadlock => {
+                self.report_cycles(&findings.cycles);
+                if let Some(deadlock) = deadlock {
+                    confirm(deadlock);
                 }
             }
+        }
+    }
+
+    fn report_count(&self) -> usize {
+        self.reports.len().saturating_add(self.deadlocks.len())
+    }
+
+    /// Whether the order that an object gives only comes from the schedule.
+    fn is_lock(&self, sync: Sync, site: Site) -> bool {
+        sync.kind.is_lock()
+            || (sync.kind == SyncKind::Atomic
+                && self.semaphore_methods.contains(&self.method_of(site)))
+            || (matches!(sync.kind, SyncKind::WaitHandle | SyncKind::Signal)
+                && self.locks.as_ref().is_some_and(|locks| locks.is_lock(sync)))
+    }
+
+    /// The lock that a thread takes or releases with this object.
+    fn lock_of(&self, sync: Sync, is_taken: bool) -> Option<Sync> {
+        let locks = self.locks.as_ref()?;
+        let writers = Sync {
+            kind: SyncKind::Writers,
+            ..sync
+        };
+        match sync.kind {
+            SyncKind::Lock | SyncKind::StaticLock => Some(sync),
+            SyncKind::WaitHandle | SyncKind::Signal => locks.is_lock(sync).then_some(sync),
+            // Everyone follows the writers, but only they follow the readers
+            SyncKind::Readers if is_taken => locks.is_known(writers).then_some(writers),
+            SyncKind::Writers if !is_taken => locks.is_known(writers).then_some(writers),
+            SyncKind::Upgradeable => locks.is_known(writers).then_some(writers),
+            _ => None,
+        }
+    }
+
+    /// Makes what a strand did visible to whoever follows this object, in all the orders.
+    fn pass(&mut self, strand: Strand, sync: Sync) {
+        self.order.release(strand, sync);
+        if let Some(locks) = &mut self.locks {
+            locks.order.release(strand, sync);
         }
     }
 
@@ -412,6 +619,16 @@ impl Detector {
     }
 
     fn acquire(&mut self, strand: Strand, sync: Sync, site: Site) {
+        let is_lock = self.is_lock(sync, site);
+        if let Some(locks) = &mut self.locks
+            && !is_lock
+        {
+            locks.order.acquire(strand, sync);
+        }
+        if sync.kind == SyncKind::Signal {
+            return; // The code of .NET that uses it already orders the accesses
+        }
+
         let is_new = self.order.acquire(strand, sync);
         if let Some(releases) = &self.releases
             && is_new
@@ -436,6 +653,16 @@ impl Detector {
     }
 
     fn release(&mut self, strand: Strand, sync: Sync, site: Site) {
+        let is_lock = self.is_lock(sync, site);
+        if let Some(locks) = &mut self.locks
+            && !is_lock
+        {
+            locks.order.release(strand, sync);
+        }
+        if sync.kind == SyncKind::Signal {
+            return;
+        }
+
         self.order.release(strand, sync);
         if let Some(releases) = &mut self.releases {
             let release = releases
@@ -507,6 +734,9 @@ impl Detector {
         // An order is always needed: losing it would give false races
         self.order.relocate(&moves);
         self.published.relocate(&moves);
+        if let Some(locks) = &mut self.locks {
+            locks.relocate(&moves);
+        }
         self.used_collections = self
             .used_collections
             .iter()
@@ -538,7 +768,8 @@ impl Detector {
 
     /// Writes what was done. This is the end of the log.
     pub(crate) fn finish(&self) {
-        for report in self.reports.values().filter(|report| report.count > 1) {
+        let reports = self.reports.values().chain(self.deadlocks.values());
+        for report in reports.filter(|report| report.count > 1) {
             report.write_count();
         }
         log::write(&self.summary());
@@ -554,6 +785,7 @@ impl Detector {
         Object::new("end")
             .count("races", count(ReportKind::Race))
             .count("publications", count(ReportKind::Publication))
+            .count("deadlocks", self.deadlocks.len())
             .number("rewritten", self.counters.rewritten)
             .number("skipped", self.counters.skipped)
             .number("accesses", self.counters.accesses)
@@ -561,6 +793,7 @@ impl Detector {
             .number("strands", self.counters.strands)
             .count("blocks", self.history.block_count())
             .count("syncs", self.order.sync_count())
+            .count("locks", self.locks.as_ref().map_or(0, Locks::pair_count))
             .count("memory", memory::highest())
             .number("waits", WAITS.load(Ordering::Relaxed))
     }
@@ -594,6 +827,10 @@ struct Thread {
     unwinding: Option<u32>,
     /// The last method of a collection called by the checked code
     collection_call: Option<CollectionCall>,
+    /// Whether it can be waiting for a lock or for the end of something
+    is_waiting: bool,
+    /// The last object that the checked code found in a field, and the number of collections at that time
+    last_read: Option<(usize, Site, u64)>,
     /// What decides the delays of each work item. The first one is for the rest of the thread
     deciders: Vec<Deciding>,
 }
@@ -636,6 +873,8 @@ impl Thread {
             observed: None,
             unwinding: None,
             collection_call: None,
+            is_waiting: false,
+            last_read: None,
             deciders: DELAYS
                 .get()
                 .map(|delays| Deciding {
@@ -688,19 +927,34 @@ impl Thread {
             self.finish(detector, &ended);
         }
         while self.services.pop_if(|service| *service < frame).is_some() {}
+        let number = self.number;
         if !detector.held.is_empty() {
-            let number = self.number;
-            detector
-                .held
-                .retain(|held| held.thread != number || held.frame >= frame);
+            detector.held.retain(|held| {
+                let is_held = held.thread != number || held.frame >= frame;
+                if !is_held && let Some(locks) = &mut detector.locks {
+                    // An exception left the method, so the thread doesn't use the lock as a signal
+                    locks.release(number, held.lock);
+                }
+                is_held
+            });
+        }
+        if self.is_waiting
+            && let Some(locks) = &mut detector.locks
+        {
+            locks.return_to(number, frame, false);
+            self.is_waiting = locks.is_waiting(number);
         }
     }
 
     /// Ends a work item. The next ones of this thread are not ordered after it, unless they use the data of the thread.
     fn finish(&mut self, detector: &mut Detector, ended: &Running) {
         self.forget_stack_orders(detector, ended.frame);
-        detector.order.release(ended.strand, self.data());
+        detector.pass(ended.strand, self.data());
         detector.order.finish(ended.strand);
+        if let Some(locks) = &mut detector.locks {
+            locks.order.finish(ended.strand);
+            locks.return_to(self.number, ended.frame, true);
+        }
     }
 
     /// What the thread keeps for itself between its work items.
@@ -825,6 +1079,43 @@ impl Thread {
         }
     }
 
+    /// Who waits for something in a method of .NET, called at this address by the checked code.
+    fn requester(&mut self, detector: &mut Detector, frame: usize) -> Requester {
+        Requester {
+            thread: self.number,
+            strand: self.strand(detector),
+            origin: self.origin(detector),
+            frame,
+            stack: self.stack_of_caller(detector, frame),
+        }
+    }
+
+    fn stack_of_caller(&mut self, detector: &mut Detector, frame: usize) -> Option<StackId> {
+        self.frames
+            .caller_of(&mut detector.stacks, frame)
+            .map(|(stack, _)| stack)
+    }
+
+    /// Requests a lock, or takes it without a request.
+    fn request(&mut self, detector: &mut Detector, lock: Sync, is_limited: bool, frame: usize) {
+        let collections = detector.counters.collections;
+        let name = self
+            .last_read
+            .filter(|(object, _, time)| *object == lock.address && *time == collections)
+            .map(|(_, site, _)| site)
+            .filter(|site| detector.names_lock(*site));
+        let requester = self.requester(detector, frame);
+        let Some(locks) = &mut detector.locks else {
+            return;
+        };
+        if let Some(name) = name {
+            locks.set_name(lock, name);
+        }
+        let findings = locks.request(&requester, lock, is_limited);
+        self.is_waiting |= !is_limited;
+        detector.report_findings(findings);
+    }
+
     fn strand(&mut self, detector: &mut Detector) -> Strand {
         if let Some(running) = self.running.last() {
             return running.strand;
@@ -840,6 +1131,9 @@ impl Thread {
             let is_alive = sync.address >= frame;
             if !is_alive {
                 detector.order.forget(*sync);
+                if let Some(locks) = &mut detector.locks {
+                    locks.order.forget(*sync);
+                }
             }
             is_alive
         });
@@ -849,6 +1143,10 @@ impl Thread {
         self.forget_stack_orders(detector, frame);
         detector.counters.strands = detector.counters.strands.saturating_add(1);
         let strand = detector.order.start();
+        if let Some(locks) = &mut detector.locks {
+            // Both orders start and finish the same strands, so they give them the same numbers
+            locks.order.start();
+        }
         self.running.push(Running {
             frame,
             strand,
@@ -891,7 +1189,7 @@ pub(crate) fn place(module: &str, token: u32, offset: u32) -> Place {
 pub(crate) fn wait(frame: usize, place: Place) {
     if let Some(duration) = decide(frame, place) {
         WAITS.fetch_add(1, Ordering::Relaxed);
-        std::thread::sleep(duration);
+        sleep(duration);
     }
 }
 
@@ -1023,6 +1321,7 @@ pub(crate) fn read_reference(address: usize, object: Option<Target>, frame: usiz
         if value.is_reference
             && let Some(object) = object
         {
+            thread.last_read = Some((object.address, site, detector.counters.collections));
             let strand = thread.strand(detector);
             detector.publish(strand, address, object, &races);
         }
@@ -1064,8 +1363,137 @@ pub(crate) fn acquire(sync: Sync, frame: usize, site: Site) {
         if sync.address >= FIRST_VALID_ADDRESS && thread.follows(sync.kind) {
             let strand = thread.strand(detector);
             detector.acquire(strand, sync, site);
+            if let Some(lock) = detector.lock_of(sync, true) {
+                let stack = thread.stack_of_caller(detector, frame);
+                if let Some(locks) = &mut detector.locks {
+                    locks.acquire(thread.number, lock, stack);
+                }
+            }
         }
     });
+}
+
+/// The checked code found an object in a field.
+pub(crate) fn name_object(object: usize, site: Site) {
+    with_thread(|detector, thread| {
+        thread.last_read = Some((object, site, detector.counters.collections));
+    });
+}
+
+/// A thread is going to wait for a lock.
+pub(crate) fn request_lock(lock: Sync, is_limited: bool, frame: usize, _site: Site) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        let is_lock = matches!(
+            lock.kind,
+            SyncKind::Lock | SyncKind::StaticLock | SyncKind::Writers
+        ) || detector.lock_of(lock, true).is_some();
+        if is_lock && lock.address >= FIRST_VALID_ADDRESS && thread.follows(lock.kind) {
+            thread.request(detector, lock, is_limited, frame);
+        }
+    });
+}
+
+/// A thread releases a monitor until another one wakes it.
+pub(crate) fn suspend(monitor: Sync, frame: usize, site: Site) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        if monitor.address >= FIRST_VALID_ADDRESS && thread.follows(monitor.kind) {
+            let requester = thread.requester(detector, frame);
+            detector.release(requester.strand, monitor, site);
+            if let Some(locks) = &mut detector.locks {
+                let cycles = locks.suspend(&requester, monitor);
+                detector.report_cycles(&cycles);
+            }
+        }
+    });
+}
+
+/// The thread has the monitor again.
+pub(crate) fn resume(monitor: Sync, frame: usize, site: Site) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        if monitor.address >= FIRST_VALID_ADDRESS && thread.follows(monitor.kind) {
+            let strand = thread.strand(detector);
+            detector.acquire(strand, monitor, site);
+            if let Some(locks) = &mut detector.locks {
+                locks.resume(thread.number, monitor);
+            }
+        }
+    });
+}
+
+pub(crate) fn add_mutex(mutex: Sync, is_owned: bool, frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        let stack = thread.stack_of_caller(detector, frame);
+        if let Some(locks) = &mut detector.locks {
+            locks.add_lock(mutex);
+            if is_owned {
+                locks.acquire(thread.number, mutex, stack);
+            }
+        }
+    });
+}
+
+/// A semaphore that several threads can take is not a lock.
+pub(crate) fn add_semaphore(semaphore: Sync, count: u32) {
+    if count == 1
+        && let Some(locks) = &mut lock().locks
+    {
+        locks.add_semaphore(semaphore);
+    }
+}
+
+/// The current thread starts, and others can wait for its end.
+pub(crate) fn run_thread(object: usize, frame: usize) {
+    with_thread(|detector, thread| {
+        if let Some(locks) = &mut detector.locks {
+            locks.run(thread.number, object, frame);
+        }
+    });
+}
+
+/// The thread waits for the end of a task or of a thread.
+pub(crate) fn block(work: usize, frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        let requester = thread.requester(detector, frame);
+        if let Some(locks) = &mut detector.locks {
+            thread.is_waiting = true;
+            if let Some(deadlock) = locks.wait_for_work(&requester, work) {
+                confirm(deadlock);
+            }
+        }
+    });
+}
+
+pub(crate) fn unblock(frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        if let Some(locks) = &mut detector.locks {
+            locks.return_to(thread.number, frame, true);
+        }
+    });
+}
+
+/// Reports a deadlock if its threads still do nothing after a while.
+fn confirm(deadlock: Deadlock) {
+    // Without a new thread, the deadlock is only missed
+    thread::Builder::new()
+        .name("race detector".to_owned())
+        .spawn(move || {
+            sleep(CONFIRMATION);
+            let mut detector = lock();
+            let is_blocked = detector
+                .locks
+                .as_ref()
+                .is_some_and(|locks| locks.is_still_blocked(&deadlock));
+            if is_blocked {
+                detector.report_deadlock(DeadlockKind::Actual, &deadlock.sides);
+            }
+        })
+        .ok();
 }
 
 /// Takes an object that someone released with its content.
@@ -1090,6 +1518,12 @@ pub(crate) fn release(sync: Sync, frame: usize, site: Site) {
         }
         if sync.address >= FIRST_VALID_ADDRESS && thread.follows(sync.kind) {
             let strand = thread.strand(detector);
+            if let Some(lock) = detector.lock_of(sync, false)
+                && let Some(locks) = &mut detector.locks
+            {
+                let cycles = locks.release(thread.number, lock);
+                detector.report_cycles(&cycles);
+            }
             detector.release(strand, sync, site);
             if sync.kind == SyncKind::Atomic
                 && thread.stack.is_used(sync.address)
@@ -1120,10 +1554,15 @@ pub(crate) fn start_work(item: Sync, frame: usize, site: Site) {
         thread.settle(detector, frame);
         thread.frames.discard_callees(frame);
         if let Some(outer) = thread.running.last() {
-            detector.order.release(outer.strand, thread.data());
+            detector.pass(outer.strand, thread.data());
         }
         let strand = thread.start(detector, frame);
         detector.acquire(strand, item, site);
+        if item.kind == SyncKind::Handoff
+            && let Some(locks) = &mut detector.locks
+        {
+            locks.run(thread.number, item.address, frame);
+        }
         thread.start_deciding(detector, item, frame);
     });
 }
@@ -1164,6 +1603,7 @@ pub(crate) fn leave_service(frame: usize) {
 
 /// A synchronized method starts: the runtime already took its lock.
 pub(crate) fn enter_synchronized(lock: Sync, frame: usize, site: Site) {
+    request_lock(lock, false, frame, site);
     acquire(lock, frame, site);
     with_thread(|detector, thread| {
         let method = detector.method_of(site);

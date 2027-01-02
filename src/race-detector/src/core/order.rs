@@ -32,6 +32,8 @@ pub(crate) enum SyncKind {
     AnyWaitHandle,
     /// All the handles for which .NET calls a method when they are signaled
     RegisteredWait,
+    /// An object that a strand uses to wake another one: a semaphore, or a monitor that is pulsed
+    Signal,
     /// An object given with its content, but without ordering the strands
     Content,
     /// A location used with atomic operations
@@ -58,6 +60,7 @@ impl SyncKind {
                 | Self::Handoff
                 | Self::Callbacks
                 | Self::WaitHandle
+                | Self::Signal
                 | Self::Content
                 | Self::Atomic
         )
@@ -68,6 +71,12 @@ impl SyncKind {
     /// Whether the methods that use it call each other, so that it must be followed inside a service too.
     pub(crate) const fn is_reader_writer(self) -> bool {
         matches!(self, Self::Writers | Self::Readers | Self::Upgradeable)
+    }
+
+    /// Whether the order only comes from the schedule: two threads that use a lock one after the other can also do it in
+    /// the other order.
+    pub(crate) const fn is_lock(self) -> bool {
+        self.is_reader_writer() || matches!(self, Self::Lock | Self::StaticLock)
     }
 }
 
@@ -238,6 +247,17 @@ impl Order {
         if self.syncs.capacity() > self.syncs.len().saturating_mul(4) {
             self.syncs.shrink_to_fit();
         }
+    }
+
+    /// Forgets all the orders. Nothing that was done before must be compared with what comes next.
+    pub(crate) fn forget_all(&mut self) {
+        for (index, clock) in self.strands.iter_mut().enumerate() {
+            let time = clock.get(Strand(index));
+            *clock = Clock::default();
+            clock.set(Strand(index), time);
+        }
+        self.forgotten = Clock::default();
+        self.syncs = HashMap::new();
     }
 
     /// Forgets what was released with an object.

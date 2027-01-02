@@ -65,6 +65,46 @@ public static class RaceTargets
 
     private static Counter? s_published;
 
+    private sealed class Account
+    {
+        public readonly Lock Gate = new();
+        public int Balance;
+    }
+
+    /// <summary>Two transfers take the locks of the accounts in different orders when the input starts with SWAP.</summary>
+    [FuzzTarget]
+    [FuzzSeed("SAME")]
+    public static void LockOrder(ReadOnlySpan<byte> data)
+    {
+        Account first = new(), second = new();
+        var isReversed = data.StartsWith("SWAP"u8);
+        var thread = new Thread(() => Transfer(first, second));
+        thread.Start();
+        if (isReversed)
+        {
+            Thread.Sleep(100); // The threads rarely block each other, but they can
+            Transfer(second, first);
+        }
+        else
+        {
+            Transfer(first, second);
+        }
+
+        thread.Join();
+    }
+
+    private static void Transfer(Account from, Account to)
+    {
+        lock (from.Gate)
+        {
+            lock (to.Gate)
+            {
+                from.Balance--;
+                to.Balance++;
+            }
+        }
+    }
+
     /// <summary>A race, then the process dies.</summary>
     [FuzzTarget]
     public static void RaceThenCrash(ReadOnlySpan<byte> data)

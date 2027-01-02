@@ -131,6 +131,7 @@ Two consequences:
 3. **O9 is answered:** a list of known methods, checked at startup. Each service has a test.
 4. **T3 and T4:** there is no official image of .NET 10 on Alpine 3.21. CI tests the official images, and Alpine 3.21 with the files of .NET copied in it.
 5. **The pinned toolchain installs itself.** With `rust-toolchain.toml`, `cargo` in `src/race-detector` downloads Rust 1.100.1 through rustup if it is missing. The documentation for contributors should say so.
+6. **D2** should also exclude two requests that are ordered by something else than a lock, such as the end of a thread. Otherwise, correct programs that work in phases are reported.
 
 ## Added since the prototype
 
@@ -289,9 +290,30 @@ The twelfth part prepares the reports for `dotnet fuzz race`:
 - **One file per process**: when `MEZIANTOU_RACE_LOG` is a folder, a command that starts several processes gives one log for each.
 - **The .NET SDK isn't checked** by default, like .NET itself: with `dotnet test`, it runs in the same processes as the code of the user or next to them.
 
+The thirteenth part finds the deadlocks (D1 to D7):
+
+- **A possible deadlock** comes from a graph: each time a thread requests a lock, the detector remembers the locks that it already holds, with the two stacks. A cycle is reported when its threads are different, when no other lock keeps them apart, and when nothing orders them.
+- **A second order** is kept for this, without the locks. Two threads that used a lock one after the other could have done it in the other order, so this must not count. But the order given by the start or the end of a thread, a task, an event or `Monitor.Pulse` does: a program that takes its locks in one order, waits for the end of its threads, and then takes them in the other order is correct.
+- **An actual deadlock** is found when its last thread starts to wait: at this time, each thread waits for something that another one has. When a task or a thread is a part of it, the report waits for 2 seconds without any change, as the end of a task is seen a little late.
+- **A semaphore** counts as a lock once the thread that took it releases it. When another thread releases it, it is a signal from then on.
+- **The name of a lock** is the field where the code just read it. The locks in local variables have no name.
+- **Limits**, for each pair of locks: the last 8 different requests. A program with more than 131,072 pairs of locks at the same time gives a warning.
+- **At the memory limit**, all the requests are forgotten, with the locks that no thread uses at this time. Deadlocks may then be missed, like races.
+
+The price of the second order, on macOS Arm64 with .NET 11 (median of 5 runs):
+
+| Program | Time without deadlocks | Time with them | Memory of the detector without | With |
+|---|---|---|---|---|
+| 20,000 locks, each used once | 532 ms | 688 ms | 88 MB | 101 MB |
+| 5,000 tasks | 2,886 ms | 3,496 ms | 93 MB | 177 MB |
+| Many objects, without locks | 1,306 ms | 1,211 ms | 61 MB | 74 MB |
+| Two tasks that share a lock | 175 ms | 174 ms | 8 MB | 8 MB |
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:
 
 - An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
-- Deadlocks.
+- A deadlock with a thread that waits at the start of a synchronized method is only reported as possible, and only when the threads don't block each other: .NET takes the lock before the first hook of the method.
+- A thread that waits for several tasks (`Task.WaitAll`), or for the task of an `async` lambda given to `Task.Run`, is not a part of an actual deadlock.
+- The locks taken with `SemaphoreSlim.WaitAsync` are not followed (D8).

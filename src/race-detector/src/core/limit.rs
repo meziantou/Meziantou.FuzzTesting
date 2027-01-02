@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 
 use super::clock::{Forgetting, Mark};
 use super::history::History;
+use super::locks::Locks;
 use super::order::Order;
 use super::published::Published;
 
@@ -21,6 +22,7 @@ pub(crate) struct Memory<'detector> {
     pub(crate) order: &'detector mut Order,
     pub(crate) history: &'detector mut History,
     pub(crate) published: &'detector mut Published,
+    pub(crate) locks: Option<&'detector mut Locks>,
 }
 
 impl Memory<'_> {
@@ -29,6 +31,9 @@ impl Memory<'_> {
         self.history.forget(mark);
         self.published.forget(&mut forgetting);
         self.order.forget_finished(&mut forgetting);
+        if let Some(locks) = &mut self.locks {
+            locks.forget();
+        }
     }
 }
 
@@ -158,6 +163,7 @@ mod tests {
                 order: &mut self.order,
                 history: &mut self.history,
                 published: &mut self.published,
+                locks: None,
             };
             if self.limit.apply(
                 |memory| memory.history.block_count().saturating_add(other),

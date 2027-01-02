@@ -92,6 +92,24 @@ pub(crate) enum Model {
     NotifyEnd(Source),
     /// Stops a timer. The callbacks that are not finished yet are followed by `NotifyEnd`
     Stop(Source),
+    /// Calls the method that takes the exclusive part of a reader-writer lock
+    RequestWriteLock(Source),
+    /// Creates a mutex. The first argument tells whether the thread already has it
+    CreateMutex,
+    /// The same with a name: another process can have it
+    CreateNamedMutex,
+    /// Creates a semaphore. The first argument is its initial count
+    CreateSemaphore,
+    /// The same for a `SemaphoreSlim`
+    CreateSlimSemaphore,
+    /// Waits for a `SemaphoreSlim`
+    TakeSemaphore(Source),
+    /// Releases a `SemaphoreSlim`
+    ReleaseSemaphore(Source),
+    /// Wakes the threads that wait for a monitor
+    Pulse(Source),
+    /// Blocks the thread until the end of a task
+    Block(Source),
     /// Waits for the end of a thread
     Join(Source, Condition),
     /// Relies on ordinary reads of fields that other threads change with atomic operations
@@ -144,9 +162,18 @@ impl Model {
             | Self::ReceiveData(source, _)
             | Self::WriteFile(source)
             | Self::ReadFile(source)
+            | Self::RequestWriteLock(source)
+            | Self::TakeSemaphore(source)
+            | Self::ReleaseSemaphore(source)
+            | Self::Pulse(source)
+            | Self::Block(source)
             | Self::Join(source, _) => source,
+            Self::CreateMutex
+            | Self::CreateNamedMutex
+            | Self::CreateSemaphore
+            | Self::CreateSlimSemaphore
+            | Self::SignalAndWait => THIS,
             Self::WaitHandles => Source::Handles,
-            Self::SignalAndWait => THIS,
             Self::Service
             | Self::AcquireReads
             | Self::UseThreadData
@@ -193,6 +220,7 @@ impl Model {
                 | Self::WaitHandle(_)
                 | Self::WaitHandles
                 | Self::SignalAndWait
+                | Self::Pulse(_)
                 | Self::Service
         )
     }
@@ -335,6 +363,19 @@ const KNOWN: &[Known] = &[
         1,
         Model::AcquireShared(THIS, Share::Write, Condition::Result),
     ),
+    // The other methods that take the lock without a time limit call these ones
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "TryEnterWriteLock",
+        1,
+        Model::RequestWriteLock(THIS),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "TryEnterUpgradeableReadLock",
+        1,
+        Model::RequestWriteLock(THIS),
+    ),
     Known(
         "System.Threading.ReaderWriterLockSlim",
         "ExitWriteLock",
@@ -397,6 +438,55 @@ const KNOWN: &[Known] = &[
         "ReleaseCore",
         1,
         Model::Signal(THIS),
+    ),
+    Known(
+        "System.Threading.Mutex",
+        "CreateMutexCore",
+        1,
+        Model::CreateMutex,
+    ),
+    Known(
+        "System.Threading.Mutex",
+        "CreateMutexCore",
+        4,
+        Model::CreateNamedMutex,
+    ),
+    Known(
+        "System.Threading.Semaphore",
+        "CreateSemaphoreCore",
+        2,
+        Model::CreateSemaphore,
+    ),
+    Known(
+        "System.Threading.Semaphore",
+        "CreateSemaphoreCore",
+        5,
+        Model::CreateSemaphore,
+    ),
+    Known(
+        "System.Threading.SemaphoreSlim",
+        ".ctor",
+        2,
+        Model::CreateSlimSemaphore,
+    ),
+    Known(
+        "System.Threading.SemaphoreSlim",
+        "WaitCore",
+        2,
+        Model::TakeSemaphore(THIS),
+    ),
+    Known(
+        "System.Threading.SemaphoreSlim",
+        "Release",
+        1,
+        Model::ReleaseSemaphore(THIS),
+    ),
+    // The thread already tried to run the task itself
+    Known(
+        "System.Threading.Tasks.Task",
+        "SpinThenBlockingWait",
+        2,
+        Model::Block(THIS),
     ),
     Known(
         "System.Threading.WaitHandle",
@@ -532,10 +622,15 @@ const OPTIONAL: &[Known] = &[
     Known("System.Threading.Lock", "Wait", 1, Model::Wait(THIS)),
     Known("System.Threading.Lock", "Wait", 2, Model::Wait(THIS)),
     // Waking a thread doesn't order it: it must take the lock
-    Known("System.Threading.Lock", "Pulse", 0, Model::Service),
-    Known("System.Threading.Lock", "PulseAll", 0, Model::Service),
-    Known("System.Threading.Monitor", "Pulse", 1, Model::Service),
-    Known("System.Threading.Monitor", "PulseAll", 1, Model::Service),
+    Known("System.Threading.Lock", "Pulse", 0, Model::Pulse(THIS)),
+    Known("System.Threading.Lock", "PulseAll", 0, Model::Pulse(THIS)),
+    Known("System.Threading.Monitor", "Pulse", 1, Model::Pulse(THIS)),
+    Known(
+        "System.Threading.Monitor",
+        "PulseAll",
+        1,
+        Model::Pulse(THIS),
+    ),
     // On Unix, all the waits share a lock
     Known(
         "System.Threading.LowLevelLock",
@@ -875,7 +970,9 @@ pub(crate) fn find(type_name: &str, name: &str, signature: &MethodSig) -> Option
     let model = match known.3 {
         // The overloads with a `TimeSpan` call those with a number
         Model::Wait(_) if !last.is_some_and(|last| last.is(I4)) => return None,
-        Model::Join(..) if !last.is_some_and(|last| last.is(I4)) => return None,
+        Model::Join(..) | Model::RequestWriteLock(_) if !last.is_some_and(|last| last.is(I4)) => {
+            return None;
+        }
         // TryEnter(object, ref bool)
         Model::Acquire(source, Condition::Result)
             if last.is_some_and(|last| last.0 == [BYREF, BOOLEAN]) =>
@@ -985,6 +1082,22 @@ pub(crate) fn waits(type_name: &str, name: &str) -> Waits {
         }
         _ => Waits::NEVER,
     }
+}
+
+/// The types whose methods take a lock.
+pub(crate) fn is_lock_type(type_name: &str) -> bool {
+    matches!(
+        type_name.strip_prefix("System.Threading."),
+        Some(
+            "Monitor"
+                | "Lock"
+                | "WaitHandle"
+                | "Mutex"
+                | "Semaphore"
+                | "SemaphoreSlim"
+                | "ReaderWriterLockSlim"
+        )
+    )
 }
 
 /// The types that implement the atomic operations: their methods are replaced by the compiler.

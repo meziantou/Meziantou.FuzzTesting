@@ -49,6 +49,50 @@ public sealed class RaceReportTests : IDisposable
         Assert.False(RaceReport.IsReportFile("exception-0123456789abcdef"));
     }
 
+    [Fact]
+    public void Deadlock_HasTheSameName_WhetherTheThreadsBlockOrNot()
+    {
+        var possible = CreateDeadlock(RaceReportKind.PossibleDeadlock, thread: 1, isReversed: false);
+        var actual = CreateDeadlock(RaceReportKind.Deadlock, thread: 7, isReversed: true);
+
+        Assert.Equal(possible.Name, actual.Name);
+        Assert.StartsWith("deadlock-", possible.Name, StringComparison.Ordinal);
+        Assert.True(RaceReport.IsReportFile(possible.Name));
+
+        // The one where the threads are blocked is more useful
+        var finding = new RaceFinding(new LoggedRace(possible));
+        Assert.StartsWith("==possible deadlock== T.A, T.B", finding.Format(), StringComparison.Ordinal);
+        finding.Add(new LoggedRace(actual));
+        finding.Add(new LoggedRace(possible));
+        var text = finding.Format();
+        Assert.StartsWith("==deadlock== T.B, T.A", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Also between", text, StringComparison.Ordinal);
+        Assert.Contains("Thread 8 holds lock 0 (T.A)", text, StringComparison.Ordinal);
+        Assert.Contains("and waits for lock 1 (T.B)", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("T.B", true)]
+    [InlineData("M1", true)]
+    [InlineData("T.C", false)]
+    public void Suppressions_MatchTheLocks(string line, bool expected)
+    {
+        var suppressions = new RaceSuppressions();
+        suppressions.Add(line);
+
+        Assert.Equal(expected, suppressions.Contains(CreateDeadlock(RaceReportKind.PossibleDeadlock, thread: 1, isReversed: false)));
+    }
+
+    private static RaceReport CreateDeadlock(RaceReportKind kind, int thread, bool isReversed)
+    {
+        DeadlockSide[] sides =
+        [
+            new(thread + 1, Input: 1, new(0, "T.A", [new("M1", "f.cs", 1)]), new(1, "T.B", [new("M1", "f.cs", 2)])),
+            new(thread, Input: 1, new(1, "T.B", [new("M2", "f.cs", 3)]), new(0, "T.A", [new("M2", "f.cs", 4)])),
+        ];
+        return new RaceReport(kind, isReversed ? [.. sides.Reverse()] : sides, seed: null);
+    }
+
     [Theory]
     [InlineData("*.F", true)]
     [InlineData("caller", true)]

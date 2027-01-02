@@ -34,8 +34,31 @@ pub(crate) enum Hook {
     ObtainReference,
     AtomicAcquire,
     AtomicRelease,
+    /// After the read of a read-only field, which can give a lock
+    NameObject,
+    /// Before a thread waits for a lock. A negative time limit is no limit
+    LockRequest,
     LockAcquire,
     LockRelease,
+    WriteLockRequest,
+    WaitHandleRequest,
+    /// The same for a `SemaphoreSlim`
+    SemaphoreRequest,
+    SemaphoreAcquire,
+    SemaphoreRelease,
+    /// After the creation of an object that can be a lock
+    MutexCreate,
+    SemaphoreCreate,
+    SlimSemaphoreCreate,
+    /// Around `Monitor.Wait`
+    MonitorSuspend,
+    MonitorResume,
+    MonitorPulse,
+    /// At the start of a thread, with its `Thread`
+    RunThread,
+    /// Around the wait for the end of a task or of a thread
+    Block,
+    Unblock,
     ReadLockAcquire,
     ReadLockRelease,
     WriteLockAcquire,
@@ -97,6 +120,22 @@ impl Hook {
     pub(crate) fn address(self) -> usize {
         match self {
             Self::Enter => enter as *const (),
+            Self::NameObject => name_object as *const (),
+            Self::LockRequest => lock_request as *const (),
+            Self::WriteLockRequest => write_lock_request as *const (),
+            Self::WaitHandleRequest => wait_handle_request as *const (),
+            Self::SemaphoreRequest => semaphore_request as *const (),
+            Self::SemaphoreAcquire => semaphore_acquire as *const (),
+            Self::SemaphoreRelease => semaphore_release as *const (),
+            Self::MutexCreate => mutex_create as *const (),
+            Self::SemaphoreCreate => semaphore_create as *const (),
+            Self::SlimSemaphoreCreate => slim_semaphore_create as *const (),
+            Self::MonitorSuspend => monitor_suspend as *const (),
+            Self::MonitorResume => monitor_resume as *const (),
+            Self::MonitorPulse => monitor_pulse as *const (),
+            Self::RunThread => run_thread as *const (),
+            Self::Block => block as *const (),
+            Self::Unblock => unblock as *const (),
             Self::Leave => leave as *const (),
             Self::Visit => visit as *const (),
             Self::Read => read as *const (),
@@ -165,7 +204,11 @@ impl Hook {
         let frame = || TypeSig::primitive(NATIVE_INT);
         let number = || TypeSig::primitive(I4);
         match self {
-            Self::Leave | Self::EndWork | Self::EnterService | Self::LeaveService => vec![frame()],
+            Self::Leave
+            | Self::EndWork
+            | Self::EnterService
+            | Self::LeaveService
+            | Self::Unblock => vec![frame()],
             Self::AnyWaitHandleRelease
             | Self::RegisteredWaitAcquire
             | Self::Enter
@@ -191,6 +234,15 @@ impl Hook {
             | Self::HandoffAcquire
             | Self::SocketAcquire
             | Self::SocketOperationAcquire
+            | Self::LockRequest
+            | Self::WriteLockRequest
+            | Self::WaitHandleRequest
+            | Self::SemaphoreRequest
+            | Self::SemaphoreAcquire
+            | Self::MutexCreate
+            | Self::SemaphoreCreate
+            | Self::SlimSemaphoreCreate
+            | Self::Block
             | Self::WaitHandleAcquire => {
                 vec![object(), number(), frame(), number()]
             }
@@ -209,6 +261,12 @@ impl Hook {
             | Self::FileAcquire
             | Self::StartWork
             | Self::StartNotification
+            | Self::NameObject
+            | Self::SemaphoreRelease
+            | Self::MonitorSuspend
+            | Self::MonitorResume
+            | Self::MonitorPulse
+            | Self::RunThread
             | Self::EnterSynchronized
             | Self::LeaveSynchronized => vec![object(), frame(), number()],
             Self::WaitHandlesAcquire => vec![address(), number(), number(), frame(), number()],
@@ -338,6 +396,81 @@ extern "C" fn lock_acquire(object: usize, taken: u32, frame: usize, site: u32) {
 
 extern "C" fn lock_release(object: usize, frame: usize, site: u32) {
     detector::release(sync(SyncKind::Lock, object), frame, Site(site));
+}
+
+extern "C" fn name_object(object: usize, _frame: usize, site: u32) {
+    detector::name_object(object, Site(site));
+}
+
+/// `limit` is a number of milliseconds, where a negative one is no limit.
+fn request(lock: Sync, limit: u32, frame: usize, site: u32) {
+    let is_limited = i32::try_from(limit).is_ok();
+    detector::request_lock(lock, is_limited, frame, Site(site));
+}
+
+extern "C" fn lock_request(object: usize, limit: u32, frame: usize, site: u32) {
+    request(sync(SyncKind::Lock, object), limit, frame, site);
+}
+
+extern "C" fn write_lock_request(lock: usize, limit: u32, frame: usize, site: u32) {
+    request(sync(SyncKind::Writers, lock), limit, frame, site);
+}
+
+extern "C" fn wait_handle_request(handle: usize, limit: u32, frame: usize, site: u32) {
+    request(sync(SyncKind::WaitHandle, handle), limit, frame, site);
+}
+
+extern "C" fn semaphore_request(semaphore: usize, limit: u32, frame: usize, site: u32) {
+    request(sync(SyncKind::Signal, semaphore), limit, frame, site);
+}
+
+extern "C" fn semaphore_acquire(semaphore: usize, taken: u32, frame: usize, site: u32) {
+    if is_true(taken) {
+        detector::acquire(sync(SyncKind::Signal, semaphore), frame, Site(site));
+    }
+}
+
+extern "C" fn semaphore_release(semaphore: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Signal, semaphore), frame, Site(site));
+}
+
+extern "C" fn mutex_create(mutex: usize, is_owned: u32, frame: usize, _site: u32) {
+    detector::add_mutex(sync(SyncKind::WaitHandle, mutex), is_true(is_owned), frame);
+}
+
+extern "C" fn semaphore_create(semaphore: usize, count: u32, _frame: usize, _site: u32) {
+    detector::add_semaphore(sync(SyncKind::WaitHandle, semaphore), count);
+}
+
+extern "C" fn slim_semaphore_create(semaphore: usize, count: u32, _frame: usize, _site: u32) {
+    detector::add_semaphore(sync(SyncKind::Signal, semaphore), count);
+}
+
+extern "C" fn monitor_suspend(object: usize, frame: usize, site: u32) {
+    detector::suspend(sync(SyncKind::Lock, object), frame, Site(site));
+}
+
+extern "C" fn monitor_resume(object: usize, frame: usize, site: u32) {
+    detector::resume(sync(SyncKind::Lock, object), frame, Site(site));
+    detector::acquire(sync(SyncKind::Signal, object), frame, Site(site));
+}
+
+extern "C" fn monitor_pulse(object: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Signal, object), frame, Site(site));
+}
+
+extern "C" fn run_thread(thread: usize, frame: usize, _site: u32) {
+    detector::run_thread(thread, frame);
+}
+
+extern "C" fn block(work: usize, limit: u32, frame: usize, _site: u32) {
+    if i32::try_from(limit).is_err() {
+        detector::block(work, frame);
+    }
+}
+
+extern "C" fn unblock(frame: usize) {
+    detector::unblock(frame);
 }
 
 /// A reader comes after the writers, but not after the other readers.

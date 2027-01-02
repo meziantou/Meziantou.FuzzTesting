@@ -23,7 +23,8 @@ internal sealed class Tool : IDisposable
 
     public string WriteFile(string name, ReadOnlySpan<byte> content)
     {
-        var path = Path.Combine(_directory.FullName, name);
+        // With the separators of the platform, as in the output of the command
+        var path = Path.GetFullPath(Path.Combine(_directory.FullName, name));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, content);
         return path;

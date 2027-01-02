@@ -131,7 +131,7 @@ internal static class Types
             },
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
-        RunTwice(use, use);
+        Unordered.Run(use, use);
         return 0;
     }
 
@@ -160,17 +160,7 @@ internal static class Types
                 () => instance.Increment()),
             _ => ((Action)(() => throw new ArgumentException("Unknown scenario", nameof(scenario))), (Action)(() => { })),
         };
-        RunTwice(first, second);
+        Unordered.Run(first, second);
         return 0;
-    }
-
-    /// <summary>Runs one after the other without ordering them, so the result is always the same.</summary>
-    private static void RunTwice(Action first, Action second)
-    {
-        foreach (var action in new[] { first, second })
-        {
-            ThreadPool.UnsafeQueueUserWorkItem(_ => action(), state: null);
-            Thread.Sleep(150);
-        }
     }
 }

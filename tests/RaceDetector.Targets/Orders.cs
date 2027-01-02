@@ -29,20 +29,15 @@ internal static class Orders
             _ => throw new ArgumentException("Unknown service", nameof(service)),
         };
 
-        for (var i = 0; i < 2; i++)
-        {
-            ThreadPool.UnsafeQueueUserWorkItem(
-                _ =>
-                {
-                    use();
-                    c.Value++;
-                    use();
-                },
-                state: null);
-            Thread.Sleep(100); // The main thread doesn't wait for the work item in a way that orders them
-        }
-
+        Unordered.Run(Increment, Increment);
         return 0;
+
+        void Increment()
+        {
+            use();
+            c.Value++;
+            use();
+        }
     }
 
     /// <summary>A correct program: each access is ordered by something different.</summary>

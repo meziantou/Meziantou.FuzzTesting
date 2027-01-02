@@ -70,6 +70,9 @@ public sealed class AgentProcessOptions
     /// </summary>
     public int? SpinWaitMicroseconds { get; init; }
 
+    /// <summary>Runs the target with the race detector.</summary>
+    internal Races.RaceDetectorSession? RaceDetector { get; init; }
+
     /// <summary>Receives warnings and information messages.</summary>
     public Action<string>? Log { get; init; }
 

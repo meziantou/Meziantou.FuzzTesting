@@ -2,7 +2,11 @@
 
 The native library that finds data races in .NET programs. It is a CLR profiler written in Rust, without any dependency. What it must do is in [race-detector-spec.md](../../docs/race-detector-spec.md), and how it works is in [race-detector-prototype.md](../../docs/race-detector-prototype.md).
 
-It is a prototype: it is not in the packages, and `dotnet fuzz` doesn't use it.
+`dotnet fuzz race` uses it: see [the command-line reference](../../docs/cli.md#race). It is not in the packages yet, so the path of the library must be in `MEZIANTOU_RACE_LIBRARY`:
+
+```shell
+MEZIANTOU_RACE_LIBRARY=src/race-detector/target/release/libmeziantou_race_detector.so dotnet fuzz race -- dotnet test
+```
 
 ## Build and test
 

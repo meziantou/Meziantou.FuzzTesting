@@ -45,6 +45,10 @@ public struct ExecutionControl
     [FieldOffset(24)]
     public int MutationMaxSize;
 
+    /// <summary>The number that identifies the input in the reports of the race detector.</summary>
+    [FieldOffset(32)]
+    public long InputNumber;
+
     /// <summary>Incremented by the agent when the result of the request is ready.</summary>
     [FieldOffset(128)]
     public long ResponseSequence;

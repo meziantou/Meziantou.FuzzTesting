@@ -35,7 +35,7 @@ The list of the instrumented assemblies follows when it changed since the previo
 
 ## Limits
 
-`run`, `repro`, `minimize`, `cmin` and `coverage` accept the limits of the agent process. They override the values of the `[FuzzTarget]` attribute.
+`run`, `repro`, `race`, `minimize`, `cmin` and `coverage` accept the limits of the agent process. They override the values of the `[FuzzTarget]` attribute.
 
 | Option | Description |
 | --- | --- |
@@ -107,6 +107,7 @@ dotnet fuzz run -t ParseHeader --seeds samples/headers --dict http.dict -j 4 --k
   crashes/
     exception-1ad427114a7b521f      The input
     exception-1ad427114a7b521f.txt  The crash: kind, message, stack trace
+    race-39f9bc4cbbae6c0a           The input of a race (see race), with its report
   fuzzer-stats.json            Executions, coverage, corpus, crashes... (fuzzer-stats-<n>.json for the workers of -j)
   fuzzer-state.json            What the run learned besides the corpus, for the next run: maximum length and dictionaries
   .work/                       Shared memory and logs of the agent (.work-<n> for the workers of -j), in-process.shm with --in-process
@@ -189,6 +190,54 @@ Executed 1 input(s), 1 crash(es)
 The stack trace stops at the fuzz target: the frames of the fuzzer that call it are removed, here and in the crash reports (`*.txt`).
 
 The files of the directories (and their subdirectories) are run in order, except the crash reports (`*.txt`) and the hidden files. The exit code is 1 when an input crashes, so `repro --dir` can check the regressions in a script.
+
+The file of a race (`race-*`, see [`race`](#race)) runs under the race detector instead, in a new process for each attempt, until the same race is seen: at most 20 times. The attempts use the seed of the delays, and the other input, that are in the report next to it (`*.txt`).
+
+## `race`
+
+Finds data races: two threads that use the same memory without synchronization, when one of them writes. The other commands only see them when the result is wrong, which is rare.
+
+```shell
+dotnet fuzz race -t ParseHeader                                        # the corpus, the regressions and the seeds of the target
+dotnet fuzz race -t ParseHeader .fuzz/ParserFuzzTargets.ParseHeader/corpus/0a1b2c   # some inputs, or directories
+dotnet fuzz race -- dotnet test                                        # any command that starts .NET, with its child processes
+```
+
+```
+==race== MyParser.Cache.Entry.Count
+First: write by thread 4
+   at MyParser.Cache.Add in /src/MyParser/Cache.cs:line 42
+   at MyParser.Parser.Parse (lambda) in /src/MyParser/Parser.cs:line 17
+Then: read by thread 6
+   at MyParser.Cache.Trim in /src/MyParser/Cache.cs:line 58
+   at MyParser.Parser.Parse (lambda) in /src/MyParser/Parser.cs:line 21
+Seen: 3 time(s)
+Hash: 39f9bc4cbbae6c0a
+Input: .fuzz/ParserFuzzTargets.ParseHeader/corpus/0a1b2c (5 bytes)
+Saved: .fuzz/ParserFuzzTargets.ParseHeader/crashes/race-39f9bc4cbbae6c0a
+
+1 race(s), 0 publication(s)
+```
+
+The two accesses don't have to happen at the same time: the race is found when nothing orders them. So one run is often enough, and a correct program stays silent even when it is slow.
+
+| Option | Description |
+| --- | --- |
+| `--repeat` | Number of times each input runs. Default: 1. |
+| `--delay` | Make the threads wait for a short random time around their synchronization, to show the races that an unrelated lock usually hides. Slower. |
+| `--seed` | The seed of the delays, with `--delay`. Default: random. It is in each report. The same seed gives the same delays, not always the same schedule. |
+| `--include`, `--exclude` | The assemblies to check, as for `run`: by default, the projects and their direct references. The other ones are still followed, so their locks count. |
+| `--suppress` | A file with the races to hide. Each line is the name of a method, a field or a collection (`*` is a wildcard, `#` starts a comment). The output says how many races were hidden. |
+| `--publication` | Exit with 1 for a `publication` too. |
+| `--detector-memory` | What the detector can use in each process before it forgets the oldest accesses. Default: 1GB. A warning says when it happens, as races may then be missed. |
+| `--output`, `-o` | The directory of the corpus and crashes, as for `run`. |
+
+- **A race is saved in the crash directory**: `race-<hash>` is the smallest input that showed it, and `race-<hash>.txt` the report. The hash depends on the methods and on the fields, not on the lines, so it is the same after an unrelated change. Check the fix with [`repro`](#repro). `minimize` doesn't work on it.
+- **A race between two inputs** happens when the work that an input left running uses the same memory as a later one. The report names both.
+- **A `publication`** is an object given to another thread through an ordinary field. .NET guarantees that its fields are visible, so it is often harmless: it is printed, but not saved.
+- **The limits** apply to the target, not to the detector: its memory is added to `--memory-limit`, and the timeouts are multiplied by 10. The crashes and the timeouts of the target are saved, as `run` does.
+- **Exit codes**: 0 when nothing is found, 1 for a race or a crash, 2 for an error. With `-- <command>`, when nothing is found, it is the exit code of the command.
+- **Requirements**: .NET 10 or 11, x64 or Arm64, and no other profiler. When the detector can't work, or when no assembly is checked, the command fails: it never says that there is no race in that case. Native AOT isn't supported.
 
 ## `promote`
 

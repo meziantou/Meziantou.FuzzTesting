@@ -200,6 +200,21 @@ public sealed class AgentProcess : IFuzzExecutor
     /// <summary>How the memory limit is enforced (e.g. Job Object, cgroup, polling).</summary>
     public string MemoryLimitDescription { get; private set; } = "";
 
+    /// <summary>The number that identifies the next inputs in the reports of the race detector.</summary>
+    internal unsafe long InputNumber
+    {
+        get => _memory.Control->InputNumber;
+        set => _memory.Control->InputNumber = value;
+    }
+
+    /// <summary>
+    /// The limit of the process, which is the one of the target and what the race detector needs for itself: its memory
+    /// isn't counted against the target. 0: no limit.
+    /// </summary>
+    private int ProcessMemoryLimitMB => GetProcessMemoryLimitMB(MemoryLimitMB);
+
+    private int GetProcessMemoryLimitMB(int memoryLimitMB) => memoryLimitMB <= 0 ? 0 : memoryLimitMB + (_options.RaceDetector?.ReservedMemoryMB ?? 0);
+
     /// <summary>Starts the agent and loads the target.</summary>
     /// <exception cref="FuzzTargetException">The target is not found or is invalid.</exception>
     public static AgentProcess Start(AgentProcessOptions options)
@@ -532,6 +547,9 @@ public sealed class AgentProcess : IFuzzExecutor
         }
     }
 
+    /// <summary>The race detector makes the target slower: this is not a timeout of the target.</summary>
+    private int SlowdownFactor => _options.RaceDetector is null ? 1 : Races.RaceDetectorSession.TimeoutFactor;
+
     private LaunchSettings ComputeLaunchSettings(FuzzTargetInfo? info)
     {
         var memoryLimit = _options.MemoryLimitMB ?? (info?.MemoryLimitMB > 0 ? info.MemoryLimitMB : AgentProcessOptions.DefaultMemoryLimitMB);
@@ -589,7 +607,7 @@ public sealed class AgentProcess : IFuzzExecutor
         {
             // No Job Object or cgroup on macOS: the agent limits the growth of its address space itself
             startInfo.ArgumentList.Add("--address-space-limit-mb");
-            startInfo.ArgumentList.Add(settings.MemoryLimitMB.ToString(CultureInfo.InvariantCulture));
+            startInfo.ArgumentList.Add(GetProcessMemoryLimitMB(settings.MemoryLimitMB).ToString(CultureInfo.InvariantCulture));
         }
 
         startInfo.Environment["DOTNET_DbgEnableMiniDump"] = "0";
@@ -607,6 +625,13 @@ public sealed class AgentProcess : IFuzzExecutor
             startInfo.Environment[key] = value;
         }
 
+        if (_options.RaceDetector is { } detector)
+        {
+            startInfo.ArgumentList.Add("--race-detector");
+            startInfo.ArgumentList.Add(Races.RaceDetectorLibrary.Version.ToString(CultureInfo.InvariantCulture));
+            detector.AddVariables(startInfo.Environment);
+        }
+
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         process.ErrorDataReceived += (_, e) => AppendOutput(e.Data);
         process.OutputDataReceived += (_, e) => { };
@@ -620,7 +645,7 @@ public sealed class AgentProcess : IFuzzExecutor
             ApplyMemoryLimit(process, settings);
         }
 
-        Volatile.Write(ref _deadline, Stopwatch.GetTimestamp() + (long)(_options.StartupTimeout.TotalSeconds * Stopwatch.Frequency));
+        Volatile.Write(ref _deadline, Stopwatch.GetTimestamp() + (long)(_options.StartupTimeout.TotalSeconds * SlowdownFactor * Stopwatch.Frequency));
         Message? message = null;
         try
         {
@@ -647,6 +672,7 @@ public sealed class AgentProcess : IFuzzExecutor
         {
             TargetInfo = message.Value.GetTargetInfo();
             Timeout = _options.Timeout ?? (TargetInfo.TimeoutMs > 0 ? TimeSpan.FromMilliseconds(TargetInfo.TimeoutMs) : AgentProcessOptions.DefaultTimeout);
+            Timeout *= SlowdownFactor;
             OnAgentMemoryLimit(TargetInfo);
             return;
         }
@@ -749,7 +775,7 @@ public sealed class AgentProcess : IFuzzExecutor
             return;
         }
 
-        var limitBytes = (long)settings.MemoryLimitMB * 1024 * 1024;
+        var limitBytes = (long)GetProcessMemoryLimitMB(settings.MemoryLimitMB) * 1024 * 1024;
         if (_memoryLimit is not null && _memoryLimit.LimitBytes != limitBytes)
         {
             // The target defines its own limit (only known once a first agent loaded it). The previous agent has
@@ -915,7 +941,7 @@ public sealed class AgentProcess : IFuzzExecutor
                 workingSet = process.WorkingSet64;
             }
 
-            if (workingSet > MemoryLimitMB * 1024L * 1024L * _options.RecycleMemoryThreshold)
+            if (workingSet > ProcessMemoryLimitMB * 1024L * 1024L * _options.RecycleMemoryThreshold)
             {
                 RecycleCount++;
                 AddWarning($"The agent uses {workingSet / (1024 * 1024)} MB after {_executionsSinceStart} executions (memory leak?), restarting it");
@@ -996,7 +1022,7 @@ public sealed class AgentProcess : IFuzzExecutor
             {
                 process.Refresh();
                 var usage = _memoryLimit?.GetUsage(process) ?? process.WorkingSet64;
-                if (!process.HasExited && usage > MemoryLimitMB * 1024L * 1024L)
+                if (!process.HasExited && usage > ProcessMemoryLimitMB * 1024L * 1024L)
                 {
                     _killReason = KillReason.Memory;
                     KillProcess(process);

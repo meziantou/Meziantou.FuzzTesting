@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.Globalization;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
+using Meziantou.FuzzTesting.Engine.Races;
 using Meziantou.FuzzTesting.Instrumentation;
 using Meziantou.FuzzTesting.Solver;
 
@@ -46,6 +47,7 @@ internal sealed class CliApplication
             CreateListCommand(),
             CreateRunCommand(),
             CreateReproCommand(),
+            CreateRaceCommand(),
             CreatePromoteCommand(),
             CreateMinimizeCommand(),
             CreateCorpusMinimizeCommand(),
@@ -308,22 +310,7 @@ internal sealed class CliApplication
                 files.AddRange(FuzzProjectLayout.EnumerateInputFiles(directory));
             }
 
-            foreach (var input in inputValues)
-            {
-                if (Directory.Exists(input))
-                {
-                    files.AddRange(FuzzProjectLayout.EnumerateInputFiles(input));
-                }
-                else if (File.Exists(input))
-                {
-                    files.Add(input);
-                }
-                else
-                {
-                    throw new CliException($"Input '{input}' not found.");
-                }
-            }
-
+            files.AddRange(GetInputFiles(inputValues));
             var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
             using var agent = AgentProcess.Start(new AgentProcessOptions
             {
@@ -342,6 +329,13 @@ internal sealed class CliApplication
             foreach (var file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (RaceReport.IsReportFile(file))
+                {
+                    // Only the race detector sees the problem of this input
+                    crashCount += ReproduceRace(parseResult, assemblyPath, file, cancellationToken) ? 1 : 0;
+                    continue;
+                }
+
                 var data = File.ReadAllBytes(file);
                 var result = agent.Run(data);
                 var duration = result.Duration.TotalMilliseconds.ToString("F1", CultureInfo.InvariantCulture);
@@ -372,6 +366,169 @@ internal sealed class CliApplication
         }));
 
         return command;
+    }
+
+    private bool ReproduceRace(ParseResult parseResult, string assemblyPath, string file, CancellationToken cancellationToken)
+    {
+        var attempts = RaceRunner.Reproduce(
+            new RaceRunnerOptions
+            {
+                TargetAssemblyPath = assemblyPath,
+                TargetName = parseResult.GetValue(_target),
+                Timeout = parseResult.GetValue(_timeout),
+                MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                StackSizeKB = parseResult.GetValue(_stackSize),
+                Log = _output.WriteLine,
+            },
+            file,
+            cancellationToken: cancellationToken);
+        _output.WriteLine(attempts is null
+            ? string.Create(CultureInfo.InvariantCulture, $"OK: {file} (the race was not seen again in {RaceRunner.ReproductionAttempts} attempts)")
+            : string.Create(CultureInfo.InvariantCulture, $"RACE: {file} (seen again after {attempts} attempt(s))"));
+        return attempts is not null;
+    }
+
+    private Command CreateRaceCommand()
+    {
+        var inputs = new Argument<string[]>("inputs") { Description = "Input files or directories to run (default: the corpus and the regressions of the target), or -- and a command (e.g. -- dotnet test).", Arity = ArgumentArity.ZeroOrMore };
+        var output = new Option<string?>("--output", "-o") { Description = "Directory of the corpus and crashes (default: <project>/.fuzz/<target>)." };
+        var repeat = new Option<int>("--repeat") { Description = "Number of times each input runs.", DefaultValueFactory = _ => 1 };
+        var delay = new Option<bool>("--delay") { Description = "Make the threads wait for a short random time around their synchronization, to show rare races (slower)." };
+        var seed = new Option<ulong?>("--seed") { Description = "Seed of the delays (with --delay). It is in each report." };
+        var suppress = new Option<string[]>("--suppress") { Description = "Files with the methods, fields and collections whose races are hidden: one per line, * is a wildcard, # starts a comment." };
+        var publication = new Option<bool>("--publication") { Description = "Exit with 1 when an object is shared with another thread without synchronization, even if nothing else is wrong." };
+        var detectorMemory = new Option<int?>("--detector-memory") { Description = "Memory that the detector can use in each process before it forgets the oldest accesses (default: 1GB).", CustomParser = ValueParsers.ParseSizeMB };
+        var command = new Command("race", "Find data races while inputs, or any command that starts .NET, run.");
+        AddTargetSourceOptions(command);
+        command.Options.Add(_target);
+        command.Options.Add(output);
+        command.Options.Add(repeat);
+        command.Options.Add(delay);
+        command.Options.Add(seed);
+        command.Options.Add(_include);
+        command.Options.Add(_exclude);
+        command.Options.Add(suppress);
+        command.Options.Add(publication);
+        command.Options.Add(detectorMemory);
+        AddLimitOptions(command);
+        command.Arguments.Add(inputs);
+
+        command.SetAction((parseResult, cancellationToken) => ExecuteAsync(async () =>
+        {
+            if (parseResult.GetValue(seed) is not null && !parseResult.GetValue(delay))
+                throw new CliException("--seed needs --delay: it is the seed of the delays.");
+
+            if (parseResult.GetValue(repeat) < 1)
+                throw new CliException("--repeat must be 1 or more.");
+
+            if (parseResult.GetValue(detectorMemory) is <= 0)
+                throw new CliException("--detector-memory must be at least 1MB.");
+
+            var suppressions = new RaceSuppressions();
+            foreach (var file in parseResult.GetValue(suppress) ?? [])
+            {
+                if (!File.Exists(file))
+                    throw new CliException($"Suppression file '{file}' not found.");
+
+                suppressions.AddFile(file);
+            }
+
+            var detector = new RaceDetectorOptions
+            {
+                Delay = parseResult.GetValue(delay),
+                Seed = parseResult.GetValue(seed),
+                MemoryLimitMB = parseResult.GetValue(detectorMemory) ?? RaceDetectorOptions.DefaultMemoryLimitMB,
+            };
+            foreach (var value in parseResult.GetValue(_include) ?? [])
+            {
+                detector.Include.Add(value);
+            }
+
+            foreach (var value in parseResult.GetValue(_exclude) ?? [])
+            {
+                detector.Exclude.Add(value);
+            }
+
+            var values = parseResult.GetValue(inputs) ?? [];
+            RaceResult result;
+            if (parseResult.Tokens.Any(token => token.Type == System.CommandLine.Parsing.TokenType.DoubleDash))
+            {
+                if (values.Length == 0)
+                    throw new CliException("Specify the command to run after --.");
+
+                if (parseResult.GetValue(_target) is not null || parseResult.GetValue(repeat) != 1)
+                    throw new CliException("--target and --repeat can't be used with a command.");
+
+                result = await RaceRunner.RunCommandAsync(new RaceRunnerOptions { Detector = detector, Suppressions = suppressions, Log = _output.WriteLine }, values, cancellationToken);
+            }
+            else
+            {
+                var assemblyPath = await GetAssemblyAsync(parseResult, cancellationToken);
+                var target = FuzzTargetLister.Resolve(assemblyPath, parseResult.GetValue(_target));
+                var folderName = FuzzProjectLayout.GetTargetFolderName(target.FullName);
+                var projectDirectory = GetProjectDirectory(parseResult);
+                var outputDirectory = Path.GetFullPath(parseResult.GetValue(output) ?? FuzzProjectLayout.GetWorkingDirectory(projectDirectory, folderName));
+                if (parseResult.GetValue(output) is null)
+                {
+                    FuzzProjectLayout.IgnoreWorkingDirectory(Path.Combine(projectDirectory, FuzzProjectLayout.WorkingFolderName));
+                }
+
+                var files = values.Length > 0
+                    ? GetInputFiles(values)
+                    : [.. new[] { Path.Combine(outputDirectory, "corpus"), FuzzProjectLayout.GetCorpusDirectory(projectDirectory, folderName), FuzzProjectLayout.GetRegressionsDirectory(projectDirectory, folderName) }.SelectMany(FuzzProjectLayout.EnumerateInputFiles)];
+                var options = new RaceRunnerOptions
+                {
+                    Detector = detector,
+                    Suppressions = suppressions,
+                    Log = _output.WriteLine,
+                    TargetAssemblyPath = assemblyPath,
+                    TargetName = target.FullName,
+                    Timeout = parseResult.GetValue(_timeout),
+                    MemoryLimitMB = parseResult.GetValue(_memoryLimit),
+                    MallocLimitMB = parseResult.GetValue(_mallocLimit),
+                    StackSizeKB = parseResult.GetValue(_stackSize),
+                    RepeatCount = parseResult.GetValue(repeat),
+                    UseTargetSeeds = values.Length == 0,
+                    CrashDirectory = Path.Combine(outputDirectory, "crashes"),
+                };
+                result = await Task.Run(() => RaceRunner.RunInputs(options, [.. files.Select(file => new RaceInput(file, File.ReadAllBytes(file)))], cancellationToken), CancellationToken.None);
+                if (result.Findings.FirstOrDefault(finding => finding.InputPath is not null) is { } saved)
+                {
+                    _output.WriteLine("Reproduce with: dotnet fuzz repro " + GetReproArguments(parseResult, assemblyPath) + " \"" + saved.InputPath + "\"");
+                }
+            }
+
+            if (result.HasRaces || result.CrashCount > 0 || (result.HasPublications && parseResult.GetValue(publication)))
+                return ExitCrash;
+
+            return result.CommandExitCode ?? ExitSuccess;
+        }));
+
+        return command;
+    }
+
+    /// <summary>The input files given on the command line, and those of the directories.</summary>
+    private static List<string> GetInputFiles(IEnumerable<string> paths)
+    {
+        var files = new List<string>();
+        foreach (var path in paths)
+        {
+            if (Directory.Exists(path))
+            {
+                files.AddRange(FuzzProjectLayout.EnumerateInputFiles(path));
+            }
+            else if (File.Exists(path))
+            {
+                files.Add(path);
+            }
+            else
+            {
+                throw new CliException($"Input '{path}' not found.");
+            }
+        }
+
+        return files;
     }
 
     private Command CreatePromoteCommand()
@@ -442,6 +599,11 @@ internal sealed class CliApplication
             else
             {
                 File.Copy(inputPath, destination, overwrite: true);
+                if (RaceReport.IsReportFile(inputPath) && File.Exists(inputPath + ".txt"))
+                {
+                    // It has the seed of the delays, and the other input of the race
+                    File.Copy(inputPath + ".txt", destination + ".txt", overwrite: true);
+                }
             }
 
             _output.WriteLine("Promoted: " + destination);

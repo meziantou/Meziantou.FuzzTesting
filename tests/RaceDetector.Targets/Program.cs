@@ -9,6 +9,7 @@ return args.FirstOrDefault() switch
     "Probe" => Probe.Run(),
     "ProbeAddress" => Probe.RunWithAddress(),
     "LostUpdate" => PlantedBugs.LostUpdate(option),
+    "Children" => await Children.Run(),
     "Stacks" => Stacks.Run(option),
     "ExceptionLines" => Stacks.ExceptionLines(),
     "SharedServices" => Orders.SharedServices(option),

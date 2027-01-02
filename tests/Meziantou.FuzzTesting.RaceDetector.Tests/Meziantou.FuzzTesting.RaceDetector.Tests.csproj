@@ -7,6 +7,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\RaceDetector.Targets\RaceDetector.Targets.csproj" />
+    <ProjectReference Include="..\..\src\Meziantou.FuzzTesting.Cli\Meziantou.FuzzTesting.Cli.csproj" />
+    <ProjectReference Include="..\..\samples\Samples.Targets\Samples.Targets.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- The tests check the text of the lines that are reported. They must also run where the repository doesn't exist (containers) -->

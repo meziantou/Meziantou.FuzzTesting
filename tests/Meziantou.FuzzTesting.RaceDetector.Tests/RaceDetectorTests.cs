@@ -158,6 +158,16 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    /// <summary>It is often a cache that any thread can fill.</summary>
+    [Fact]
+    public async Task TwoWritesOfAReference_AreAPublication()
+    {
+        var result = await Execution.RunAsync("RacyElements", "Object");
+
+        Assert.Empty(result.Races);
+        Assert.Single(result.Publications);
+    }
+
     /// <summary>The instructions added to an access must not change its value, nor its exceptions.</summary>
     [Fact]
     public async Task Elements_KeepTheirValues()
@@ -188,7 +198,6 @@ public sealed partial class RaceDetectorTests
 
     [Theory]
     [InlineData("Element", "an element of an array")]
-    [InlineData("Object", "an element of an array")]
     [InlineData("Structure", "an element of an array")]
     [InlineData("FieldOfElement", "Pair.Left")]
     [InlineData("Generic", "an element of an array")]
@@ -204,6 +213,42 @@ public sealed partial class RaceDetectorTests
 
         Assert.NotEmpty(result.Races);
         Assert.All(result.Races.SelectMany(race => race.Accesses), access => Assert.EndsWith(name, access.Field, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Field", true)]
+    [InlineData("StaticField", true)]
+    [InlineData("Element", true)]
+    [InlineData("Generic", true)]
+    [InlineData("Reference", true)]
+    [InlineData("Nested", true)]
+    [InlineData("ChangedBeforePublication", true)]
+    [InlineData("Array", true)]
+    [InlineData("GivenToOther", true)]
+    [InlineData("Collection", true)]
+    [InlineData("ChangedByReader", true)]
+    [InlineData("CompareExchange", false)]
+    [InlineData("VolatileRead", false)]
+    [InlineData("VolatileField", false)]
+    public async Task ContentOfPublishedObject_IsNotARace(string scenario, bool isReported)
+    {
+        var result = await Execution.RunAsync("OrderedPublication", scenario);
+
+        Assert.Empty(result.Races);
+        Assert.Equal(isReported, result.Publications.Count > 0);
+    }
+
+    [Theory]
+    [InlineData("ChangedAfter")]
+    [InlineData("OtherMemory")]
+    [InlineData("TwoReaders")]
+    [InlineData("GenericNumber")]
+    [InlineData("GenericLong")]
+    public async Task Publication_DoesNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacyPublication", scenario);
+
+        Assert.NotEmpty(result.Races);
     }
 
     [Fact]

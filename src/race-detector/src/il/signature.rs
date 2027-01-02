@@ -69,6 +69,17 @@ impl TypeSig {
         )
     }
 
+    /// The index of the type parameter that this type is, and whether it belongs to a method.
+    pub(crate) fn type_parameter(&self) -> Option<(u32, bool)> {
+        let (code, index) = self.0.split_first()?;
+        if !matches!(*code, VAR | MVAR) {
+            return None;
+        }
+
+        let index = Reader::new(index).compressed().ok()?;
+        Some((index, *code == MVAR))
+    }
+
     /// Whether the value is an object, or the address of something in the memory that .NET manages.
     pub(crate) fn is_managed(&self) -> bool {
         match self.0.as_slice() {

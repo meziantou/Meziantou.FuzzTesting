@@ -66,6 +66,10 @@ pub(crate) struct Order {
     strands: Vec<Clock>,
     syncs: HashMap<Sync, Clock>,
     retired: VecDeque<Strand>,
+    /// When each strand started to use its number
+    starts: Vec<u64>,
+    /// What the strands whose number was used again knew
+    forgotten: Clock,
 }
 
 impl Order {
@@ -79,7 +83,11 @@ impl Order {
             let mut clock = Clock::default();
             clock.set(strand, time);
             if let Some(slot) = self.strands.get_mut(strand.0) {
+                self.forgotten.join(slot);
                 *slot = clock;
+            }
+            if let Some(start) = self.starts.get_mut(strand.0) {
+                *start = time;
             }
 
             return strand;
@@ -89,6 +97,7 @@ impl Order {
         let mut clock = Clock::default();
         clock.set(strand, 1);
         self.strands.push(clock);
+        self.starts.push(1);
         strand
     }
 
@@ -128,6 +137,39 @@ impl Order {
             // What the strand does next is not covered by this release
             clock.set(strand, clock.get(strand).saturating_add(1));
         }
+    }
+
+    /// Makes the next actions of a strand distinct from the previous ones.
+    pub(crate) fn tick(&mut self, strand: Strand) {
+        if let Some(clock) = self.strands.get_mut(strand.0) {
+            clock.set(strand, clock.get(strand).saturating_add(1));
+        }
+    }
+
+    /// What was finished for a strand at this epoch.
+    ///
+    /// Keeping each past clock would need too much memory. So the result also contains what the strand learned later from
+    /// the others, which can only hide a race.
+    pub(crate) fn knowledge(&self, epoch: Epoch) -> Clock {
+        let is_same_strand = self
+            .starts
+            .get(epoch.strand.0)
+            .is_some_and(|start| *start <= epoch.time);
+        let known = if is_same_strand {
+            self.strands.get(epoch.strand.0)
+        } else {
+            Some(&self.forgotten)
+        };
+        let mut clock = known.cloned().unwrap_or_default();
+        clock.set(epoch.strand, epoch.time);
+        clock
+    }
+
+    /// Whether a strand already knows all of this.
+    pub(crate) fn knows(&self, strand: Strand, clock: &Clock) -> bool {
+        self.strands
+            .get(strand.0)
+            .is_some_and(|known| known.contains(clock))
     }
 
     /// What was finished at the last release of an object.
@@ -259,5 +301,42 @@ mod tests {
 
         assert!(order.acquire(second, constructor));
         assert!(order.is_before(before, second));
+    }
+
+    #[test]
+    fn the_knowledge_at_an_epoch_has_no_later_action() {
+        let mut order = Order::default();
+        let (first, second, third) = (order.start(), order.start(), order.start());
+        let before = order.now(first);
+        order.release(first, LOCK);
+        order.acquire(second, LOCK);
+        let stored = order.now(second);
+        order.tick(second);
+        let after = order.now(second);
+
+        let knowledge = order.knowledge(stored);
+        assert!(knowledge.covers(before), "learned from the lock");
+        assert!(knowledge.covers(stored));
+        assert!(!knowledge.covers(after));
+        assert!(!order.knows(third, &knowledge));
+        assert!(order.knows(second, &knowledge));
+    }
+
+    #[test]
+    fn the_knowledge_of_an_old_strand_survives_the_reuse_of_its_number() {
+        let mut order = Order::default();
+        let first = order.start();
+        let before = order.now(first);
+        order.release(first, LOCK);
+        let old = order.start();
+        order.acquire(old, LOCK);
+        let stored = order.now(old);
+        order.finish(old);
+        while order.start() != old {
+            let other = order.start();
+            order.finish(other);
+        }
+
+        assert!(order.knowledge(stored).covers(before));
     }
 }

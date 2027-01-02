@@ -84,6 +84,7 @@ pub(crate) const LDSFLD: u16 = 0x7e;
 pub(crate) const LDSFLDA: u16 = 0x7f;
 pub(crate) const STSFLD: u16 = 0x80;
 pub(crate) const STOBJ: u16 = 0x81;
+pub(crate) const BOX: u16 = 0x8c;
 pub(crate) const LDELEMA: u16 = 0x8f;
 pub(crate) const LDELEM_I1: u16 = 0x90;
 pub(crate) const LDELEM_REF: u16 = 0x9a;

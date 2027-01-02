@@ -126,6 +126,25 @@ impl History {
         }
     }
 
+    /// The writes of this address that are not ordered before the strand.
+    pub(crate) fn unordered_writes(
+        &self,
+        order: &Order,
+        strand: Strand,
+        address: usize,
+    ) -> Vec<PastAccess> {
+        let offset = address.checked_rem(BLOCK_SIZE).unwrap_or(0);
+        let records = self.blocks.get(&address.saturating_sub(offset));
+        let bytes = byte_mask(offset, 1);
+        records
+            .into_iter()
+            .flatten()
+            .filter(|record| record.bytes & bytes != 0)
+            .map(|record| record.access)
+            .filter(|past| past.kind == AccessKind::Write && !order.is_before(past.epoch, strand))
+            .collect()
+    }
+
     /// Follows the objects that moved, and forgets those that don't exist anymore.
     pub(crate) fn relocate(&mut self, moves: &Moves) {
         self.blocks = std::mem::take(&mut self.blocks)

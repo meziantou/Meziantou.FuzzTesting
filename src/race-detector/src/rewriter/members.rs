@@ -1,12 +1,12 @@
 //! What the tokens of a module refer to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::Error;
 use crate::clr::metadata::{
-    FIELD_DEF, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Member, Metadata, STANDALONE_SIGNATURE,
-    TYPE_DEF, TYPE_SPEC, token_kind,
+    FIELD_DEF, GENERIC_PARAMETER, MEMBER_REF, METHOD_DEF, METHOD_SPEC, Member, Metadata,
+    STANDALONE_SIGNATURE, TYPE_DEF, TYPE_SPEC, token_kind,
 };
 use crate::il::signature::{
     GenericInstance, MethodSig, NamedType, TypeSig, read_field, read_instantiation, read_locals,
@@ -46,11 +46,15 @@ fn is_generated(type_name: &str) -> bool {
     name.starts_with("<>") || name.starts_with("<PrivateImplementationDetails>")
 }
 
+/// All the tokens of this kind.
+fn valid_tokens(metadata: &Metadata, kind: u32) -> impl Iterator<Item = u32> {
+    (kind.saturating_add(1)..).take_while(|token| metadata.is_valid(*token))
+}
+
 /// Reads all the signatures of a module, to know which types of the other modules are structures. These modules may not be
 /// loaded yet, and a wrong guess would make the method invalid.
 fn find_value_types(metadata: &Metadata) -> HashMap<u32, bool> {
-    let tokens =
-        |kind: u32| (kind.saturating_add(1)..).take_while(|token: &u32| metadata.is_valid(*token));
+    let tokens = |kind| valid_tokens(metadata, kind);
     let of_method = |signature: &[u8]| -> Option<Vec<TypeSig>> {
         let mut signature = MethodSig::read(signature).ok()?;
         signature.parameters.push(signature.result);
@@ -82,6 +86,13 @@ fn find_value_types(metadata: &Metadata) -> HashMap<u32, bool> {
         .collect()
 }
 
+/// The tokens of a method and of its type, which give a meaning to the type parameters.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Owners {
+    pub(crate) method: u32,
+    pub(crate) parent: u32,
+}
+
 /// The members of a module, each read once.
 #[derive(Debug)]
 pub(crate) struct Members {
@@ -90,6 +101,17 @@ pub(crate) struct Members {
     callees: HashMap<u32, Rc<Callee>>,
     /// Whether each type of the other modules is a structure, once it was needed
     value_types: Option<HashMap<u32, bool>>,
+    /// The type parameters whose values can't always be converted to an object, once it was needed
+    stack_only: Option<HashSet<(u32, u32)>>,
+}
+
+/// What must be known about a value to follow the references.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueKind {
+    Reference,
+    /// It depends on a type parameter, and is only known when the program runs
+    Generic,
+    Other,
 }
 
 impl Members {
@@ -99,6 +121,7 @@ impl Members {
             fields: HashMap::new(),
             callees: HashMap::new(),
             value_types: None,
+            stack_only: None,
         }
     }
 
@@ -183,6 +206,35 @@ impl Members {
             is_value_type,
         }
         .signature()?)
+    }
+
+    /// What a value is, for the code of this method of this type.
+    pub(crate) fn value_kind(&mut self, value: &TypeSig, owners: Owners) -> ValueKind {
+        if value.is_object() {
+            return ValueKind::Reference;
+        }
+
+        let Some((index, is_of_method)) = value.type_parameter() else {
+            return ValueKind::Other;
+        };
+        let metadata = self.metadata;
+        let stack_only = self.stack_only.get_or_insert_with(|| {
+            valid_tokens(&metadata, GENERIC_PARAMETER)
+                .filter_map(|token| metadata.generic_parameter(token).ok())
+                .filter(|parameter| parameter.allows_ref_struct)
+                .map(|parameter| (parameter.owner, parameter.index))
+                .collect()
+        });
+        let owner = if is_of_method {
+            owners.method
+        } else {
+            owners.parent
+        };
+        if stack_only.contains(&(owner, index)) {
+            ValueKind::Other
+        } else {
+            ValueKind::Generic
+        }
     }
 
     pub(crate) fn callee(&mut self, token: u32) -> Result<Rc<Callee>, Error> {

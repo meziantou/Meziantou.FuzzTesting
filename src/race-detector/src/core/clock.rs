@@ -50,6 +50,15 @@ impl Clock {
         changed
     }
 
+    /// Whether this clock knows everything that the other one knows.
+    pub(crate) fn contains(&self, other: &Self) -> bool {
+        other
+            .times
+            .iter()
+            .enumerate()
+            .all(|(index, time)| *time <= self.get(Strand(index)))
+    }
+
     /// Whether what happened at this epoch is ordered before the owner of this clock.
     pub(crate) fn covers(&self, epoch: Epoch) -> bool {
         epoch.time <= self.get(epoch.strand)

@@ -151,13 +151,20 @@ The size of an object is needed to know which accesses are in the array. The run
 
 `Get` and `Set` on an array with several dimensions are not checked.
 
+The third part follows the rules on the publication of objects.
+
+- **Content (O5):** when a read of a reference is not ordered with its write, the detector looks for what the writer had finished at that time. The accesses to the object from before that point are not reported anymore. This only applies to the object: the two threads are still not ordered for the rest of the memory, and a change of the object after its publication is a race.
+- **Chains:** an object that is found in a published one was visible at the same time as the first one, so it gets the same rights.
+- **References (O6):** the reference itself is written in the log as a `publication`, and not as a `race`.
+- **Type parameters:** whether a `T` is a reference is only known when the program runs, so the added code converts the value to an object to see it. This makes an allocation at each access when `T` is a structure.
+
+When another strand learned something after it stored the reference, the detector can also excuse it. This can hide a race, but keeping each past clock would need too much memory.
+
+The detector only follows the references that the checked code reads. So the content of an object can still give a **false race** when its reference goes through the code of .NET: the variables captured by a delegate, or the items of an immutable collection, when the delegate or the collection is shared without any order. The same happens with a reference inside a structure that is read as a whole.
+
 ## What the prototype doesn't do
 
-These are rules of the specification, for the next milestones. These can give **false races**, which was checked with a small program for each:
-
-- Publication (O5): the content of an object shared through an ordinary reference is reported.
-
-The others only miss races:
+These are rules of the specification, for the next milestones. The remaining causes of **false races** are described above. These only miss races:
 
 - Statistics counters (O3): `Interlocked.Increment` orders the threads even if its result is ignored.
 - Timers, as explained above.

@@ -34,9 +34,14 @@ internal sealed partial class Execution
     /// <summary>The lines written by the detector.</summary>
     public required IReadOnlyList<JsonElement> Log { get; init; }
 
-    public IReadOnlyList<Race> Races => [.. OfKind("race").Select(race => new Race([.. race.GetProperty("accesses").EnumerateArray().Select(ReadAccess)]))];
+    public IReadOnlyList<Race> Races => ReadRaces("race");
+
+    /// <summary>The references that were shared without any order, which is often harmless.</summary>
+    public IReadOnlyList<Race> Publications => ReadRaces("publication");
 
     public IEnumerable<JsonElement> OfKind(string kind) => Log.Where(line => line.GetProperty("kind").GetString() == kind);
+
+    private IReadOnlyList<Race> ReadRaces(string kind) => [.. OfKind(kind).Select(race => new Race([.. race.GetProperty("accesses").EnumerateArray().Select(ReadAccess)]))];
 
     public static Task<Execution> RunAsync(params string[] arguments) => RunWithAsync(variables: [], arguments);
 

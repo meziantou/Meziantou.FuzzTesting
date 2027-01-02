@@ -251,6 +251,7 @@ impl ModuleRewriter {
         let is_called_on_type = !signature.has_this || member.name == ".ctor";
         let target = Target {
             token,
+            parent: member.parent,
             name: format!("{type_name}.{}", member.name),
             type_name: type_name.to_owned(),
             is_static_constructor: is_checked && member.name == ".cctor",

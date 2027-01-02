@@ -19,8 +19,7 @@ internal static class Collections
         var c = new Counter();
         for (var i = 0; i < 2; i++)
         {
-            ThreadPool.UnsafeQueueUserWorkItem(_ => c.Value++, state: null);
-            Thread.Sleep(100); // The main thread doesn't wait for the work item in a way that orders them
+            Unordered.Run(() => c.Value++);
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
         }
 

@@ -110,6 +110,7 @@ public sealed class ConcolicExplorer
 
     private readonly HashSet<(int Site, int Outcome, int Occurrence)> _seen = [];
     private readonly Dictionary<(int Site, int Outcome, int Occurrence), int> _attempts = [];
+    private readonly Dictionary<(int Site, int Outcome, int Occurrence), int> _skips = [];
 
     /// <summary>
     /// Returns whether an outcome (site, outcome, number of times the execution takes it) is already covered by the fuzzer:
@@ -124,8 +125,22 @@ public sealed class ConcolicExplorer
     /// <summary>Number of distinct branch outcomes seen in the traces (the first occurrences of a branch are distinct outcomes).</summary>
     public int SeenOutcomeCount => _seen.Count;
 
+    /// <summary>
+    /// Returns whether an outcome that was not targeted because it looked covered (see <see cref="GetTargets"/>) is still
+    /// worth a try: no trace took it.
+    /// </summary>
+    public bool IsMissing((int Site, int Outcome, int Occurrence) outcome) => !_seen.Contains(outcome) && _attempts.GetValueOrDefault(outcome) < MaxAttempts;
+
     /// <summary>Returns the branch outcomes to try to reach from this trace, most recent first in the path.</summary>
-    public List<ConcolicTarget> GetTargets(ConcolicTrace trace, ReadOnlySpan<byte> input, IReadOnlyList<FuzzInputRead> reads)
+    /// <param name="trace">The trace.</param>
+    /// <param name="input">The input of the trace.</param>
+    /// <param name="reads">The reads of the input.</param>
+    /// <param name="skipped">
+    /// Receives the outcomes that are not targeted because <see cref="IsCovered"/> returned <see langword="true"/>, for the
+    /// first traces that skip them. Two edges can share an entry of the coverage map, so an outcome can look covered when no
+    /// input takes it. <see langword="null"/> to target them too: once all the inputs are traced, the covered outcomes were seen.
+    /// </param>
+    public List<ConcolicTarget> GetTargets(ConcolicTrace trace, ReadOnlySpan<byte> input, IReadOnlyList<FuzzInputRead> reads, List<(int Site, int Outcome, int Occurrence)>? skipped = null)
     {
         ArgumentNullException.ThrowIfNull(trace);
         ArgumentNullException.ThrowIfNull(reads);
@@ -164,15 +179,22 @@ public sealed class ConcolicExplorer
                     if (_seen.Contains(key) || !targeted.Add(key) || _attempts.GetValueOrDefault(key) >= MaxAttempts)
                         continue;
 
-                    if (IsCovered?.Invoke(branch.Site, outcome, outcomeCounts.GetValueOrDefault((branch.Site, outcome)) + 1) == true)
-                    {
-                        CoveredOutcomeCount++;
-                        continue;
-                    }
-
                     var constraint = ToConstraint(expression, branch, outcome);
                     if (constraint is null)
                         continue;
+
+                    if (skipped is not null && IsCovered?.Invoke(branch.Site, outcome, outcomeCounts.GetValueOrDefault((branch.Site, outcome)) + 1) == true)
+                    {
+                        CoveredOutcomeCount++;
+                        var skips = _skips.GetValueOrDefault(key);
+                        if (skips < MaxAttempts)
+                        {
+                            _skips[key] = skips + 1;
+                            skipped.Add(key);
+                        }
+
+                        continue;
+                    }
 
                     _attempts[key] = _attempts.GetValueOrDefault(key) + 1;
                     result.Add(CreateTarget(branch.Site, outcome, constraint, path, builder));

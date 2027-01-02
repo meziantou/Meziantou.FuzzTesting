@@ -194,6 +194,9 @@ public sealed class Fuzzer : IDisposable
     private AgentProcessOptions? _concolicAgentOptions;
     private AgentProcess? _concolicAgent;
     private readonly Queue<CorpusEntry> _concolicQueue = new();
+
+    // The inputs to trace again once the queue is empty, for the outcomes that only looked covered (see ConcolicExplorer.GetTargets)
+    private readonly Queue<(CorpusEntry Entry, List<(int Site, int Outcome, int Occurrence)> Outcomes)> _concolicSkippedQueue = new();
     private PendingConcolic? _pendingConcolic;
 
     // AutoConcolic: when concolic execution started, and the time the fuzzing loop spent on it (Stopwatch ticks)
@@ -1988,13 +1991,25 @@ public sealed class Fuzzer : IDisposable
             return true;
         }
 
-        if (!HasConcolicBudget() || !_concolicQueue.TryDequeue(out var entry))
+        if (!HasConcolicBudget())
             return false;
+
+        var isRetry = !_concolicQueue.TryDequeue(out var entry);
+        while (entry is null)
+        {
+            if (!_concolicSkippedQueue.TryDequeue(out var skipped))
+                return false;
+
+            if (skipped.Outcomes.Exists(_concolicExplorer!.IsMissing))
+            {
+                entry = skipped.Entry;
+            }
+        }
 
         // The start of the agent (once) is not counted: it would hold back concolic execution for 10 times its duration
         var agentStarted = _concolicAgent is not null;
         var traceStart = GetClock();
-        StartConcolic(entry);
+        StartConcolic(entry, isRetry);
         if (agentStarted)
         {
             _concolicCost += GetClock() - traceStart;
@@ -2003,7 +2018,7 @@ public sealed class Fuzzer : IDisposable
         return true;
     }
 
-    private void StartConcolic(CorpusEntry entry)
+    private void StartConcolic(CorpusEntry entry, bool isRetry)
     {
         AgentProcess agent;
         try
@@ -2015,6 +2030,7 @@ public sealed class Fuzzer : IDisposable
             _log("WARNING: concolic execution is disabled: the agent cannot start: " + ex.Message);
             _concolicExplorer = null;
             _concolicQueue.Clear();
+            _concolicSkippedQueue.Clear();
             return;
         }
 
@@ -2033,7 +2049,13 @@ public sealed class Fuzzer : IDisposable
 
             var reads = agent.Memory.ReadLog.ToArray();
 
-            var targets = _concolicExplorer!.GetTargets(trace, data, reads);
+            List<(int Site, int Outcome, int Occurrence)>? skipped = isRetry ? null : [];
+            var targets = _concolicExplorer!.GetTargets(trace, data, reads, skipped);
+            if (skipped is { Count: > 0 })
+            {
+                _concolicSkippedQueue.Enqueue((entry, skipped));
+            }
+
             if (targets.Count == 0)
                 return;
 

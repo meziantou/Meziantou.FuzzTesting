@@ -171,7 +171,17 @@ public sealed partial class RaceDetectorTests
     public async Task LargeProgram_Works()
     {
         var path = typeof(RaceDetectorTests).Assembly.Location;
-        var result = await Execution.StartProgramAsync(path, DetectorLibrary.GetPath(), variables: [], "--list-tests");
+        // By default, the program creates this folder next to itself, where it may not have the right to write
+        var directory = Directory.CreateTempSubdirectory("race-");
+        Execution result;
+        try
+        {
+            result = await Execution.StartProgramAsync(path, DetectorLibrary.GetPath(), variables: [], "--list-tests", "--results-directory", directory.FullName);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
 
         Assert.True(result.ExitCode == 0, $"Exit code {result.ExitCode}\n{result.Output}\n{result.Error}");
         Assert.Contains(nameof(LargeProgram_Works), result.Output, StringComparison.Ordinal);

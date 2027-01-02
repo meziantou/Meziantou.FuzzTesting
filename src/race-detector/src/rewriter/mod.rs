@@ -1,5 +1,6 @@
 //! Adds the hooks to the methods of a module, when it loads.
 
+mod collections;
 mod members;
 mod method;
 mod probe;
@@ -264,6 +265,11 @@ impl ModuleRewriter {
             is_synchronized,
             signature,
             model,
+            collection: if is_checked {
+                None
+            } else {
+                collections::find(type_name, &member.name, member.attributes)
+            },
         };
         let Some(output) = MethodRewriter::new(self, &target, body)?.rewrite()? else {
             return Ok(false);

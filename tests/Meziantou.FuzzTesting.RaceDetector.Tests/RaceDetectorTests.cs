@@ -414,6 +414,70 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    [Theory]
+    [InlineData("RacyContainerWrites")]
+    [InlineData("RacyContainerRead")]
+    [InlineData("RacyContainerWriteAfterRead")]
+    public async Task CollectionChangedWithoutLock_IsARace(string scenario)
+    {
+        var result = await Execution.RunAsync(scenario);
+
+        // Each collection is created, with its change, on a different line
+        var lines = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "Sources", "Containers.cs"));
+        var expected = lines.Select(line => line.Trim()).Where(line => line.StartsWith("return new(", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
+        var changes = result.Races.Select(race => race.Accesses.First(access => access.Operation == "write").Stack[0].Text);
+        Assert.Equal(expected, changes.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("OrderedContainerReads")]
+    [InlineData("OrderedContainerLocked")]
+    public async Task CollectionUsedCorrectly_IsSilent(string scenario)
+    {
+        var result = await Execution.RunAsync(scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("Published")]
+    [InlineData("CopyOnWrite")]
+    [InlineData("OwnCollections")]
+    [InlineData("Synchronized")]
+    [InlineData("AfterCollection")]
+    [InlineData("InsideDotNet")]
+    [InlineData("ThreadStatic")]
+    public async Task CorrectSharingOfACollection_IsSilent(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedContainerUse", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Fact]
+    public async Task RaceOfACollection_StartsAtTheCaller()
+    {
+        var result = await Execution.RunAsync("RacyContainerRead", "Dictionary");
+
+        var race = Assert.Single(result.Races);
+        Assert.Equal(["write", "read"], race.Accesses.Select(access => access.Operation));
+        Assert.Equal(
+            ["System.Collections.Generic.Dictionary`2.set_Item", "System.Collections.Generic.Dictionary`2.TryGetValue"],
+            race.Accesses.Select(access => access.Field));
+        Assert.All(race.Accesses, access => Assert.Equal("""return new(() => dictionary["b"] = 2, () => dictionary.TryGetValue("a", out _));""", access.Stack[0].Text));
+    }
+
+    [Fact]
+    public async Task RaceOfACollection_NamesTheMethodThatWasCalled()
+    {
+        // List.Add calls other methods of the list when the array is full
+        var result = await Execution.RunAsync("RacyContainerAcrossCollection");
+
+        var race = Assert.Single(result.Races);
+        Assert.All(race.Accesses, access => Assert.Equal("System.Collections.Generic.List`1.Add", access.Field));
+        Assert.All(race.Accesses, access => Assert.Equal("Unordered.Run(() => list.Add(1));", access.Stack[0].Text));
+    }
+
     [Fact]
     public async Task OrderedAccesses_AreSilent()
     {

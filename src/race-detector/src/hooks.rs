@@ -21,6 +21,8 @@ pub(crate) enum Hook {
     Write,
     /// An atomic operation that changes a number
     Update,
+    /// Creates, reads or changes a collection of .NET
+    UseCollection,
     /// Reads or writes a reference to an object
     ReadReference,
     WriteReference,
@@ -84,6 +86,7 @@ impl Hook {
             Self::Read => read as *const (),
             Self::Write => write as *const (),
             Self::Update => update as *const (),
+            Self::UseCollection => use_collection as *const (),
             Self::ReadReference => read_reference as *const (),
             Self::WriteReference => write_reference as *const (),
             Self::ObserveValue => observe_value as *const (),
@@ -148,7 +151,8 @@ impl Hook {
             Self::ObserveValue => vec![frame(), number(), object()],
             Self::ObtainReference => vec![address(), object(), frame()],
             Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
-            Self::LockAcquire
+            Self::UseCollection
+            | Self::LockAcquire
             | Self::ReadLockAcquire
             | Self::WriteLockAcquire
             | Self::UpgradeableLockAcquire
@@ -208,6 +212,24 @@ extern "C" fn write(address: usize, length: u32, frame: usize, site: u32) {
 extern "C" fn update(address: usize, length: u32, frame: usize, site: u32) {
     let length = usize::try_from(length).unwrap_or(0);
     detector::access(address, length, AccessKind::Update, frame, Site(site));
+}
+
+/// The usage is `None` when the collection is only created.
+pub(crate) const fn collection_usage(kind: Option<AccessKind>) -> u32 {
+    match kind {
+        Some(AccessKind::Read) => 1,
+        Some(AccessKind::Write | AccessKind::Update) => 2,
+        None => 0,
+    }
+}
+
+extern "C" fn use_collection(collection: usize, usage: u32, frame: usize, site: u32) {
+    let kind = match usage {
+        1 => Some(AccessKind::Read),
+        2 => Some(AccessKind::Write),
+        _ => None,
+    };
+    detector::use_collection(collection, kind, frame, Site(site));
 }
 
 /// Describes the object of a reference that a hook received.

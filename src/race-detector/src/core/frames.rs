@@ -58,6 +58,17 @@ impl Frames {
         }
     }
 
+    /// The innermost method and its stack, for a method that is called at this address without being a part of the stack.
+    pub(crate) fn caller_of(
+        &mut self,
+        stacks: &mut Stacks,
+        address: usize,
+    ) -> Option<(StackId, Site)> {
+        self.discard_callees(address);
+        let frame = self.frames.last()?;
+        Some((stacks.add(frame.caller, frame.site), frame.site))
+    }
+
     /// Forgets the frames called by the one at this address: they ended without saying so.
     pub(crate) fn discard_callees(&mut self, address: usize) {
         while self

@@ -89,6 +89,11 @@ pub(crate) enum Hook {
     EndWork,
     EnterService,
     LeaveService,
+    /// Around the tasks that a scheduler runs itself
+    EnterScheduler,
+    LeaveScheduler,
+    /// After a library created a collection that it keeps for itself
+    IgnoreCollection,
     /// Before the access to a static field, whose address proves that the static constructor ran
     StaticFieldAcquire,
     StaticConstructorAcquire,
@@ -176,6 +181,9 @@ impl Hook {
             Self::EndWork => end_work as *const (),
             Self::EnterService => enter_service as *const (),
             Self::LeaveService => leave_service as *const (),
+            Self::EnterScheduler => enter_scheduler as *const (),
+            Self::LeaveScheduler => leave_scheduler as *const (),
+            Self::IgnoreCollection => ignore_collection as *const (),
             Self::StaticFieldAcquire => static_field_acquire as *const (),
             Self::StaticConstructorAcquire => static_constructor_acquire as *const (),
             Self::StaticConstructorRelease => static_constructor_release as *const (),
@@ -212,7 +220,10 @@ impl Hook {
             | Self::EndWork
             | Self::EnterService
             | Self::LeaveService
+            | Self::EnterScheduler
+            | Self::LeaveScheduler
             | Self::Unblock => vec![frame()],
+            Self::IgnoreCollection => vec![object()],
             Self::AnyWaitHandleRelease
             | Self::RegisteredWaitAcquire
             | Self::Enter
@@ -688,6 +699,18 @@ extern "C" fn enter_service(frame: usize) {
 
 extern "C" fn leave_service(frame: usize) {
     detector::leave_service(frame);
+}
+
+extern "C" fn enter_scheduler(frame: usize) {
+    detector::enter_scheduler(frame);
+}
+
+extern "C" fn leave_scheduler(frame: usize) {
+    detector::leave_scheduler(frame);
+}
+
+extern "C" fn ignore_collection(collection: usize) {
+    detector::ignore_collection(collection);
 }
 
 /// The address is not needed: computing it makes the runtime run the static constructor, or wait for its end.

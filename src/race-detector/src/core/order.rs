@@ -184,6 +184,17 @@ impl Order {
         }
     }
 
+    /// Puts a strand after what another one did so far.
+    pub(crate) fn follow(&mut self, strand: Strand, previous: Strand) {
+        let Some(known) = self.strands.get(previous.0).cloned() else {
+            return;
+        };
+        if let Some(clock) = self.strands.get_mut(strand.0) {
+            clock.join(&known);
+        }
+        self.tick(previous);
+    }
+
     /// Makes the next actions of a strand distinct from the previous ones.
     pub(crate) fn tick(&mut self, strand: Strand) {
         if let Some(clock) = self.strands.get_mut(strand.0) {
@@ -303,6 +314,18 @@ mod tests {
             !order.is_before(after, second),
             "what comes after the release is not ordered"
         );
+    }
+
+    #[test]
+    fn a_strand_follows_what_another_one_did_so_far() {
+        let mut order = Order::default();
+        let (first, second) = (order.start(), order.start());
+        let before = order.now(first);
+        order.follow(second, first);
+
+        assert!(order.is_before(before, second));
+        assert!(!order.is_before(order.now(first), second));
+        assert!(!order.is_before(order.now(second), first));
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub(crate) enum Model {
     UseThreadData,
     /// Runs an object, whose strand is only ordered after those who gave it
     Run(Source),
+    /// Runs a task for its scheduler, as a part of the caller
+    RunScheduled,
     /// Runs the first method of a thread
     RunThread(Source),
     /// Runs the callback of a timer, whose strand is only ordered after those who set it
@@ -175,6 +177,7 @@ impl Model {
             | Self::SignalAndWait => THIS,
             Self::WaitHandles => Source::Handles,
             Self::Service
+            | Self::RunScheduled
             | Self::AcquireReads
             | Self::UseThreadData
             | Self::SignalAny
@@ -325,6 +328,20 @@ const KNOWN: &[Known] = &[
         "ExecuteWithThreadLocal",
         2,
         Model::Run(THIS),
+    ),
+    // The schedulers that are not the thread pool can rely on running their tasks one after the other
+    Known(
+        "System.Threading.Tasks.TaskScheduler",
+        "TryExecuteTask",
+        1,
+        Model::RunScheduled,
+    ),
+    // What the scheduler of a synchronization context posts
+    Known(
+        "System.Threading.Tasks.SynchronizationContextTaskScheduler+<>c",
+        "<.cctor>b__8_0",
+        1,
+        Model::RunScheduled,
     ),
     Known(
         "System.Threading.ThreadPoolWorkQueue",

@@ -148,6 +148,8 @@ pub(crate) struct Detector {
     held: Vec<Held>,
     /// The collections of .NET that the checked code uses. The other ones belong to .NET
     used_collections: HashSet<usize>,
+    /// The collections that a library created for itself
+    ignored_collections: HashSet<usize>,
     /// The channels of each `SafeSocketHandle`. Some systems forget them before the last data is received
     sockets: HashMap<usize, Channels>,
     /// Who will run each object that was given to another thread, and how many times it ran
@@ -609,6 +611,14 @@ impl Detector {
         }
     }
 
+    /// Puts a strand after what another one did so far, in all the orders.
+    fn follow(&mut self, strand: Strand, previous: Strand) {
+        self.order.follow(strand, previous);
+        if let Some(locks) = &mut self.locks {
+            locks.order.follow(strand, previous);
+        }
+    }
+
     /// The input that an action of a strand belongs to. `known` is what was found for its previous action: the order that
     /// gave it can be forgotten since, to use less memory.
     fn input_of(&self, strand: Strand, known: Option<u64>) -> Option<u64> {
@@ -763,6 +773,11 @@ impl Detector {
             .iter()
             .filter_map(|collection| moves.locate(*collection))
             .collect();
+        self.ignored_collections = self
+            .ignored_collections
+            .iter()
+            .filter_map(|collection| moves.locate(*collection))
+            .collect();
         self.sockets = self
             .sockets
             .iter()
@@ -826,6 +841,8 @@ struct Running {
     /// The frame of the method that runs it
     frame: usize,
     strand: Strand,
+    /// The one that continues after it, when a scheduler runs it
+    scheduler: Option<Strand>,
     /// The last input whose start is known to be before it
     input: Option<u64>,
 }
@@ -840,6 +857,8 @@ struct Thread {
     running: Vec<Running>,
     /// The frames of the services whose synchronization is ignored
     services: Vec<usize>,
+    /// The frames of the schedulers that run a task
+    schedulers: Vec<usize>,
     /// The orders of the variables that are on the stack. Each work item of the thread puts its own ones at the same place
     stack_orders: Vec<Sync>,
     /// The method that an exception is leaving
@@ -888,6 +907,7 @@ impl Thread {
             frames: Frames::default(),
             running: Vec::new(),
             services: Vec::new(),
+            schedulers: Vec::new(),
             stack_orders: Vec::new(),
             unwinding: None,
             collection_call: None,
@@ -945,6 +965,11 @@ impl Thread {
             self.finish(detector, &ended);
         }
         while self.services.pop_if(|service| *service < frame).is_some() {}
+        while self
+            .schedulers
+            .pop_if(|scheduler| *scheduler < frame)
+            .is_some()
+        {}
         let number = self.number;
         if !detector.held.is_empty() {
             detector.held.retain(|held| {
@@ -968,6 +993,9 @@ impl Thread {
     fn finish(&mut self, detector: &mut Detector, ended: &Running) {
         self.forget_stack_orders(detector, ended.frame);
         detector.pass(ended.strand, self.data());
+        if let Some(scheduler) = ended.scheduler {
+            detector.follow(scheduler, ended.strand);
+        }
         detector.order.finish(ended.strand);
         if let Some(locks) = &mut detector.locks {
             locks.order.finish(ended.strand);
@@ -991,6 +1019,16 @@ impl Thread {
                 .last()
                 .is_none_or(|running| *service < running.frame)
         })
+    }
+
+    /// The strand of the scheduler that is going to run a task itself, and not through the thread pool.
+    fn scheduler(&mut self, detector: &mut Detector) -> Option<Strand> {
+        let scheduler = *self.schedulers.last()?;
+        let is_direct = self
+            .running
+            .last()
+            .is_none_or(|running| scheduler < running.frame);
+        is_direct.then(|| self.strand(detector))
     }
 
     /// Whether this synchronization orders the strand where it happens.
@@ -1160,6 +1198,7 @@ impl Thread {
         self.running.push(Running {
             frame,
             strand,
+            scheduler: None,
             input: None,
         });
         strand
@@ -1277,7 +1316,10 @@ pub(crate) fn use_collection(
 ) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if collection < FIRST_VALID_ADDRESS || thread.is_in_service() {
+        if collection < FIRST_VALID_ADDRESS
+            || thread.is_in_service()
+            || detector.ignored_collections.contains(&collection)
+        {
             return;
         }
 
@@ -1565,7 +1607,14 @@ pub(crate) fn start_work(item: Sync, frame: usize, site: Site) {
         if let Some(outer) = thread.running.last() {
             detector.pass(outer.strand, thread.data());
         }
+        let scheduler = thread.scheduler(detector);
         let strand = thread.start(detector, frame);
+        if let Some(scheduler) = scheduler {
+            detector.follow(strand, scheduler);
+            if let Some(running) = thread.running.last_mut() {
+                running.scheduler = Some(scheduler);
+            }
+        }
         detector.acquire(strand, item, site);
         if item.kind == SyncKind::Handoff
             && let Some(locks) = &mut detector.locks
@@ -1607,6 +1656,28 @@ pub(crate) fn leave_service(frame: usize) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
         thread.services.pop_if(|service| *service == frame);
+    });
+}
+
+/// A scheduler runs a task itself until the end of a method. What it does before and after is ordered with the task.
+pub(crate) fn enter_scheduler(frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        thread.schedulers.push(frame);
+    });
+}
+
+pub(crate) fn leave_scheduler(frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        thread.schedulers.pop_if(|scheduler| *scheduler == frame);
+    });
+}
+
+/// A library created a collection that the program never gets.
+pub(crate) fn ignore_collection(collection: usize) {
+    with_thread(|detector, _| {
+        detector.ignored_collections.insert(collection);
     });
 }
 

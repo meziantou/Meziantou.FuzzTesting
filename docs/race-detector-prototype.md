@@ -93,7 +93,7 @@ Following everything is correct but hides most races. In `SharedServices`, two w
 | `new Timer` | 0 | 2 (.NET 10), 8 (.NET 11), and 20 since the fourth part below |
 | `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
 
-The list has 56 entries, all in `System.Private.CoreLib`, and 20 more for `ReaderWriterLock`, which is in another assembly, and for details that only exist on some systems or versions:
+The list has 68 entries, all in `System.Private.CoreLib`, and 59 more for what is in other assemblies, such as `ReaderWriterLock` and the sockets, and for details that only exist on some systems or versions:
 
 - **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
 - **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
@@ -323,6 +323,11 @@ The fourteenth part checks the pass criteria:
 - **Random programs:** `RandomPrograms.cs` writes programs made of random valid IL. Each batch of 500 must give the same output with and without the detector. 30,000 of them did. The optimizations of .NET 10 can move the check of a null reference after a call, so a few programs have two right results without the detector.
 - **The number of runs** of the specification needs `MEZIANTOU_RACE_RELEASE_TESTS=1`. The workflow `race-detector.yml` sets it when it is started by hand, on the eight platforms.
 - **The tests of this repository:** in the code of January 2027, before the accesses of the watchdog to the process of the agent had a lock, the detector finds 2 distinct races in `AgentProcessTests` and `FuzzerTests`, in 2 runs of 2. Both are real.
+
+The fifteenth part removes the false races found on Meziantou.Framework:
+
+- **Task schedulers:** a scheduler that is not the thread pool can rely on running its tasks one after the other, like the exclusive one of `ConcurrentExclusiveSchedulerPair`, or the one of a user interface. So a task that runs in `TaskScheduler.TryExecuteTask` is ordered after what its caller did, and before what its caller does next. The tasks that a scheduler runs in two different work items are still not ordered. But when a scheduler allows several tasks at the same time, and runs two of them one after the other in the same work item, a race between the two is missed.
+- **The private collections of `System.Collections.Immutable`:** it keeps a `Stack<T>` for each thread, and the work items of this thread use it without any order. The detector took it for a collection of the program when the program gave an immutable collection to `List<T>.AddRange`. The collections that this library creates are now ignored: it never gives them to the program.
 
 ## What the prototype doesn't do
 

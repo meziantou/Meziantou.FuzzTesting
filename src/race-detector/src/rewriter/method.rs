@@ -234,6 +234,8 @@ impl<'a> MethodRewriter<'a> {
                 }
                 if is_checked {
                     self.add_call(start, index, instruction)?;
+                } else if instruction.code == op::NEWOBJ && self.module.follows_references {
+                    self.ignore_collection(index, instruction)?;
                 }
             }
             op::LDFLD | op::STFLD | op::LDSFLD | op::STSFLD if is_volatile => {
@@ -460,6 +462,21 @@ impl<'a> MethodRewriter<'a> {
     ) -> Result<impl Iterator<Item = Instruction> + use<>, Error> {
         let frame = self.load_frame()?;
         Ok(frame.into_iter().chain(self.call(hook)?))
+    }
+
+    /// After a library that is not checked created a collection for itself. It can keep one for each thread, which the work
+    /// items of this thread then use without any order.
+    fn ignore_collection(&mut self, index: usize, instruction: &Instruction) -> Result<(), Error> {
+        let token = instruction.token().ok_or(IlError::Invalid)?;
+        let callee = self.module.members.callee(token)?;
+        if collections::is_collection(&callee.type_name) {
+            let hook = self.call(Hook::IgnoreCollection)?;
+            self.edits.after(
+                index,
+                std::iter::once(Instruction::new(op::DUP, Argument::None)).chain(hook),
+            );
+        }
+        Ok(())
     }
 
     /// Tells how the method uses its collection, when it starts.
@@ -1712,6 +1729,7 @@ impl<'a> MethodRewriter<'a> {
             | Model::ReceiveShared
             | Model::ReadFile(_)
             | Model::Service => Vec::new(),
+            Model::RunScheduled => self.frame_hook(Hook::EnterScheduler)?.collect(),
             Model::Send(source) => self.object_hook(Hook::SocketRelease, source)?,
             Model::FinishSocketOperation => self.finish_socket_operation()?,
             Model::SendShared => self
@@ -1883,6 +1901,7 @@ impl<'a> MethodRewriter<'a> {
             | Model::UseThreadData
             | Model::AcquireReads
             | Model::Service => Vec::new(),
+            Model::RunScheduled => self.frame_hook(Hook::LeaveScheduler)?.collect(),
         };
         self.edits.before(index, instructions);
         if model.is_work() && is_isolated {

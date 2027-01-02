@@ -34,6 +34,8 @@ return args.FirstOrDefault() switch
     "OrderedPublication" => Publication.Ordered(option),
     "RacyPublication" => Publication.Racy(option),
     "OrderedTimers" => await Timers.Ordered(option),
+    "OrderedSchedulers" => await Schedulers.Ordered(option),
+    "RacySchedulers" => Schedulers.Racy(option),
     "OrderedSynchronization" => await Synchronization.Ordered(option),
     "RacySynchronization" => Synchronization.Racy(option),
     "OrderedTransfers" => await Transfers.Ordered(option),

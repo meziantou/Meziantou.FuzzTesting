@@ -352,6 +352,36 @@ public sealed partial class RaceDetectorTests
     }
 
     [Theory]
+    [InlineData("OneThread")]
+    [InlineData("Await")]
+    [InlineData("Inline")]
+    [InlineData("Exception")]
+    [InlineData("Exclusive")]
+    [InlineData("ConcurrentThenExclusive")]
+    [InlineData("SynchronizationContext")]
+    [InlineData("ImmutableCollection")]
+    [InlineData("ImmutableCollectionInterface")]
+    public async Task OrdersOfAScheduler_AreSilent(string scenario)
+    {
+        var results = await Execution.RunWithAndWithoutDelaysAsync("OrderedSchedulers", scenario);
+
+        Assert.All(results, AssertSilent);
+    }
+
+    [Theory]
+    [InlineData("Starter", "Counter.Value")]
+    [InlineData("TwoSchedulers", "Counter.Value")]
+    [InlineData("OutsideOfTheScheduler", "Counter.Value")]
+    [InlineData("Concurrent", "Counter.Value")]
+    [InlineData("ImmutableCollection", "List`1")]
+    public async Task Schedulers_DoNotHideARace(string scenario, string name)
+    {
+        var result = await Execution.RunAsync("RacySchedulers", scenario);
+
+        Assert.Contains(result.Races.SelectMany(race => race.Accesses), access => access.Field.Contains(name, StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData("ManualResetEvent")]
     [InlineData("AutoResetEvent")]
     [InlineData("Mutex")]

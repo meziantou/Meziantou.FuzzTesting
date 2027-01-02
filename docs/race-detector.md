@@ -97,6 +97,7 @@ It checks the fields, the elements of arrays, spans and `ref` variables, and the
 - an ordinary access that conflicts with a `volatile` field or with `Volatile`;
 - bugs that are not data races: a check and an action that are each under a lock, but not together;
 - a collection inside another type of .NET, and `Hashtable`;
+- a race between two tasks that a custom `TaskScheduler` runs one after the other in the same work item, when it could also run them at the same time;
 - a deadlock with `SemaphoreSlim.WaitAsync`, or between a thread and a `Task.WaitAll`;
 - a race on a field whose type is an enumeration, or a structure of .NET that is not a common value (`int?`, `DateTime`, `Guid`, numbers, tuples...), when it is only used through its methods;
 - what was forgotten at the memory limit. A warning says when this happens.

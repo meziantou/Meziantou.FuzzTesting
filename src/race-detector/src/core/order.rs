@@ -16,6 +16,12 @@ const RETIRED_STRANDS: usize = 1024;
 pub(crate) enum SyncKind {
     /// A lock, identified by its object
     Lock,
+    /// The end of the writes of a reader-writer lock, which everyone that enters the lock follows
+    Writers,
+    /// The end of the reads of a reader-writer lock, which only the writers follow
+    Readers,
+    /// The end of the reads that can become writes: only one thread at a time can make them
+    Upgradeable,
     /// An object given by a strand to another one that it starts, or that waits for it
     Handoff,
     /// The end of the callbacks of a timer, identified by the timer
@@ -44,12 +50,22 @@ impl SyncKind {
         matches!(
             self,
             Self::Lock
+                | Self::Writers
+                | Self::Readers
+                | Self::Upgradeable
                 | Self::Handoff
                 | Self::Callbacks
                 | Self::WaitHandle
                 | Self::Content
                 | Self::Atomic
         )
+    }
+}
+
+impl SyncKind {
+    /// Whether the methods that use it call each other, so that it must be followed inside a service too.
+    pub(crate) const fn is_reader_writer(self) -> bool {
+        matches!(self, Self::Writers | Self::Readers | Self::Upgradeable)
     }
 }
 

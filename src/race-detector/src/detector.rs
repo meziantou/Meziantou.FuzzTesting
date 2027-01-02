@@ -423,6 +423,11 @@ impl Thread {
         })
     }
 
+    /// Whether this synchronization orders the strand where it happens.
+    fn follows(&self, kind: SyncKind) -> bool {
+        kind.is_reader_writer() || !self.is_in_service()
+    }
+
     /// What is known about the value of this access. Without a type parameter, it is a reference.
     fn take_observed(&mut self) -> Observed {
         self.observed.take().unwrap_or(Observed {
@@ -607,7 +612,7 @@ pub(crate) fn observe_value(size: usize, is_reference: bool) {
 pub(crate) fn acquire(sync: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if sync.address >= FIRST_VALID_ADDRESS && !thread.is_in_service() {
+        if sync.address >= FIRST_VALID_ADDRESS && thread.follows(sync.kind) {
             let strand = thread.strand(detector);
             detector.acquire(strand, sync, site);
         }
@@ -631,7 +636,7 @@ pub(crate) fn acquire_content(object: Target, frame: usize) {
 pub(crate) fn release(sync: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if sync.address >= FIRST_VALID_ADDRESS && !thread.is_in_service() {
+        if sync.address >= FIRST_VALID_ADDRESS && thread.follows(sync.kind) {
             let strand = thread.strand(detector);
             detector.release(strand, sync, site);
             if sync.kind == SyncKind::Atomic

@@ -238,15 +238,15 @@ impl ModuleRewriter {
         }
 
         let signature = MethodSig::read(&member.signature)?;
-        let model = if self.role == Role::Core {
+        let model = if self.role == Role::Checked {
+            None
+        } else {
             runtime::find(type_name, &member.name, &signature).map(|(index, model)| {
                 if index < runtime::KNOWN_COUNT {
                     known.insert(index);
                 }
                 model
             })
-        } else {
-            None
         };
         let body = Body::read(&self.info.il_body(self.module, token)?)?;
         let is_checked = self.role == Role::Checked;

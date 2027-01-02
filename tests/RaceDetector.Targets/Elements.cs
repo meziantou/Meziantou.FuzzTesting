@@ -150,7 +150,7 @@ internal static class Elements
             "Stack" => (UseStack, UseStack),
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
-        RunTwice(actions.Item1, actions.Item2);
+        Unordered.Run(actions.Item1, actions.Item2);
         return 0;
     }
 
@@ -214,7 +214,7 @@ internal static class Elements
                 () => Volatile.Read(ref returned)![0]++),
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
-        RunTwice(actions.Item1, actions.Item2);
+        Unordered.Run(actions.Item1, actions.Item2);
         return 0;
     }
 
@@ -226,15 +226,6 @@ internal static class Elements
     {
         ref var value = ref c.Value;
         value++;
-    }
-
-    private static void RunTwice(Action first, Action second)
-    {
-        foreach (var action in new[] { first, second })
-        {
-            ThreadPool.UnsafeQueueUserWorkItem(_ => action(), state: null);
-            Thread.Sleep(150);
-        }
     }
 
     private static void Show<T>(T value) => Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{typeof(T).Name}: {value}"));

@@ -1,5 +1,6 @@
 //! Adds the hooks to one method.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::collections::{self, Owner, Usage};
@@ -81,7 +82,24 @@ struct Access {
 enum Origin {
     /// The stack of the thread: nobody else uses it
     Local,
+    /// The result of `newobj`: a new object, or a structure that is on the stack
+    Created,
     Shape(Shape),
+}
+
+impl Origin {
+    /// What a value is when it comes from one of two branches.
+    fn join(self, other: Self) -> Option<Self> {
+        const ADDRESS: Origin = Origin::Shape(Shape::Address);
+        const VALUE: Origin = Origin::Shape(Shape::Value);
+        match (self, other) {
+            (first, second) if first == second => Some(first),
+            // It can be in an object
+            (Self::Local, ADDRESS) | (ADDRESS, Self::Local) => Some(ADDRESS),
+            (Self::Created, VALUE) | (VALUE, Self::Created) => Some(VALUE),
+            _ => None,
+        }
+    }
 }
 
 /// The names of the fields contain the name of their type.
@@ -94,6 +112,8 @@ pub(super) struct MethodRewriter<'a> {
     target: &'a Target,
     body: Body,
     entry_points: Vec<bool>,
+    /// The instructions that jump to each instruction, once they are needed
+    jumps: Option<HashMap<usize, Vec<usize>>>,
     locals: Vec<TypeSig>,
     /// The locals added for the hooks: their type, the use that they have, and their index
     temporaries: Vec<(TypeSig, usize, u16)>,
@@ -119,6 +139,7 @@ impl<'a> MethodRewriter<'a> {
         };
         Ok(Self {
             entry_points: body.entry_points(),
+            jumps: None,
             module,
             target,
             body,
@@ -991,8 +1012,9 @@ impl<'a> MethodRewriter<'a> {
 
         match self.origin(start, 0) {
             Some(Origin::Local | Origin::Shape(Shape::Value)) => Ok(false),
+            Some(Origin::Created) if field.in_value_type == Some(true) => Ok(false),
             Some(Origin::Shape(Shape::Address)) => Ok(true),
-            Some(Origin::Shape(Shape::Unknown)) | None => {
+            Some(Origin::Created | Origin::Shape(Shape::Unknown)) | None => {
                 Err(Error::Unsupported("a field of a value of an unknown type"))
             }
         }
@@ -1649,9 +1671,72 @@ impl<'a> MethodRewriter<'a> {
             .is_some_and(|producer| producer.code == op::LDSFLDA)
     }
 
+    /// The instructions that can run just before this one, and leave their values on the stack. Empty for the start of a
+    /// handler, as .NET gives it its value.
+    fn previous(&mut self, index: usize) -> Option<Vec<usize>> {
+        let mut result = Vec::new();
+        if let Some(previous) = index.checked_sub(1) {
+            let code = self.body.instructions.get(previous)?.code;
+            if Opcode::find(code)?.continues || matches!(code, 0x39..=0x45) {
+                result.push(previous);
+            }
+        }
+
+        if *self.entry_points.get(index)? {
+            let jumps = self.jumps.get_or_insert_with(|| self.body.jumps());
+            result.extend(jumps.get(&index).into_iter().flatten());
+        }
+
+        Some(result)
+    }
+
+    /// The instructions that can give a value, in all the branches, where `depth` is the number of values above it.
+    fn producers(&mut self, index: usize, depth: usize) -> Option<Vec<usize>> {
+        let mut result = Vec::new();
+        let mut visited = HashSet::new();
+        let mut pending = vec![(index, depth)];
+        while let Some((index, depth)) = pending.pop() {
+            if !visited.insert((index, depth)) {
+                continue; // A loop
+            }
+
+            let previous = self.previous(index)?;
+            if previous.is_empty() {
+                return None;
+            }
+
+            for index in previous {
+                let code = self.body.instructions.get(index)?.code;
+                let (pops, pushes) = self.stack_effect(index, Opcode::find(code)?)?;
+                if depth >= pushes {
+                    pending.push((index, depth.checked_sub(pushes)?.checked_add(pops)?));
+                } else if code == op::DUP {
+                    pending.push((index, 0));
+                } else {
+                    result.push(index);
+                }
+            }
+        }
+
+        Some(result)
+    }
+
     /// What the value is, where `depth` is the number of values above it.
     fn origin(&mut self, index: usize, depth: usize) -> Option<Origin> {
-        let producer = self.producer(index, depth)?;
+        let mut result: Option<Origin> = None;
+        for producer in self.producers(index, depth)? {
+            let origin = self.origin_of(producer)?;
+            result = Some(match result {
+                Some(result) => result.join(origin)?,
+                None => origin,
+            });
+        }
+
+        result
+    }
+
+    /// What an instruction gives.
+    fn origin_of(&mut self, producer: usize) -> Option<Origin> {
         let instruction = self.body.instructions.get(producer)?.clone();
         let number = |first| match instruction.argument {
             Argument::Byte(number) => usize::from(number),
@@ -1659,7 +1744,7 @@ impl<'a> MethodRewriter<'a> {
             _ => usize::from(instruction.code.saturating_sub(first)),
         };
         let shape = match instruction.code {
-            op::DUP => return self.origin(producer, 0),
+            op::NEWOBJ => return Some(Origin::Created),
             op::LDLOCA | op::LDLOCA_S | op::LDARGA | op::LDARGA_S => return Some(Origin::Local),
             op::LDARG_0..=op::LDARG_3 | op::LDARG_S | op::LDARG => {
                 self.argument_shape(number(op::LDARG_0))?

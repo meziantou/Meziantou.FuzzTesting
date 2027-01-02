@@ -153,6 +153,10 @@ The size of an object is needed to know which accesses are in the array. The run
 
 `Get` and `Set` on an array with several dimensions are not checked.
 
+A field of a structure is only an access to the memory when the structure is in an object, not when it is a copy on the stack. The detector finds it by following the instructions backward, in all the branches that give the value, as `a ??= b` and `a ? b : c` have two.
+
+A method of a structure of .NET reads its fields in code that is not checked. So a field of type `int?` that is only read with `HasValue` can have a race that is not found.
+
 The third part follows the rules on the publication of objects.
 
 - **Content (O5):** when a read of a reference is not ordered with its write, the detector looks for what the writer had finished at that time. The accesses to the object from before that point are not reported anymore. This only applies to the object: the two threads are still not ordered for the rest of the memory, and a change of the object after its publication is a race.

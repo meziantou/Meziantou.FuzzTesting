@@ -211,6 +211,8 @@ public sealed partial class RaceDetectorTests
     [InlineData("Span", "a reference to a variable")]
     [InlineData("CopiedStructure", "Counter.Pair")]
     [InlineData("Initialized", "Counter.Pair")]
+    [InlineData("JoinedReferences", "Pair.Left")]
+    [InlineData("JoinedValues", "Counter.Pair")]
     [InlineData("UseAfterReturn", "an element of an array")]
     public async Task RacyElements_AreFound(string scenario, string name)
     {
@@ -235,6 +237,7 @@ public sealed partial class RaceDetectorTests
     [InlineData("CompareExchange", false)]
     [InlineData("VolatileRead", false)]
     [InlineData("VolatileField", false)]
+    [InlineData("MethodAsDelegate", false)]
     public async Task ContentOfPublishedObject_IsNotARace(string scenario, bool isReported)
     {
         var result = await Execution.RunAsync("OrderedPublication", scenario);

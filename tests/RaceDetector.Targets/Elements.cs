@@ -20,6 +20,7 @@ internal static class Elements
     {
         public int Value;
         public Pair Pair;
+        public Pair? Optional;
     }
 
     private enum Small : short
@@ -49,6 +50,8 @@ internal static class Elements
         Show(Store(new int?[3], 12));
         Show(Direct());
         Show(ByReference());
+        Show(Joined(new Counter(), isFirst: true));
+        Show(Joined(new Counter { Optional = new Pair { Left = 8 } }, isFirst: false));
 
         ShowException(() => Store(new int[3], 1, index: 3));
         ShowException(() => Store(new int[3], 1, index: -1));
@@ -124,6 +127,26 @@ internal static class Elements
 
         return string.Create(CultureInfo.InvariantCulture, $"{copy.Left} {copy.Right} {c.Pair.Left} {c.Pair.Right is null} {c.Value} {local}");
     }
+
+    /// <summary>The fields of structures that come from several branches.</summary>
+    private static string Joined(Counter c, bool isFirst)
+    {
+        var other = new Counter { Pair = new Pair { Left = 5 } };
+        var local = new Pair { Left = 6 };
+        var total = 0;
+        for (var i = 0; i < 3; i++)
+        {
+            total += (i == 1 ? ref c.Pair : ref other.Pair).Left;
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{GetOptional(c)} {GetOptional(c)} {(isFirst ? ref c.Pair : ref other.Pair).Left} {(isFirst ? ref local : ref other.Pair).Left} {(isFirst ? c.Pair : other.Pair).Left} {(isFirst ? (1, 2) : GetNumbers()).Item2} {total}");
+    }
+
+    private static int GetOptional(Counter c) => (c.Optional ??= new Pair { Left = 7 }).Left;
+
+    private static (int, int) GetNumbers() => (3, 4);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Increment(ref int value) => value++;
@@ -203,6 +226,8 @@ internal static class Elements
             "Span" => (() => numbers.AsSpan()[1]++, () => numbers.AsSpan()[1]++),
             "CopiedStructure" => (() => c.Pair = new Pair { Left = 1 }, () => Use(c.Pair)),
             "Initialized" => (() => c.Pair = default, () => c.Pair = default),
+            "JoinedReferences" => (() => c.Pair.Left++, () => Use((numbers.Length > 0 ? ref c.Pair : ref pairs[0]).Left)),
+            "JoinedValues" => (() => c.Pair = new Pair { Left = 1 }, () => Use((numbers.Length > 0 ? c.Pair : pairs[0]).Left)),
             "UseAfterReturn" => (
                 () =>
                 {

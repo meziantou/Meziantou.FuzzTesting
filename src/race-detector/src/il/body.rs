@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::opcodes::{Opcode, Operand, long_branch};
+use super::opcodes::{self as op, Opcode, Operand, long_branch};
 use super::reader::{IlError, Reader};
 
 const TINY_FORMAT: u8 = 2;
@@ -270,6 +270,25 @@ impl Body {
         }
 
         Ok(())
+    }
+
+    /// The instructions that jump to each instruction, without the ones that empty the stack.
+    pub(crate) fn jumps(&self) -> HashMap<usize, Vec<usize>> {
+        let mut result: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (index, instruction) in self.instructions.iter().enumerate() {
+            let targets = match &instruction.argument {
+                Argument::Branch(target) if instruction.code != op::LEAVE => {
+                    std::slice::from_ref(target)
+                }
+                Argument::Switch(targets) => targets,
+                _ => continue,
+            };
+            for target in targets {
+                result.entry(*target).or_default().push(index);
+            }
+        }
+
+        result
     }
 
     /// Whether an instruction can be reached from elsewhere than the previous one.

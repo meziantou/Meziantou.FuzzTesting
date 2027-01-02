@@ -70,11 +70,17 @@ internal static class Publication
                     Use(node.Value);
                 }],
             "ChangedByReader" => [() => root.Next = Create(), () => root.Next!.Value++],
+            "MethodAsDelegate" => [UseMethodAsDelegate, UseMethodAsDelegate],
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
         Unordered.Run(actions);
         return 0;
     }
+
+    /// <summary>The compiler keeps the delegate in a static field that it writes without any order.</summary>
+    private static void UseMethodAsDelegate() => Use(new[] { 1, 2 }.Count(IsEven));
+
+    private static bool IsEven(int value) => value % 2 == 0;
 
     public static int Racy(string? scenario)
     {

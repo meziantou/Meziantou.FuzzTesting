@@ -98,6 +98,7 @@ It checks the fields, the elements of arrays, spans and `ref` variables, and the
 - bugs that are not data races: a check and an action that are each under a lock, but not together;
 - a collection inside another type of .NET, and `Hashtable`;
 - a deadlock with `SemaphoreSlim.WaitAsync`, or between a thread and a `Task.WaitAll`;
+- a race on a field whose type is a structure of .NET, when it is only read through its methods and properties, such as `HasValue` of an `int?` or `Year` of a `DateTime`;
 - what was forgotten at the memory limit. A warning says when this happens.
 
 **A report can be wrong** when the detector doesn't see what orders the threads:

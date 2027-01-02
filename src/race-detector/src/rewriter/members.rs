@@ -46,6 +46,18 @@ fn is_generated(type_name: &str) -> bool {
     name.starts_with("<>") || name.starts_with("<PrivateImplementationDetails>")
 }
 
+/// Whether the compiler uses this name for a cached delegate, or for the state of an async method or of an iterator.
+fn is_generated_field(name: &str) -> bool {
+    // The delegate of a method used as a value, such as "<0>__IsValid". A captured variable has its name between < and >.
+    let is_cached_method = name
+        .strip_prefix('<')
+        .and_then(|name| name.split_once(">__"))
+        .is_some_and(|(number, _)| {
+            !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+        });
+    is_cached_method || name.starts_with("<>") || name.starts_with("CS$<>")
+}
+
 /// All the tokens of this kind.
 fn valid_tokens(metadata: &Metadata, kind: u32) -> impl Iterator<Item = u32> {
     (kind.saturating_add(1)..).take_while(|token| metadata.is_valid(*token))
@@ -174,8 +186,7 @@ impl Members {
     }
 
     fn is_ignored(&self, member: &Member, definition: Option<u32>) -> bool {
-        // The compiler uses these names for cached delegates, and for the state of async methods and iterators
-        if member.name.starts_with("<>") || member.name.starts_with("CS$<>") {
+        if is_generated_field(&member.name) {
             return true;
         }
 
@@ -282,5 +293,33 @@ impl Members {
             name: member.name,
             signature,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_generated_field;
+
+    #[test]
+    fn the_fields_of_the_compiler_are_known() {
+        for name in [
+            "<>9__8_0",
+            "<>1__state",
+            "CS$<>8__locals1",
+            "<0>__IsValid",
+            "<12>__Parse",
+        ] {
+            assert!(is_generated_field(name), "{name}");
+        }
+
+        for name in [
+            "count",
+            "_count",
+            "<count>5__2",
+            "<Name>k__BackingField",
+            "<a1>__b",
+        ] {
+            assert!(!is_generated_field(name), "{name}");
+        }
     }
 }

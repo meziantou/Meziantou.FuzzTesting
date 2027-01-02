@@ -315,6 +315,41 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    [Theory]
+    [InlineData("VolatileRead")]
+    [InlineData("UsedResult")]
+    [InlineData("CompareExchange")]
+    [InlineData("Reference")]
+    [InlineData("SpinLock")]
+    [InlineData("OnlyUpdates")]
+    [InlineData("OrdinaryRead")]
+    [InlineData("VolatileWrite")]
+    [InlineData("WriteBeforeUpdate")]
+    public async Task OrdersOfAnAtomicOperation_AreSilent(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedAtomics", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("Increment")]
+    [InlineData("Decrement")]
+    [InlineData("Add")]
+    [InlineData("Or")]
+    [InlineData("Exchange")]
+    [InlineData("WriteAfterUpdate")]
+    [InlineData("UpdateAfterWrite")]
+    [InlineData("WriteAfterOwnUpdate")]
+    [InlineData("Element")]
+    [InlineData("CompareExchange")]
+    public async Task AtomicOperations_DoNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacyAtomics", scenario);
+
+        Assert.NotEmpty(result.Races);
+    }
+
     [Fact]
     public async Task OrderedAccesses_AreSilent()
     {

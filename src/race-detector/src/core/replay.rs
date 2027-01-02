@@ -26,6 +26,11 @@ enum Event {
         at: usize,
         size: usize,
     },
+    Update {
+        strand: usize,
+        at: usize,
+        size: usize,
+    },
 }
 
 impl Event {
@@ -34,15 +39,17 @@ impl Event {
             Self::Acquire { strand, .. }
             | Self::Release { strand, .. }
             | Self::Read { strand, .. }
-            | Self::Write { strand, .. } => strand,
+            | Self::Write { strand, .. }
+            | Self::Update { strand, .. } => strand,
         }
     }
 
-    /// The bytes accessed, and whether they are written.
-    const fn access(self) -> Option<(usize, usize, bool)> {
+    /// The bytes accessed, and how.
+    const fn access(self) -> Option<(usize, usize, AccessKind)> {
         match self {
-            Self::Read { at, size, .. } => Some((at, size, false)),
-            Self::Write { at, size, .. } => Some((at, size, true)),
+            Self::Read { at, size, .. } => Some((at, size, AccessKind::Read)),
+            Self::Write { at, size, .. } => Some((at, size, AccessKind::Write)),
+            Self::Update { at, size, .. } => Some((at, size, AccessKind::Update)),
             _ => None,
         }
     }
@@ -67,15 +74,12 @@ fn detect(events: &[Event]) -> Vec<usize> {
                 order.acquire(strand, sync(lock));
             }
             Event::Release { lock, .. } => order.release(strand, sync(lock)),
-            Event::Read { at, size, .. } | Event::Write { at, size, .. } => {
+            Event::Read { .. } | Event::Write { .. } | Event::Update { .. } => {
+                let (at, size, kind) = event.access().unwrap();
                 let access = Access {
                     address: at,
                     size,
-                    kind: if matches!(event, Event::Write { .. }) {
-                        AccessKind::Write
-                    } else {
-                        AccessKind::Read
-                    },
+                    kind,
                     stack,
                     origin: 0,
                 };
@@ -109,13 +113,13 @@ fn define(events: &[Event]) -> Vec<usize> {
             }
         }
 
-        if let Some((at, size, is_write)) = event.access() {
+        if let Some((at, size, kind)) = event.access() {
             let is_racy = (0..b).any(|a| {
                 events[a]
                     .access()
-                    .is_some_and(|(other, length, other_writes)| {
+                    .is_some_and(|(other, length, other_kind)| {
                         !row[a]
-                            && (is_write || other_writes)
+                            && (kind == AccessKind::Write || other_kind == AccessKind::Write)
                             && at < other.strict_add(length)
                             && other < at.strict_add(size)
                     })
@@ -149,10 +153,11 @@ impl Random {
         let lock = self.below(3).strict_add(1);
         let at = self.below(20).strict_add(0x100);
         let size = [1, 2, 4, 8, 16][self.below(5)];
-        match self.below(6) {
+        match self.below(7) {
             0 => Event::Acquire { strand, lock },
             1 => Event::Release { strand, lock },
             2 | 3 => Event::Read { strand, at, size },
+            4 => Event::Update { strand, at, size },
             _ => Event::Write { strand, at, size },
         }
     }

@@ -59,6 +59,7 @@ pub(crate) const LDLOCA_S: u16 = 0x12;
 pub(crate) const LDC_I4: u16 = 0x20;
 pub(crate) const LDC_I8: u16 = 0x21;
 pub(crate) const DUP: u16 = 0x25;
+pub(crate) const POP: u16 = 0x26;
 pub(crate) const JMP: u16 = 0x27;
 pub(crate) const CALL: u16 = 0x28;
 pub(crate) const CALLI: u16 = 0x29;

@@ -4,6 +4,7 @@ use super::reader::{IlError, Reader, write_compressed};
 
 pub(crate) const VOID: u8 = 0x01;
 pub(crate) const BOOLEAN: u8 = 0x02;
+const I1: u8 = 0x04;
 pub(crate) const U1: u8 = 0x05;
 pub(crate) const I2: u8 = 0x06;
 pub(crate) const I4: u8 = 0x08;
@@ -67,6 +68,11 @@ impl TypeSig {
             self.0.as_slice(),
             [OBJECT | CLASS | STRING | SZARRAY | ARRAY, ..] | [GENERICINST, CLASS, ..]
         )
+    }
+
+    /// An integer or a floating-point number.
+    pub(crate) fn is_number(&self) -> bool {
+        matches!(*self.0, [I1..=R8 | NATIVE_INT | NATIVE_UINT])
     }
 
     /// A structure with type arguments, such as a span.

@@ -15,6 +15,8 @@ const BLOCK_SIZE: usize = 8;
 pub(crate) enum AccessKind {
     Read,
     Write,
+    /// An atomic operation that changes a number. Only an ordinary write conflicts with it
+    Update,
 }
 
 /// An access to memory.
@@ -108,7 +110,7 @@ impl History {
 
             if order.is_before(past.epoch, strand) {
                 // Whatever races with the old access later also races with this one, so the old one is not needed
-                if is_write || past.kind == AccessKind::Read {
+                if is_write || past.kind != AccessKind::Write {
                     record.bytes &= !bytes;
                 }
             } else if (is_write || past.kind == AccessKind::Write) && !races.contains(&past) {

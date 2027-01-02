@@ -437,6 +437,101 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    /// <summary>The origin of the library in the <c>.deps.json</c> file, the patterns, and what must be checked.</summary>
+    [Theory]
+    [InlineData("project", null, null, true, true)]
+    [InlineData("reference", null, null, true, true)]
+    [InlineData("package", null, null, true, false)]
+    [InlineData("package", "RaceDetector.Lib*", null, true, true)]
+    [InlineData("package", "Other; *", null, true, true)]
+    [InlineData("package", "*", "*.Library", true, false)]
+    [InlineData("project", null, "racedetector.library", true, false)]
+    [InlineData("project", null, "*", false, false)]
+    [InlineData(null, null, null, true, true)]
+    public async Task OnlyTheSelectedCode_IsChecked(string? origin, string? include, string? exclude, bool isProgramChecked, bool isLibraryChecked)
+    {
+        using var application = new Application(origin);
+        foreach (var (scenario, isFound) in new[]
+        {
+            ("InProgram", isProgramChecked),
+            ("CalledByLibrary", isProgramChecked),
+            ("ListGivenToLibrary", isProgramChecked),
+            ("InLibrary", isLibraryChecked),
+        })
+        {
+            var result = await application.RunAsync(include, exclude, "RacySelection", scenario);
+
+            Assert.True(result.Races.Count > 0 == isFound, $"{scenario}: {string.Join('\n', result.Races)}");
+            string[] names = [.. isProgramChecked ? ["RaceDetector.Targets.dll"] : Array.Empty<string>(), .. isLibraryChecked ? ["RaceDetector.Library.dll"] : Array.Empty<string>()];
+            var modules = result.OfKind("checked").Select(line => Path.GetFileName(line.GetProperty("module").GetString())).Order(StringComparer.Ordinal);
+            Assert.Equal(names.Order(StringComparer.Ordinal), modules);
+        }
+    }
+
+    /// <summary>The synchronization is followed everywhere, also in a library that is not checked.</summary>
+    [Theory]
+    [InlineData("LibraryLock", "project")]
+    [InlineData("LibraryLock", "package")]
+    [InlineData("LibrarySingleton", "project")]
+    [InlineData("LibrarySingleton", "package")]
+    [InlineData("LibraryExplicitSingleton", "project")]
+    [InlineData("LibraryExplicitSingleton", "package")]
+    public async Task SynchronizationOfALibrary_IsFollowed(string scenario, string origin)
+    {
+        using var application = new Application(origin);
+        for (var i = 0; i < 3; i++)
+        {
+            var result = await application.RunAsync(include: null, exclude: null, "OrderedSelection", scenario);
+
+            Assert.Empty(result.Races);
+        }
+    }
+
+    /// <summary>An assembly of .NET is checked only when a pattern names it.</summary>
+    [Theory]
+    [InlineData("System.Collections.Immutable", true)]
+    [InlineData("System.*", true)]
+    [InlineData("*", false)]
+    public async Task AssemblyOfDotNet_CanBeChecked(string include, bool isChecked)
+    {
+        var result = await Execution.RunWithAsync(new() { ["MEZIANTOU_RACE_INCLUDE"] = include }, "OrderedSelection", "Framework");
+
+        Assert.Empty(result.Races);
+        Assert.Equal(isChecked, result.OfKind("checked").Any(line => line.GetProperty("module").GetString()!.EndsWith("System.Collections.Immutable.dll", StringComparison.Ordinal)));
+        Assert.DoesNotContain(result.OfKind("checked"), line => line.GetProperty("module").GetString()!.Contains("System.Private.", StringComparison.Ordinal));
+    }
+
+    /// <summary>.NET uses static counters that the whole process shares. They must not order the program when they are checked.</summary>
+    [Fact]
+    public async Task CheckingDotNet_DoesNotHideTheRacesOfTheProgram()
+    {
+        var result = await Execution.RunWithAsync(new() { ["MEZIANTOU_RACE_INCLUDE"] = "System.*;Microsoft.*" }, "RacySelection", "AroundCounterOfDotNet");
+
+        Assert.Contains(result.Races, race => race.Accesses.All(access => access.Field.StartsWith("RaceDetector.Targets.", StringComparison.Ordinal)));
+    }
+
+    /// <summary>The methods with a known meaning keep it when their assembly is checked.</summary>
+    [Fact]
+    public async Task CheckingDotNet_KeepsTheOrderOfItsMethods()
+    {
+        var result = await Execution.RunWithAsync(new() { ["MEZIANTOU_RACE_INCLUDE"] = "System.Net.Sockets" }, "OrderedTransfers", "SocketAsync");
+
+        Assert.Contains(result.OfKind("checked"), line => line.GetProperty("module").GetString()!.EndsWith("System.Net.Sockets.dll", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Races, race => race.Accesses.Any(access => access.Field.StartsWith("RaceDetector.Targets.", StringComparison.Ordinal)));
+    }
+
+    /// <summary>A collection is still checked as a whole, and not field by field.</summary>
+    [Theory]
+    [InlineData("LinkedList")]
+    [InlineData("SortedDictionary")]
+    public async Task CheckingDotNet_KeepsTheRacesOfItsCollections(string collection)
+    {
+        var result = await Execution.RunWithAsync(new() { ["MEZIANTOU_RACE_INCLUDE"] = "System.Collections" }, "RacyContainerRead", collection);
+
+        Assert.Contains(result.OfKind("checked"), line => line.GetProperty("module").GetString()!.EndsWith("System.Collections.dll", StringComparison.Ordinal));
+        Assert.Single(result.Races);
+    }
+
     /// <summary>The limit is much lower than what these programs need.</summary>
     [Theory]
     [InlineData("Objects")]
@@ -582,7 +677,7 @@ public sealed partial class RaceDetectorTests
         Execution result;
         try
         {
-            result = await Execution.StartProgramAsync(path, DetectorLibrary.GetPath(), variables: [], "--list-tests", "--results-directory", directory.FullName);
+            result = await Execution.StartProgramAsync(path, DetectorLibrary.GetPath(), new() { ["MEZIANTOU_RACE_INCLUDE"] = "*;xunit*" }, "--list-tests", "--results-directory", directory.FullName);
         }
         finally
         {
@@ -594,6 +689,7 @@ public sealed partial class RaceDetectorTests
         Assert.Empty(result.OfKind("error"));
         Assert.Empty(result.OfKind("skipped"));
         Assert.Single(result.OfKind("end"));
+        Assert.Contains(result.OfKind("checked"), line => line.GetProperty("module").GetString()!.EndsWith("xunit.v3.core.dll", StringComparison.Ordinal));
     }
 
     [Fact]

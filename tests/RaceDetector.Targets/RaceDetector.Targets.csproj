@@ -7,4 +7,7 @@
     <!-- Keep the paths of the source files on CI, instead of "/_/" -->
     <DeterministicSourcePaths>false</DeterministicSourcePaths>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RaceDetector.Library\RaceDetector.Library.csproj" />
+  </ItemGroup>
 </Project>

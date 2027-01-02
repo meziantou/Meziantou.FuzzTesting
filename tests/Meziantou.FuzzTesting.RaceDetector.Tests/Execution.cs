@@ -46,9 +46,11 @@ internal sealed partial class Execution
     public static Task<Execution> RunAsync(params string[] arguments) => RunWithAsync(variables: [], arguments);
 
     /// <summary>Runs the program with the detector, and checks that both worked until the end.</summary>
-    public static async Task<Execution> RunWithAsync(Dictionary<string, string> variables, params string[] arguments)
+    public static Task<Execution> RunWithAsync(Dictionary<string, string> variables, params string[] arguments) => RunWithAsync(TargetsPath, variables, arguments);
+
+    public static async Task<Execution> RunWithAsync(string path, Dictionary<string, string> variables, params string[] arguments)
     {
-        var result = await StartAsync(DetectorLibrary.GetPath(), variables, arguments);
+        var result = await StartProgramAsync(path, DetectorLibrary.GetPath(), variables, arguments);
         Assert.True(result.ExitCode == 0, $"Exit code {result.ExitCode}\n{result.Output}\n{result.Error}");
         Assert.Empty(result.OfKind("error"));
         Assert.Empty(result.OfKind("skipped"));

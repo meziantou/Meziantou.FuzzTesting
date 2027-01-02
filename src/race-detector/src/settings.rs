@@ -2,12 +2,17 @@
 
 use std::env;
 
+use crate::selection::Patterns;
+
 /// The file that receives the reports. The process that starts the program reads it.
 const LOG: &str = "MEZIANTOU_RACE_LOG";
 const MODE: &str = "MEZIANTOU_RACE_MODE";
 const SYNC: &str = "MEZIANTOU_RACE_SYNC";
 const GC: &str = "MEZIANTOU_RACE_GC";
 const TRACE: &str = "MEZIANTOU_RACE_TRACE";
+/// The assemblies to check in addition to the user code, and those not to check: patterns separated by semicolons
+const INCLUDE: &str = "MEZIANTOU_RACE_INCLUDE";
+const EXCLUDE: &str = "MEZIANTOU_RACE_EXCLUDE";
 /// In megabytes
 pub(crate) const MEMORY: &str = "MEZIANTOU_RACE_MEMORY";
 
@@ -49,6 +54,8 @@ pub(crate) struct Settings {
     pub(crate) trace: bool,
     /// The memory that the detector can use before it forgets old accesses, in bytes
     pub(crate) memory: usize,
+    /// Which assemblies are checked
+    pub(crate) patterns: Patterns,
 }
 
 /// The path of the log. Without it, nothing can be reported.
@@ -70,6 +77,15 @@ impl Settings {
                     .position(|known| *known == value)
                     .ok_or_else(|| format!("{name}: unknown value '{value}'"))
             })
+        };
+        let patterns = |name| {
+            variable(name)
+                .unwrap_or_default()
+                .split(';')
+                .map(str::trim)
+                .filter(|pattern| !pattern.is_empty())
+                .map(str::to_owned)
+                .collect()
         };
         Ok(Self {
             mode: match option(MODE, &["race", "probe"])? {
@@ -93,6 +109,10 @@ impl Settings {
                     .and_then(|megabytes: usize| megabytes.checked_mul(MEGABYTE))
                     .ok_or_else(|| format!("{MEMORY}: '{value}' is not a number of megabytes"))
             })?,
+            patterns: Patterns {
+                include: patterns(INCLUDE),
+                exclude: patterns(EXCLUDE),
+            },
         })
     }
 }
@@ -109,6 +129,19 @@ mod tests {
         assert_eq!(settings.gc, GcMode::Follow);
         assert!(!settings.trace);
         assert_eq!(settings.memory, 1024 * 1024 * 1024);
+        assert_eq!(settings.patterns, Patterns::default());
+    }
+
+    #[test]
+    fn the_patterns_are_separated_by_semicolons() {
+        let settings = Settings::parse(|name| match name {
+            INCLUDE => Some("Package.*; System.Text.Json;;".to_owned()),
+            EXCLUDE => Some("*.Tests".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(settings.patterns.include, ["Package.*", "System.Text.Json"]);
+        assert_eq!(settings.patterns.exclude, ["*.Tests"]);
     }
 
     #[test]

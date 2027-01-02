@@ -185,6 +185,11 @@ pub(crate) fn is_owner(member: &str) -> bool {
     OWNERS.contains(&member)
 }
 
+/// Whether the methods of this type of .NET say what they do with the collection.
+pub(crate) fn is_known(type_name: &str) -> bool {
+    COLLECTIONS.contains(&type_name) || HELPERS.contains(&type_name) || is_view(type_name)
+}
+
 fn is_view(type_name: &str) -> bool {
     let mut names = type_name.split('+');
     names.next().is_some_and(|collection| {

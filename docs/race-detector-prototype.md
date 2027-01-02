@@ -93,7 +93,7 @@ Following everything is correct but hides most races. In `SharedServices`, two w
 | `new Timer` | 0 | 2 (.NET 10), 8 (.NET 11), and 20 since the fourth part below |
 | `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
 
-The list has 48 entries, all in `System.Private.CoreLib`, and 11 more for details that only exist on some systems or versions:
+The list has 56 entries, all in `System.Private.CoreLib`, and 20 more for `ReaderWriterLock`, which is in another assembly, and for details that only exist on some systems or versions:
 
 - **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
 - **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
@@ -179,10 +179,12 @@ The fifth part completes the rules on the atomic operations.
 - **Ordinary writes (O4):** a write that conflicts with an atomic update of the same number is a race, in both directions, as one of the two can be lost. The report calls it an `atomic update`. An ordinary read doesn't conflict with it.
 - **Updates that follow each other:** a thread can write a number, then update it atomically. The updates of the other threads come after this write, even when they don't order the threads, so there is no race.
 
-The sixth part tests the other types of .NET that order threads (O7): 34 correct programs and 13 programs with a race. Most types worked without being listed: `SemaphoreSlim`, `Barrier`, `CountdownEvent`, `SpinLock`, channels, concurrent collections, `Lazy<T>`, `LazyInitializer`, cancellation, `TaskCompletionSource`, `Parallel.ForEachAsync`, asynchronous streams and `System.IO.Pipelines`. Two types needed rules:
+The sixth part tests the other types of .NET that order threads (O7): 35 correct programs and 13 programs with a race. Most types worked without being listed: `SemaphoreSlim`, `Barrier`, `CountdownEvent`, `SpinLock`, channels, concurrent collections, `Lazy<T>`, `LazyInitializer`, cancellation, `TaskCompletionSource`, `Parallel.ForEachAsync`, asynchronous streams and `System.IO.Pipelines`. These needed rules:
 
 - **Reader-writer locks:** `ReaderWriterLockSlim` and `ReaderWriterLock` protect their own fields with atomic operations, which ordered the readers with each other and hid a write made under a read lock. Now everyone comes after the writers, but only the writers come after the readers. Upgradeable readers also come after each other, as only one thread at a time can be one.
 - **`ReaderWriterLock.RestoreLock`:** it is followed as if it always took the lock for writing. So it can hide a race after a read lock is restored, but never report a false one.
+- **Asynchronous streams on .NET 10:** `ManualResetValueTaskSourceCore.OnCompleted` reads a field without an atomic operation when the result is already there. This gave a false race in half of the runs. The ordinary reads of this method are now followed like volatile reads.
+- **Waiting for a task in the thread pool:** the thread looks for the task in its queue, moves its other tasks to the shared queue, and counts what it ran. All the threads of the pool use these, so `Parallel.For` hid a race in about one run of ten. These three methods are now ignored, and the race was found in 400 of 400 runs.
 
 ## What the prototype doesn't do
 

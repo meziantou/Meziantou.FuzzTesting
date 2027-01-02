@@ -378,6 +378,7 @@ public sealed partial class RaceDetectorTests
     [InlineData("WhenAny")]
     [InlineData("ParallelForEachAsync")]
     [InlineData("AsyncEnumerable")]
+    [InlineData("ValueTaskSource")]
     [InlineData("Pipe")]
     [InlineData("WriterAfterReader")]
     [InlineData("WriterAfterUpgradeableReader")]

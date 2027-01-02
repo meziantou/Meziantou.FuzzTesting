@@ -88,6 +88,8 @@ pub(crate) enum Model {
     Stop(Source),
     /// Waits for the end of a thread
     Join(Source, Condition),
+    /// Relies on ordinary reads of fields that other threads change with atomic operations
+    AcquireReads,
     /// Only uses locks and caches that the whole process shares
     Service,
 }
@@ -115,7 +117,11 @@ impl Model {
             | Self::Join(source, _) => source,
             Self::WaitHandles => Source::Handles,
             Self::SignalAndWait => THIS,
-            Self::Service | Self::UseThreadData | Self::SignalAny | Self::RegisteredWait => {
+            Self::Service
+            | Self::AcquireReads
+            | Self::UseThreadData
+            | Self::SignalAny
+            | Self::RegisteredWait => {
                 return None;
             }
         })
@@ -306,6 +312,20 @@ const KNOWN: &[Known] = &[
         "ExitUpgradeableReadLock",
         0,
         Model::ReleaseShared(THIS, Share::Upgradeable),
+    ),
+    // A task that waits for another one looks for it in the queue, which all the threads of the pool use
+    Known(
+        "System.Threading.ThreadPoolWorkQueue",
+        "LocalFindAndPop",
+        1,
+        Model::Service,
+    ),
+    // .NET 10 doesn't use an atomic operation when the result is already there
+    Known(
+        "System.Threading.Tasks.Sources.ManualResetValueTaskSourceCore`1",
+        "OnCompleted",
+        4,
+        Model::AcquireReads,
     ),
     // The system orders who signals a handle and who waits for it
     Known(
@@ -538,6 +558,20 @@ const OPTIONAL: &[Known] = &[
         "RestoreLock",
         1,
         Model::AcquireShared(THIS, Share::Write, Condition::Always),
+    ),
+    // A thread that waits lets the others run what is in its queue
+    Known(
+        "System.Threading.ThreadPoolWorkQueue",
+        "TransferAllLocalWorkItemsToHighPriorityGlobalQueue",
+        0,
+        Model::Service,
+    ),
+    // The pool counts the tasks that its threads run while they wait for others
+    Known(
+        "System.Threading.PortableThreadPool",
+        "NotifyWorkItemProgress",
+        0,
+        Model::Service,
     ),
     // What a thread needs to wait, which its work items share
     Known("System.Threading.Thread", "get_WaitInfo", 0, Model::Service),

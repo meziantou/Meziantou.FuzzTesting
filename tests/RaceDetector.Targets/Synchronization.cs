@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Threading.Channels;
+using System.Threading.Tasks.Sources;
 
 namespace RaceDetector.Targets;
 
@@ -11,6 +12,11 @@ internal static class Synchronization
     {
         public int Value;
         public Data? Cached;
+    }
+
+    private sealed class Completion
+    {
+        public ManualResetValueTaskSourceCore<int> Core;
     }
 
     public static async Task<int> Ordered(string? scenario)
@@ -363,6 +369,23 @@ internal static class Synchronization
 
                 break;
 
+            case "ValueTaskSource":
+                // The result is already there when the continuation is added
+                var valueSource = new Completion();
+                using (var continued = new Unordered())
+                {
+                    Unordered.Run(
+                        () => { data.Value++; valueSource.Core.SetResult(1); },
+                        () => valueSource.Core.OnCompleted(
+                            _ => { data.Value++; continued.Signal(); },
+                            state: null,
+                            valueSource.Core.Version,
+                            ValueTaskSourceOnCompletedFlags.None));
+                    continued.Wait();
+                }
+
+                break;
+
             case "Pipe":
                 var pipe = new Pipe();
                 var reader = Task.Run(async () =>
@@ -420,7 +443,7 @@ internal static class Synchronization
             "OwnChannel" => () => { UseChannel(); data.Value++; UseChannel(); },
             "OwnSemaphoreSlim" => () => { UseSemaphore(); data.Value++; UseSemaphore(); },
             "OwnBlockingCollection" => () => { UseCollection(); data.Value++; UseCollection(); },
-            "OwnTasks" => () => { Parallel.For(0, 4, _ => { }); data.Value++; Parallel.For(0, 4, _ => { }); },
+            "OwnTasks" => () => { UseTasks(); data.Value++; UseTasks(); },
             _ => throw new ArgumentException("Unknown scenario", nameof(scenario)),
         };
         Unordered.Run(increment, increment);
@@ -441,6 +464,15 @@ internal static class Synchronization
         gate.ExitReadLock();
         gate.EnterWriteLock();
         gate.ExitWriteLock();
+    }
+
+    private static void UseTasks()
+    {
+        // How the threads of the pool share the work is different each time
+        for (var i = 0; i < 20; i++)
+        {
+            Parallel.For(0, 4, _ => { });
+        }
     }
 
     private static void UseSemaphore()
@@ -481,7 +513,7 @@ internal static class Synchronization
     private static async IAsyncEnumerable<Data> Enumerate()
     {
         var data = new Data();
-        for (var i = 0; i < 5; i++)
+        for (var i = 0; i < 50; i++)
         {
             await Task.Yield();
             data.Value++;

@@ -150,7 +150,8 @@ impl<'a> MethodRewriter<'a> {
         instruction: &Instruction,
     ) -> Result<(), Error> {
         let is_checked = self.module.role == Role::Checked;
-        let is_volatile = self.has_prefix(start, index, op::VOLATILE);
+        let is_volatile = self.has_prefix(start, index, op::VOLATILE)
+            || (instruction.code == op::LDFLD && self.target.model == Some(Model::AcquireReads));
         match instruction.code {
             op::RET => self.add_return(index)?,
             op::CALL | op::CALLVIRT | op::NEWOBJ | op::CALLI | op::JMP => {
@@ -1081,6 +1082,7 @@ impl<'a> MethodRewriter<'a> {
             | Model::Stop(_)
             | Model::WaitHandle(_)
             | Model::WaitHandles
+            | Model::AcquireReads
             | Model::Service => Vec::new(),
             Model::Signal(source) => self.object_hook(Hook::WaitHandleRelease, source)?,
             Model::SignalAndWait => {
@@ -1202,6 +1204,7 @@ impl<'a> MethodRewriter<'a> {
             | Model::SignalAny
             | Model::RegisteredWait
             | Model::UseThreadData
+            | Model::AcquireReads
             | Model::Service => Vec::new(),
         };
         self.edits.before(index, instructions);

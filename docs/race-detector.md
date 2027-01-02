@@ -82,7 +82,7 @@ Each hidden report is counted in the last line of the output.
 
 ## What is checked
 
-By default, the detector checks the accesses of your projects and of the packages that they reference directly. It follows the synchronization everywhere, so a lock taken in another package counts. `--include` and `--exclude` change what is checked.
+By default, the detector checks the accesses of your projects, and of the assemblies that they reference by path. **The packages are not checked**: use `--include` with the name of their assemblies, such as `--include "MyCompany.*"`. `--exclude` removes some assemblies. The synchronization is followed everywhere, so a lock taken in a package counts.
 
 It knows `lock`, `Monitor`, `Lock`, `Interlocked`, `Volatile`, the reader-writer locks, semaphores, mutexes and events, threads, tasks, `async` methods, timers, channels, `Lazy<T>`, the concurrent collections, and the data sent through sockets, pipes and files.
 

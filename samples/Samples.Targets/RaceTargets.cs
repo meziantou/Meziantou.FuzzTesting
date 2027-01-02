@@ -65,6 +65,30 @@ public static class RaceTargets
 
     private static Counter? s_published;
 
+    private sealed class Box<T>
+    {
+        public T? Value;
+    }
+
+    /// <summary>A correct target that uses a generic field many times, and allocates almost nothing.</summary>
+    [FuzzTarget(MallocLimitMB = 8)]
+    public static void GenericField(ReadOnlySpan<byte> data)
+    {
+        var box = new Box<int>();
+        for (var i = 0; i < 1_000_000; i++)
+        {
+            Replace(box, i);
+        }
+
+        static void Replace<T>(Box<T> box, T value)
+        {
+            if (box.Value is not null)
+            {
+                box.Value = value;
+            }
+        }
+    }
+
     private sealed class Account
     {
         public readonly Lock Gate = new();

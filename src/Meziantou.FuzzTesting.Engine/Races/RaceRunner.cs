@@ -251,8 +251,12 @@ public static class RaceRunner
         }
     }
 
-    /// <summary>Runs a command, such as <c>dotnet test</c>. The processes that it starts are checked too.</summary>
+    /// <summary>
+    /// Runs a command, such as <c>dotnet test</c>. The processes that it starts are checked too. A server only ends when it is
+    /// canceled: the result is then what was found until this moment.
+    /// </summary>
     /// <exception cref="FuzzerException">The command can't start, or the detector doesn't work.</exception>
+    /// <exception cref="OperationCanceledException">The command was canceled before anything was checked.</exception>
     public static async Task<RaceResult> RunCommandAsync(RaceRunnerOptions options, IReadOnlyList<string> command, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -269,21 +273,20 @@ public static class RaceRunner
         start.Environment["UseSharedCompilation"] = "false";
         var log = options.Log ?? (_ => { });
         var collector = new RaceCollector(session, options.Suppressions, log);
-        int exitCode;
+        int? exitCode = null;
         try
         {
             using var process = Process.Start(start) ?? throw new FuzzerException($"Can't start '{command[0]}'.");
             try
             {
                 await WaitForExitAsync(process, collector, log, cancellationToken).ConfigureAwait(false);
+                exitCode = process.ExitCode;
             }
             catch (OperationCanceledException)
             {
                 process.Kill(entireProcessTree: true);
-                throw;
+                await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             }
-
-            exitCode = process.ExitCode;
         }
         catch (Win32Exception ex)
         {
@@ -291,8 +294,19 @@ public static class RaceRunner
         }
 
         collector.Read(getInput: null);
+        if (exitCode is null && !session.Processes.Any(process => process.CheckedModules.Count > 0))
+        {
+            // It is too early to say that the detector doesn't work
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
         session.ThrowIfNotActive();
         session.ThrowIfNothingChecked();
+        if (exitCode is null)
+        {
+            log("INFO: The command was stopped: only what ran until then was checked");
+        }
+
         collector.WriteSummary();
         return new RaceResult { Findings = [.. collector.Findings], SuppressedCount = collector.SuppressedCount, CommandExitCode = exitCode };
     }

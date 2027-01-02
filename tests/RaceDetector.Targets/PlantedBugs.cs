@@ -43,6 +43,16 @@ internal static class PlantedBugs
         return 0;
     }
 
+    /// <summary>A program that doesn't end by itself, such as a server.</summary>
+    /// <param name="path">The file to create once the race happened.</param>
+    public static int LostUpdateThenWait(string path)
+    {
+        LostUpdate(option: null);
+        File.WriteAllText(path, "");
+        Thread.Sleep(Timeout.Infinite);
+        return 0;
+    }
+
     /// <summary>Two tasks add to the same dictionary.</summary>
     /// <param name="option"><c>--ordered</c> for the correct version.</param>
     public static int SharedDictionary(string? option)

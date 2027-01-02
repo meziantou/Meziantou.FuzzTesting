@@ -10,6 +10,7 @@ return args.FirstOrDefault() switch
     "Probe" => Probe.Run(),
     "ProbeAddress" => Probe.RunWithAddress(),
     "LostUpdate" => PlantedBugs.LostUpdate(option),
+    "LostUpdateThenWait" => PlantedBugs.LostUpdateThenWait(option!),
     "SharedDictionary" => PlantedBugs.SharedDictionary(option),
     "HiddenByCounter" => PlantedBugs.HiddenByCounter(option),
     "OrderedByCounter" => PlantedBugs.OrderedByCounter(),

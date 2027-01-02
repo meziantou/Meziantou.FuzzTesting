@@ -191,7 +191,7 @@ The stack trace stops at the fuzz target: the frames of the fuzzer that call it 
 
 The files of the directories (and their subdirectories) are run in order, except the crash reports (`*.txt`) and the hidden files. The exit code is 1 when an input crashes, so `repro --dir` can check the regressions in a script.
 
-The file of a race (`race-*`, see [`race`](#race)) runs under the race detector instead, in a new process for each attempt, until the same race is seen: at most 20 times. The attempts use the seed of the delays, and the other input, that are in the report next to it (`*.txt`).
+The file of a race (`race-*`, see [`race`](#race)) runs under the race detector instead, in a new process for each attempt, until the same race is seen: at most 20 times. The attempts use the seed of the delays, and the other input, that are in the report next to it (`*.txt`). If `race` had `--include` or `--exclude`, give the same ones to `repro`: the command that `race` prints at the end has them.
 
 ## `race`
 
@@ -250,7 +250,7 @@ When threads really block each other, the report says `==deadlock==`. This inclu
 | `--repeat` | Number of times each input runs. Default: 1. |
 | `--delay` | Make the threads wait for a short random time around their synchronization, to show the races that an unrelated lock usually hides. Slower. |
 | `--seed` | The seed of the delays, with `--delay`. Default: random. It is in each report. The same seed gives the same delays, not always the same schedule. |
-| `--include`, `--exclude` | The assemblies to check, as for `run`: by default, the projects and their direct references. The other ones are still followed, so their locks count. |
+| `--include`, `--exclude` | The assemblies to check, as for `run`: by default, the projects and the assemblies that they reference by path, but not the packages. The other ones are still followed, so their locks count. |
 | `--suppress` | A file with the reports to hide. Each line is the name of a method, a field, a collection or a lock (`*` is a wildcard, `#` starts a comment). The output says how many were hidden. |
 | `--no-deadlocks` | Only look for races. |
 | `--publication` | Exit with 1 for a `publication` too. |
@@ -261,9 +261,10 @@ When threads really block each other, the report says `==deadlock==`. This inclu
 - **A deadlock is saved in the same way**, as `deadlock-<hash>`.
 - **The locks that count** are `lock`, `Monitor`, `Lock`, synchronized methods, `Mutex`, the write and upgradeable locks of `ReaderWriterLockSlim`, and the semaphores with an initial count of 1 that are released by the thread that took them. A lock requested with a time limit, or with `SemaphoreSlim.WaitAsync`, is not reported.
 - **A command whose threads are blocked** is stopped after 30 seconds, as it may never end.
+- **A server** doesn't end by itself: `Ctrl+C` stops the command, and writes what was found.
 - **A race between two inputs** happens when the work that an input left running uses the same memory as a later one. The report names both.
 - **A `publication`** is an object given to another thread through an ordinary field. .NET guarantees that its fields are visible, so it is often harmless: it is printed, but not saved.
-- **The limits** apply to the target, not to the detector: its memory is added to `--memory-limit`, and the timeouts are multiplied by 10. The crashes and the timeouts of the target are saved, as `run` does.
+- **The limits** apply to the target, not to the detector: its memory is added to `--memory-limit`, and the timeouts are multiplied by 10. `--malloc-limit` is ignored, as the detector also allocates objects in the target: use `run` or `repro` to check it. The crashes and the timeouts of the target are saved, as `run` does.
 - **Exit codes**: 0 when nothing is found, 1 for a race, a deadlock or a crash, 2 for an error. With `-- <command>`, when nothing is found, it is the exit code of the command.
 - **Requirements**: .NET 10 or 11, x64 or Arm64, and no other profiler. When the detector can't work, or when no assembly is checked, the command fails: it never says that there is no race in that case. Native AOT isn't supported.
 

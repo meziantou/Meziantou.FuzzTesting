@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Meziantou.FuzzTesting.Engine.Races;
 
 namespace Meziantou.FuzzTesting.RaceDetector.Tests;
 
@@ -127,6 +128,50 @@ public sealed partial class RaceCommandTests : IDisposable
         Assert.Equal(expected == Found, output.Contains("CRASH", StringComparison.Ordinal));
     }
 
+    /// <summary>The detector allocates objects to look at the values whose type is a parameter.</summary>
+    [Fact]
+    public async Task AllocationLimit_IgnoresTheDetector()
+    {
+        var (exitCode, output) = await _tool.RaceAsync("GenericField", _tool.WriteFile("input", "x"u8));
+
+        Assert.Equal(Success, exitCode);
+        Assert.DoesNotContain("CRASH", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>The race is in an assembly that is not checked by default.</summary>
+    [Fact]
+    public async Task Include_IsNeededByRepro()
+    {
+        foreach (var file in new[] { "Samples.Targets.dll", "Samples.Targets.pdb", "Meziantou.FuzzTesting.Abstractions.dll" })
+        {
+            _tool.WriteFile("package/" + file, File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, file)));
+        }
+
+        var assembly = _tool.GetPath(Path.Combine("package", "Samples.Targets.dll"));
+        _tool.WriteFile("package/Samples.Targets.deps.json",
+            """
+            {
+              "runtimeTarget": { "name": ".NETCoreApp" },
+              "targets": { ".NETCoreApp": { "Samples.Targets/1.0.0": {} } },
+              "libraries": { "Samples.Targets/1.0.0": { "type": "package", "serviceable": false, "sha512": "" } }
+            }
+            """u8);
+        string[] target = ["--assembly", assembly, "--target", "InputGated"];
+
+        var (exitCode, output) = await _tool.RunAsync(["race", .. target, "--output", _tool.GetPath("output"), "--include", "Samples.*", "--exclude", "Other", _tool.WriteFile("input", "FAST"u8)]);
+
+        Assert.Equal(Found, exitCode);
+        var saved = Assert.Single(_tool.SavedInputs);
+        Assert.Contains($"--target InputGated --include \"Samples.*\" --exclude \"Other\" \"{saved}\"", output, StringComparison.Ordinal);
+
+        (exitCode, _) = await _tool.RunAsync(["repro", .. target, "--include", "Samples.*", "--exclude", "Other", saved]);
+        Assert.Equal(Found, exitCode);
+
+        (exitCode, output) = await _tool.RunAsync(["repro", .. target, saved]);
+        Assert.Equal(Error, exitCode);
+        Assert.Contains("nothing was checked", output, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("*.RaceTargets.Counter.Value", Success)]
     [InlineData("Samples.Targets.RaceTargets.Increment.*  # known", Success)]
@@ -224,6 +269,55 @@ public sealed partial class RaceCommandTests : IDisposable
 
         Assert.Equal(expected, exitCode);
         Assert.Contains(summary, output, StringComparison.Ordinal);
+    }
+
+    /// <summary>A server only ends with Ctrl+C.</summary>
+    [Fact]
+    public async Task InterruptedCommand_WritesWhatWasFound()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "A test can't send Ctrl+C to a single process on Windows");
+        var file = _tool.GetPath("found");
+
+        var (exitCode, output) = await _tool.RunAsync(WaitForFileAsync(file), ["race", "--", "dotnet", Tool.ProgramPath, "LostUpdateThenWait", file]);
+
+        Assert.Equal(Found, exitCode);
+        Assert.Contains("==race== RaceDetector.Targets.PlantedBugs.Counter.Value", output, StringComparison.Ordinal);
+        Assert.Contains("The command was stopped", output, StringComparison.Ordinal);
+        Assert.Contains("1 race(s), 0 publication(s)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CanceledCommand_GivesWhatWasFound()
+    {
+        var file = _tool.GetPath("found");
+        var options = new RaceRunnerOptions { Detector = new() { LibraryPath = DetectorLibrary.GetPath() } };
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        var run = RaceRunner.RunCommandAsync(options, ["dotnet", Tool.ProgramPath, "LostUpdateThenWait", file], cancellation.Token);
+        await WaitForFileAsync(file);
+        await cancellation.CancelAsync();
+        var result = await run;
+
+        Assert.Single(result.Findings);
+        Assert.True(result.HasRaces);
+        Assert.Null(result.CommandExitCode);
+    }
+
+    /// <summary>It must not say that there is no race.</summary>
+    [Fact]
+    public async Task CommandCanceledBeforeItsStart_HasNoResult()
+    {
+        var options = new RaceRunnerOptions { Detector = new() { LibraryPath = DetectorLibrary.GetPath() } };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RaceRunner.RunCommandAsync(options, ["dotnet", Tool.ProgramPath, "LostUpdate"], new CancellationToken(canceled: true)));
+    }
+
+    private static async Task WaitForFileAsync(string path)
+    {
+        while (!File.Exists(path))
+        {
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
     }
 
     /// <summary>Two processes have the same race: it is a single problem.</summary>

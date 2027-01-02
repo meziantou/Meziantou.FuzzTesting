@@ -22,6 +22,7 @@ pub(crate) const TYPE_REF: u32 = 0x0100_0000;
 pub(crate) const TYPE_DEF: u32 = 0x0200_0000;
 pub(crate) const FIELD_DEF: u32 = 0x0400_0000;
 pub(crate) const METHOD_DEF: u32 = 0x0600_0000;
+pub(crate) const GENERIC_PARAMETER: u32 = 0x2A00_0000;
 pub(crate) const MEMBER_REF: u32 = 0x0A00_0000;
 pub(crate) const STANDALONE_SIGNATURE: u32 = 0x1100_0000;
 pub(crate) const TYPE_SPEC: u32 = 0x1B00_0000;
@@ -122,7 +123,18 @@ pub(crate) struct ImportVtable {
     ) -> Hresult,
     is_valid_token: unsafe extern "system" fn(*mut c_void, u32) -> i32,
     get_nested_class_props: unsafe extern "system" fn(*mut c_void, u32, *mut u32) -> Hresult,
-    skipped_63: [usize; 4],
+    skipped_63: [usize; 3],
+    get_generic_param_props: unsafe extern "system" fn(
+        *mut c_void,
+        u32,
+        *mut u32,
+        *mut u32,
+        *mut u32,
+        *mut u32,
+        *mut u16,
+        u32,
+        *mut u32,
+    ) -> Hresult,
     get_method_spec_props:
         unsafe extern "system" fn(*mut c_void, u32, *mut u32, *mut *const u8, *mut u32) -> Hresult,
 }
@@ -152,6 +164,7 @@ const _: () = {
     assert!(std::mem::offset_of!(ImportVtable, get_field_props) == 57 * SLOT);
     assert!(std::mem::offset_of!(ImportVtable, get_custom_attribute_by_name) == 60 * SLOT);
     assert!(std::mem::offset_of!(ImportVtable, get_nested_class_props) == 62 * SLOT);
+    assert!(std::mem::offset_of!(ImportVtable, get_generic_param_props) == 66 * SLOT);
     assert!(std::mem::offset_of!(ImportVtable, get_method_spec_props) == 67 * SLOT);
     assert!(std::mem::offset_of!(EmitVtable, get_token_from_sig) == 23 * SLOT);
     assert!(std::mem::offset_of!(EmitVtable, get_token_from_type_spec) == 26 * SLOT);
@@ -164,6 +177,16 @@ pub(crate) struct Member {
     pub(crate) name: String,
     pub(crate) attributes: u32,
     pub(crate) signature: Vec<u8>,
+}
+
+/// A parameter of a generic type or method.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GenericParameter {
+    /// The token of the type or of the method
+    pub(crate) owner: u32,
+    pub(crate) index: u32,
+    /// The value can be a structure that only exists on the stack, which can't be converted to an object
+    pub(crate) allows_ref_struct: bool,
 }
 
 /// How a method is implemented.
@@ -405,6 +428,33 @@ impl Metadata {
         .check()?;
         // SAFETY: the runtime gave the address and the size of the signature.
         Ok((parent, unsafe { copy_bytes(signature, size) }))
+    }
+
+    /// A parameter of a generic type or method.
+    pub(crate) fn generic_parameter(&self, token: u32) -> Result<GenericParameter, Hresult> {
+        const ALLOW_BY_REF_LIKE: u32 = 0x20;
+
+        let (mut index, mut flags, mut owner, mut reserved, mut length) = (0, 0, 0, 0, 0);
+        // SAFETY: the arguments are valid for the duration of the call, and no name is asked.
+        unsafe {
+            (self.import.vtable().get_generic_param_props)(
+                self.import.this(),
+                token,
+                &raw mut index,
+                &raw mut flags,
+                &raw mut owner,
+                &raw mut reserved,
+                std::ptr::null_mut(),
+                0,
+                &raw mut length,
+            )
+        }
+        .check()?;
+        Ok(GenericParameter {
+            owner,
+            index,
+            allows_ref_struct: flags & ALLOW_BY_REF_LIKE != 0,
+        })
     }
 
     pub(crate) fn type_spec(&self, token: u32) -> Result<Vec<u8>, Hresult> {

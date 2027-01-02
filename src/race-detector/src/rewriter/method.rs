@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use super::members::{Callee, Field};
+use super::members::{Callee, Field, Owners, ValueKind};
 use super::runtime::{Condition, Model, Source, is_atomic_type};
 use super::{Error, ModuleRewriter, Role};
 use crate::core::stacks::Site;
@@ -12,8 +12,8 @@ use crate::il::body::{Argument, Body, Edits, Instruction, Output};
 use crate::il::opcodes::{self as op, Opcode, VARIABLE};
 use crate::il::reader::IlError;
 use crate::il::signature::{
-    BYREF, I2, I4, I8, MethodSig, NATIVE_INT, OBJECT, R4, R8, Shape, TypeSig, U1, read_locals,
-    write_locals,
+    BYREF, I2, I4, I8, MethodSig, NATIVE_INT, OBJECT, R4, R8, Shape, TypeSig, U1, VOID,
+    read_locals, write_locals,
 };
 
 /// The hooks need at most this number of values on the stack, above those of the method.
@@ -26,6 +26,8 @@ const ADDRESS: &str = "a reference to a variable";
 /// The method to rewrite.
 pub(super) struct Target {
     pub(super) token: u32,
+    /// The type that contains the method
+    pub(super) parent: u32,
     pub(super) name: String,
     pub(super) type_name: String,
     /// The end of the method is before the uses of the type
@@ -36,6 +38,23 @@ pub(super) struct Target {
     pub(super) is_synchronized: bool,
     pub(super) signature: MethodSig,
     pub(super) model: Option<Model>,
+}
+
+/// An access to check.
+struct Access {
+    /// The instruction that makes it
+    index: usize,
+    offset: u32,
+    /// The name in the reports
+    name: String,
+    /// The type of the value. `void` for an instruction that erases what is there
+    value: TypeSig,
+    load_size: Instruction,
+    /// Loads the address, when the value to store is not on the stack
+    load_address: Vec<Instruction>,
+    /// Loads what `load_address` removed from the stack
+    restore: Option<Instruction>,
+    is_write: bool,
 }
 
 /// What an instruction takes its value from.
@@ -151,7 +170,7 @@ impl<'a> MethodRewriter<'a> {
                 self.add_volatile_field(start, index, instruction)?;
             }
             op::LDFLD | op::STFLD | op::LDSFLD | op::STSFLD if is_checked => {
-                self.add_field(start, instruction)?;
+                self.add_field(start, index, instruction)?;
             }
             op::LDSFLDA if is_checked => {
                 let token = instruction.token().ok_or(IlError::Invalid)?;
@@ -165,14 +184,13 @@ impl<'a> MethodRewriter<'a> {
                 }
             }
             op::LDELEM_I1..=op::LDELEM_REF | op::LDELEM if is_checked => {
-                self.add_element(start, instruction, None)?;
+                self.add_element(start, index, instruction, false)?;
             }
             op::STELEM_I..=op::STELEM_REF | op::STELEM if is_checked => {
-                let value = self.stored_type(instruction)?;
-                self.add_element(start, instruction, Some(&value))?;
+                self.add_element(start, index, instruction, true)?;
             }
             op::LDIND_I1..=op::LDIND_REF | op::LDOBJ if is_volatile => {
-                self.add_volatile_load(start, index, instruction.offset)?;
+                self.add_volatile_load(start, index, instruction)?;
             }
             op::STIND_REF..=op::STIND_R8 | op::STIND_I if is_volatile => {
                 self.add_volatile_store(start, instruction)?;
@@ -181,13 +199,12 @@ impl<'a> MethodRewriter<'a> {
                 return Err(Error::Unsupported("a volatile write of a structure"));
             }
             op::LDIND_I1..=op::LDIND_REF | op::LDOBJ | op::INITOBJ if is_checked => {
-                self.add_indirect(start, instruction, None)?;
+                self.add_indirect(start, index, instruction, instruction.code == op::INITOBJ)?;
             }
             op::STIND_REF..=op::STIND_R8 | op::STIND_I | op::STOBJ
                 if is_checked && self.pointed(start, 1).is_some() =>
             {
-                let value = self.stored_type(instruction)?;
-                self.add_indirect(start, instruction, Some(&value))?;
+                self.add_indirect(start, index, instruction, true)?;
             }
             _ => {}
         }
@@ -239,7 +256,12 @@ impl<'a> MethodRewriter<'a> {
     }
 
     /// Loads the number of a place, and the frame before it.
-    fn load_site(&mut self, offset: u32, name: Option<String>) -> Result<[Instruction; 3], Error> {
+    fn load_site(
+        &mut self,
+        offset: u32,
+        name: Option<String>,
+        kind: ValueKind,
+    ) -> Result<[Instruction; 3], Error> {
         let method = if let Some(method) = self.method {
             method
         } else {
@@ -256,6 +278,7 @@ impl<'a> MethodRewriter<'a> {
             method,
             offset,
             field: name,
+            can_be_reference: kind != ValueKind::Other,
         });
         let [address, convert] = self.load_frame()?;
         Ok([address, convert, load_number(site)])
@@ -268,7 +291,11 @@ impl<'a> MethodRewriter<'a> {
         offset: u32,
         field: Option<&Field>,
     ) -> Result<impl Iterator<Item = Instruction> + use<>, Error> {
-        let site = self.load_site(offset, field.map(|field| field.name.clone()))?;
+        let site = self.load_site(
+            offset,
+            field.map(|field| field.name.clone()),
+            ValueKind::Other,
+        )?;
         Ok(site.into_iter().chain(self.call(hook)?))
     }
 
@@ -278,8 +305,9 @@ impl<'a> MethodRewriter<'a> {
         hook: Hook,
         offset: u32,
         name: String,
+        kind: ValueKind,
     ) -> Result<impl Iterator<Item = Instruction> + use<>, Error> {
-        let site = self.load_site(offset, Some(name))?;
+        let site = self.load_site(offset, Some(name), kind)?;
         Ok(site.into_iter().chain(self.call(hook)?))
     }
 
@@ -402,7 +430,12 @@ impl<'a> MethodRewriter<'a> {
 
     // The fields
 
-    fn add_field(&mut self, start: usize, instruction: &Instruction) -> Result<(), Error> {
+    fn add_field(
+        &mut self,
+        start: usize,
+        index: usize,
+        instruction: &Instruction,
+    ) -> Result<(), Error> {
         let token = instruction.token().ok_or(IlError::Invalid)?;
         let field = self.module.members.field(token)?;
         let is_static = matches!(instruction.code, op::LDSFLD | op::STSFLD);
@@ -422,27 +455,156 @@ impl<'a> MethodRewriter<'a> {
             return Ok(());
         }
 
-        let mut instructions = Vec::new();
-        let value = if is_static {
-            instructions.push(Instruction::new(op::LDSFLDA, Argument::Int(token)));
-            None
+        let load_address = if is_static {
+            vec![Instruction::new(op::LDSFLDA, Argument::Int(token))]
         } else {
-            let value = if is_write {
-                let value = self.temporary(&field.value, 0)?;
-                instructions.push(Instruction::new(op::STLOC, Argument::Short(value)));
-                Some(value)
-            } else {
-                None
-            };
-            instructions.push(Instruction::new(op::DUP, Argument::None));
-            instructions.push(Instruction::new(op::LDFLDA, Argument::Int(token)));
-            value
+            vec![
+                Instruction::new(op::DUP, Argument::None),
+                Instruction::new(op::LDFLDA, Argument::Int(token)),
+            ]
         };
-        instructions.push(self.load_size(&field.value)?);
-        let hook = if is_write { Hook::Write } else { Hook::Read };
-        instructions.extend(self.place_hook(hook, instruction.offset, Some(&field))?);
+        self.add_access(
+            start,
+            Access {
+                index,
+                offset: instruction.offset,
+                name: field.name.clone(),
+                value: field.value.clone(),
+                load_size: self.load_size(&field.value)?,
+                load_address,
+                restore: None,
+                is_write,
+            },
+        )
+    }
+
+    const fn owners(&self) -> Owners {
+        Owners {
+            method: self.target.token,
+            parent: self.target.parent,
+        }
+    }
+
+    fn add_access(&mut self, start: usize, access: Access) -> Result<(), Error> {
+        let kind = self.module.members.value_kind(&access.value, self.owners());
+        if kind != ValueKind::Other && !access.is_write {
+            return self.add_reference_read(start, kind, access);
+        }
+
+        let hook = match (access.is_write, kind) {
+            (false, _) => Hook::Read,
+            (true, ValueKind::Other) => Hook::Write,
+            (true, _) => Hook::WriteReference,
+        };
+        let mut instructions = Vec::new();
+        let last_argument = if kind == ValueKind::Other {
+            access.load_size
+        } else {
+            let (observe, object) = self.observe(kind, &access.value)?;
+            instructions.extend(observe);
+            Instruction::new(op::LDLOC, Argument::Short(object))
+        };
+        // The value to store is above what gives the address
+        let value = if access.is_write && !access.value.is(VOID) {
+            Some(self.temporary(&access.value, 1)?)
+        } else {
+            None
+        };
+        instructions.extend(value.map(|value| Instruction::new(op::STLOC, Argument::Short(value))));
+        instructions.extend(access.load_address);
+        instructions.push(last_argument);
+        instructions.extend(self.access_hook(hook, access.offset, access.name, kind)?);
+        instructions.extend(access.restore);
         instructions.extend(value.map(|value| Instruction::new(op::LDLOC, Argument::Short(value))));
         self.edits.before(start, instructions);
+        Ok(())
+    }
+
+    /// The read of a reference, or of what can be one. It is recorded after the instruction, as the hook needs the object
+    /// that was really read.
+    fn add_reference_read(
+        &mut self,
+        start: usize,
+        kind: ValueKind,
+        access: Access,
+    ) -> Result<(), Error> {
+        let address = self.address_local()?;
+        self.edits.before(start, access.load_address);
+        self.edits.before(
+            start,
+            [Instruction::new(op::STLOC, Argument::Short(address))],
+        );
+        self.edits.before(start, access.restore);
+
+        let (observe, object) = self.observe(kind, &access.value)?;
+        self.edits.after(access.index, observe);
+        self.edits.after(
+            access.index,
+            [
+                Instruction::new(op::LDLOC, Argument::Short(address)),
+                Instruction::new(op::LDLOC, Argument::Short(object)),
+            ],
+        );
+        let hook = self.access_hook(Hook::ReadReference, access.offset, access.name, kind)?;
+        self.edits.after(access.index, hook);
+        Ok(())
+    }
+
+    /// Keeps the object that is on the stack in a local variable, whose index is returned. When it depends on a type
+    /// parameter, a hook looks whether it is a reference.
+    fn observe(
+        &mut self,
+        kind: ValueKind,
+        value: &TypeSig,
+    ) -> Result<(Vec<Instruction>, u16), Error> {
+        let object = self.temporary(&TypeSig::primitive(OBJECT), 2)?;
+        let keep_object = [
+            Instruction::new(op::DUP, Argument::None),
+            Instruction::new(op::STLOC, Argument::Short(object)),
+        ];
+        if kind == ValueKind::Reference {
+            return Ok((keep_object.to_vec(), object));
+        }
+
+        let token = self.module.metadata.type_token(&value.0)?;
+        let copy = self.temporary(value, 3)?;
+        let mut instructions = vec![
+            Instruction::new(op::DUP, Argument::None),
+            Instruction::new(op::STLOC, Argument::Short(copy)),
+            Instruction::new(op::LDLOCA, Argument::Short(copy)),
+            Instruction::new(op::CONV_U, Argument::None),
+            Instruction::new(op::SIZEOF, Argument::Int(token)),
+            Instruction::new(op::LDLOC, Argument::Short(copy)),
+            Instruction::new(op::BOX, Argument::Int(token)),
+        ];
+        instructions.extend(keep_object);
+        instructions.extend(self.call(Hook::ObserveValue)?);
+        Ok((instructions, object))
+    }
+
+    /// After an atomic operation: if it gave a reference, its object can come from an ordinary write.
+    fn add_obtained(
+        &mut self,
+        index: usize,
+        load_address: Instruction,
+        value: &TypeSig,
+    ) -> Result<(), Error> {
+        let kind = self.module.members.value_kind(value, self.owners());
+        if self.module.role != Role::Checked || kind == ValueKind::Other {
+            return Ok(());
+        }
+
+        let (observe, object) = self.observe(kind, value)?;
+        let hook = self.frame_hook(Hook::ObtainReference)?;
+        self.edits.after(index, observe);
+        self.edits.after(
+            index,
+            [
+                load_address,
+                Instruction::new(op::LDLOC, Argument::Short(object)),
+            ],
+        );
+        self.edits.after(index, hook);
         Ok(())
     }
 
@@ -507,66 +669,85 @@ impl<'a> MethodRewriter<'a> {
         Ok(self.module.metadata.type_token(&[element])?)
     }
 
-    /// An access to the element of an array. `value` is the type of what is stored.
+    /// An access to the element of an array.
     fn add_element(
         &mut self,
         start: usize,
+        index: usize,
         instruction: &Instruction,
-        value: Option<&TypeSig>,
+        is_write: bool,
     ) -> Result<(), Error> {
         let element = self.element_type(instruction)?;
-        let index = self.temporary(&TypeSig::primitive(NATIVE_INT), 0)?;
-        let value = value.map(|value| self.temporary(value, 1)).transpose()?;
-
-        let mut instructions = Vec::new();
-        instructions.extend(value.map(|value| Instruction::new(op::STLOC, Argument::Short(value))));
-        instructions.extend([
-            Instruction::new(op::STLOC, Argument::Short(index)),
-            Instruction::new(op::DUP, Argument::None),
-            Instruction::new(op::LDLOC, Argument::Short(index)),
-            // Without this prefix, the array must have exactly this type
-            Instruction::new(op::READONLY, Argument::None),
-            Instruction::new(op::LDELEMA, Argument::Int(element)),
-            Self::load_accessed_size(instruction),
-        ]);
-        let hook = if value.is_some() {
-            Hook::Write
-        } else {
-            Hook::Read
+        let position = self.temporary(&TypeSig::primitive(NATIVE_INT), 0)?;
+        let access = Access {
+            index,
+            offset: instruction.offset,
+            name: ARRAY_ELEMENT.to_owned(),
+            value: self.accessed_type(instruction, is_write)?,
+            load_size: Self::load_accessed_size(instruction),
+            load_address: vec![
+                Instruction::new(op::STLOC, Argument::Short(position)),
+                Instruction::new(op::DUP, Argument::None),
+                Instruction::new(op::LDLOC, Argument::Short(position)),
+                // Without this prefix, the array must have exactly this type
+                Instruction::new(op::READONLY, Argument::None),
+                Instruction::new(op::LDELEMA, Argument::Int(element)),
+            ],
+            restore: Some(Instruction::new(op::LDLOC, Argument::Short(position))),
+            is_write,
         };
-        instructions.extend(self.access_hook(
-            hook,
-            instruction.offset,
-            ARRAY_ELEMENT.to_owned(),
-        )?);
-        instructions.push(Instruction::new(op::LDLOC, Argument::Short(index)));
-        instructions.extend(value.map(|value| Instruction::new(op::LDLOC, Argument::Short(value))));
-        self.edits.before(start, instructions);
-        Ok(())
+        self.add_access(start, access)
     }
 
-    /// An access to an address, such as a `ref` variable. `value` is the type of what is stored.
+    /// An access to an address, such as a `ref` variable.
     fn add_indirect(
         &mut self,
         start: usize,
+        index: usize,
         instruction: &Instruction,
-        value: Option<&TypeSig>,
+        is_write: bool,
     ) -> Result<(), Error> {
-        let Some(name) = self.pointed(start, usize::from(value.is_some())) else {
+        let has_value = is_write && instruction.code != op::INITOBJ;
+        let Some(name) = self.pointed(start, usize::from(has_value)) else {
             return Ok(());
         };
-        let value = value.map(|value| self.temporary(value, 0)).transpose()?;
+        let access = Access {
+            index,
+            offset: instruction.offset,
+            name,
+            value: if has_value || !is_write {
+                self.accessed_type(instruction, is_write)?
+            } else {
+                TypeSig::primitive(VOID)
+            },
+            load_size: Self::load_accessed_size(instruction),
+            load_address: vec![Instruction::new(op::DUP, Argument::None)],
+            restore: None,
+            is_write,
+        };
+        self.add_access(start, access)
+    }
 
-        let mut instructions = Vec::new();
-        instructions.extend(value.map(|value| Instruction::new(op::STLOC, Argument::Short(value))));
-        instructions.push(Instruction::new(op::DUP, Argument::None));
-        instructions.push(Self::load_accessed_size(instruction));
-        let is_write = value.is_some() || instruction.code == op::INITOBJ;
-        let hook = if is_write { Hook::Write } else { Hook::Read };
-        instructions.extend(self.access_hook(hook, instruction.offset, name)?);
-        instructions.extend(value.map(|value| Instruction::new(op::LDLOC, Argument::Short(value))));
-        self.edits.before(start, instructions);
-        Ok(())
+    /// The type of the value that an instruction reads or stores. A read of an unknown type only matters for the
+    /// references, so it is seen as a number.
+    fn accessed_type(
+        &mut self,
+        instruction: &Instruction,
+        is_write: bool,
+    ) -> Result<TypeSig, Error> {
+        if is_write {
+            return self.stored_type(instruction);
+        }
+
+        Ok(match (instruction.code, instruction.token()) {
+            (op::LDIND_REF | op::LDELEM_REF, _) => TypeSig::primitive(OBJECT),
+            (_, Some(token)) => self
+                .module
+                .members
+                .type_signature(token)
+                .unwrap_or_else(|_| TypeSig::primitive(I4)),
+            _ => TypeSig::primitive(I4),
+        })
     }
 
     /// The name of what an address points to, or `None` when it must not be checked: the stack of the thread, a field that
@@ -676,6 +857,7 @@ impl<'a> MethodRewriter<'a> {
                     index,
                     Instruction::new(op::LDLOC, Argument::Short(address)),
                     offset,
+                    &field.value,
                 )?;
             }
             op::STFLD => {
@@ -695,6 +877,7 @@ impl<'a> MethodRewriter<'a> {
                     index,
                     Instruction::new(op::LDSFLDA, Argument::Int(token)),
                     offset,
+                    &field.value,
                 )?;
             }
             _ => {
@@ -714,14 +897,20 @@ impl<'a> MethodRewriter<'a> {
         index: usize,
         load_address: Instruction,
         offset: u32,
+        value: &TypeSig,
     ) -> Result<(), Error> {
         let acquire = self.place_hook(Hook::AtomicAcquire, offset, None)?;
         self.edits
-            .after(index, std::iter::once(load_address).chain(acquire));
-        Ok(())
+            .after(index, std::iter::once(load_address.clone()).chain(acquire));
+        self.add_obtained(index, load_address, value)
     }
 
-    fn add_volatile_load(&mut self, start: usize, index: usize, offset: u32) -> Result<(), Error> {
+    fn add_volatile_load(
+        &mut self,
+        start: usize,
+        index: usize,
+        instruction: &Instruction,
+    ) -> Result<(), Error> {
         if self.module.ignores_statics() && self.is_static_address(start, 0) {
             return Ok(());
         }
@@ -732,10 +921,12 @@ impl<'a> MethodRewriter<'a> {
             Instruction::new(op::STLOC, Argument::Short(address)),
         ];
         self.edits.before(start, before);
+        let value = self.accessed_type(instruction, false)?;
         self.add_acquire(
             index,
             Instruction::new(op::LDLOC, Argument::Short(address)),
-            offset,
+            instruction.offset,
+            &value,
         )
     }
 
@@ -796,7 +987,7 @@ impl<'a> MethodRewriter<'a> {
         }
         self.edits.before(start, loads);
         if callee.name != "Write" {
-            self.add_acquire(index, load_address, offset)?;
+            self.add_acquire(index, load_address, offset, &callee.signature.result)?;
         }
 
         Ok(())

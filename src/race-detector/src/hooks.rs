@@ -9,7 +9,7 @@ use crate::clr::object::content_length;
 use crate::core::history::AccessKind;
 use crate::core::order::{Sync, SyncKind};
 use crate::core::stacks::Site;
-use crate::detector;
+use crate::detector::{self, Target};
 use crate::il::signature::{BYREF, I4, NATIVE_INT, OBJECT, TypeSig, U1};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +19,13 @@ pub(crate) enum Hook {
     Visit,
     Read,
     Write,
+    /// Reads or writes a reference to an object
+    ReadReference,
+    WriteReference,
+    /// Looks at a value whose type is a type parameter, to know whether it is a reference. The next hook uses the answer
+    ObserveValue,
+    /// After an atomic operation that gives a reference
+    ObtainReference,
     AtomicAcquire,
     AtomicRelease,
     LockAcquire,
@@ -57,6 +64,10 @@ impl Hook {
             Self::Visit => visit as *const (),
             Self::Read => read as *const (),
             Self::Write => write as *const (),
+            Self::ReadReference => read_reference as *const (),
+            Self::WriteReference => write_reference as *const (),
+            Self::ObserveValue => observe_value as *const (),
+            Self::ObtainReference => obtain_reference as *const (),
             Self::AtomicAcquire => atomic_acquire as *const (),
             Self::AtomicRelease => atomic_release as *const (),
             Self::LockAcquire => lock_acquire as *const (),
@@ -93,6 +104,11 @@ impl Hook {
             Self::Read | Self::Write | Self::StaticFieldAcquire => {
                 vec![address(), number(), frame(), number()]
             }
+            Self::ReadReference | Self::WriteReference => {
+                vec![address(), object(), frame(), number()]
+            }
+            Self::ObserveValue => vec![frame(), number(), object()],
+            Self::ObtainReference => vec![address(), object(), frame()],
             Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
             Self::LockAcquire | Self::HandoffAcquire => {
                 vec![object(), number(), frame(), number()]
@@ -138,6 +154,39 @@ extern "C" fn write(address: usize, length: u32, frame: usize, site: u32) {
     detector::access(address, length, AccessKind::Write, frame, Site(site));
 }
 
+/// Describes the object of a reference that a hook received.
+fn describe(object: usize) -> Option<Target> {
+    (object != 0).then(|| Target {
+        address: object,
+        // SAFETY: the address comes from a reference, and a collection waits for the end of the hook.
+        length: unsafe { content_length(object) },
+    })
+}
+
+extern "C" fn read_reference(address: usize, object: usize, frame: usize, site: u32) {
+    detector::read_reference(address, describe(object), frame, Site(site));
+}
+
+extern "C" fn write_reference(address: usize, _object: usize, frame: usize, site: u32) {
+    detector::write_reference(address, frame, Site(site));
+}
+
+extern "C" fn obtain_reference(address: usize, object: usize, frame: usize) {
+    detector::obtain_reference(address, describe(object), frame);
+}
+
+/// `value` is the address of a local variable, and `boxed` the same value converted to an object: for a reference, it is
+/// the reference itself. Nothing distinguishes an absent reference from an empty structure, so it is not one.
+extern "C" fn observe_value(value: usize, size: u32, boxed: usize) {
+    let size = usize::try_from(size).unwrap_or(0);
+    let is_reference = boxed != 0 && size == size_of::<usize>() && {
+        let value: *const usize = std::ptr::with_exposed_provenance(value);
+        // SAFETY: the variable has this size, and the method that called the hook owns it.
+        unsafe { value.read_unaligned() == boxed }
+    };
+    detector::observe_value(size, is_reference);
+}
+
 extern "C" fn atomic_acquire(address: usize, frame: usize, site: u32) {
     detector::acquire(sync(SyncKind::Atomic, address), frame, Site(site));
 }
@@ -180,7 +229,11 @@ extern "C" fn content_acquire(object: usize, frame: usize, _site: u32) {
     if object != 0 {
         // SAFETY: the address comes from a reference, and a collection waits for the end of the hook.
         let length = unsafe { content_length(object) };
-        detector::acquire_content(sync(SyncKind::Content, object), length, frame);
+        let target = Target {
+            address: object,
+            length,
+        };
+        detector::acquire_content(target, frame);
     }
 }
 

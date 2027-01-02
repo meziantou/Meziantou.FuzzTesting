@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use crate::core::clock::Strand;
+use crate::core::clock::{Clock, Strand};
 use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
 use crate::core::moves::Moves;
@@ -26,6 +26,21 @@ pub(crate) struct MethodInfo {
     pub(crate) token: u32,
 }
 
+/// The object of a reference.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Target {
+    pub(crate) address: usize,
+    /// The number of bytes from its address to its end
+    pub(crate) length: usize,
+}
+
+/// A value whose type is a type parameter.
+#[derive(Clone, Copy, Debug)]
+struct Observed {
+    size: usize,
+    is_reference: bool,
+}
+
 /// A place in a method.
 #[derive(Debug)]
 pub(crate) struct SiteInfo {
@@ -35,6 +50,8 @@ pub(crate) struct SiteInfo {
     pub(crate) offset: u32,
     /// The field that is accessed
     pub(crate) field: Option<String>,
+    /// Whether the value accessed can be a reference to an object
+    pub(crate) can_be_reference: bool,
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +84,8 @@ pub(crate) struct Detector {
     methods: Vec<MethodInfo>,
     sites: Vec<SiteInfo>,
     reported: HashSet<(Site, Site)>,
+    /// The same for the references that were shared without any order
+    publications: HashSet<(Site, Site)>,
     threads: u32,
     moves: Moves,
     /// The locks of the synchronized methods that are running
@@ -175,11 +194,18 @@ impl Detector {
     }
 
     /// Writes a race, the first time that it is seen between these two places.
-    fn report(&mut self, past: &PastAccess, current: &PastAccess) {
+    fn report(&mut self, past: &PastAccess, current: &PastAccess, is_reference: bool) {
         let first = self.innermost_site(past.stack);
         let second = self.innermost_site(current.stack);
-        if self.reported.insert((first.min(second), first.max(second))) {
-            log::write(&Object::new("race").list(
+        let is_publication =
+            is_reference && self.site(first).is_some_and(|site| site.can_be_reference);
+        let (reported, kind) = if is_publication {
+            (&mut self.publications, "publication")
+        } else {
+            (&mut self.reported, "race")
+        };
+        if reported.insert((first.min(second), first.max(second))) {
+            log::write(&Object::new(kind).list(
                 "accesses",
                 [self.describe_access(past), self.describe_access(current)],
             ));
@@ -208,6 +234,35 @@ impl Detector {
         self.order.release(strand, sync);
         if let Some(releases) = &mut self.releases {
             releases.insert(sync, site);
+        }
+    }
+
+    /// Makes an object visible to everyone, as it was when its reference was stored at this address.
+    fn publish(
+        &mut self,
+        strand: Strand,
+        address: usize,
+        object: Target,
+        unordered: &[PastAccess],
+    ) {
+        let mut knowledge = Clock::default();
+        for write in unordered {
+            if write.kind == AccessKind::Write {
+                knowledge.join(&self.order.knowledge(write.epoch));
+            }
+        }
+        let atomic = Sync {
+            kind: SyncKind::Atomic,
+            address,
+        };
+        // An object found in a published one was also visible when the first one was published
+        let others = [self.order.released(atomic), self.published.clock(address)];
+        for clock in others.into_iter().flatten() {
+            knowledge.join(clock);
+        }
+        if !self.order.knows(strand, &knowledge) {
+            self.published
+                .add(object.address, object.length, &knowledge);
         }
     }
 
@@ -261,6 +316,7 @@ impl Detector {
     pub(crate) fn summary(&self) -> Object {
         Object::new("end")
             .count("races", self.reported.len())
+            .count("publications", self.publications.len())
             .number("rewritten", self.counters.rewritten)
             .number("skipped", self.counters.skipped)
             .number("accesses", self.counters.accesses)
@@ -289,6 +345,8 @@ struct Thread {
     running: Vec<Running>,
     /// The frames of the services whose synchronization is ignored
     services: Vec<usize>,
+    /// What is known about the value of the next access
+    observed: Option<Observed>,
     /// The method that an exception is leaving
     unwinding: Option<u32>,
 }
@@ -307,6 +365,7 @@ impl Thread {
             frames: Frames::default(),
             running: Vec::new(),
             services: Vec::new(),
+            observed: None,
             unwinding: None,
         }
     }
@@ -338,6 +397,56 @@ impl Thread {
             kind: SyncKind::ThreadData,
             address: number.saturating_add(FIRST_VALID_ADDRESS),
         }
+    }
+
+    /// What is known about the value of this access. Without a type parameter, it is a reference.
+    fn take_observed(&mut self) -> Observed {
+        self.observed.take().unwrap_or(Observed {
+            size: size_of::<usize>(),
+            is_reference: true,
+        })
+    }
+
+    /// Checks an access. Returns the past accesses that are not ordered with it, even if they are not a race.
+    fn access(
+        &mut self,
+        detector: &mut Detector,
+        address: usize,
+        value: Observed,
+        kind: AccessKind,
+        frame: usize,
+        site: Site,
+    ) -> Vec<PastAccess> {
+        self.settle(detector, frame);
+        let method = detector.method_of(site);
+        let stack = self.frames.visit(&mut detector.stacks, frame, method, site);
+        if address < FIRST_VALID_ADDRESS || self.stack.is_used(address) {
+            return Vec::new();
+        }
+
+        detector.counters.accesses = detector.counters.accesses.saturating_add(1);
+        let strand = self.strand(detector);
+        let access = Access {
+            address,
+            size: value.size,
+            kind,
+            stack,
+            origin: self.number,
+        };
+        let unordered = detector.history.access(&detector.order, strand, &access);
+        let current = access.at(detector.order.now(strand));
+        detector.release_left_locks(self.number, strand);
+        if kind == AccessKind::Write {
+            // Who finds a reference must not see what comes after the write that stored it
+            detector.order.tick(strand);
+        }
+        for past in &unordered {
+            if !detector.published.covers(address, past.epoch) {
+                detector.report(past, &current, value.is_reference);
+            }
+        }
+
+        unordered
     }
 
     fn strand(&mut self, detector: &mut Detector) -> Strand {
@@ -397,34 +506,55 @@ pub(crate) fn visit(frame: usize, site: Site) {
 
 pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usize, site: Site) {
     with_thread(|detector, thread| {
-        thread.settle(detector, frame);
-        let method = detector.method_of(site);
-        let stack = thread
-            .frames
-            .visit(&mut detector.stacks, frame, method, site);
-        if address < FIRST_VALID_ADDRESS || thread.stack.is_used(address) {
-            return;
-        }
-
-        detector.counters.accesses = detector.counters.accesses.saturating_add(1);
-        let strand = thread.strand(detector);
-        let access = Access {
-            address,
+        let value = Observed {
             size: length,
-            kind,
-            stack,
-            origin: thread.number,
+            is_reference: false,
         };
-        let mut races = detector.history.access(&detector.order, strand, &access);
-        races.retain(|past| !detector.published.covers(address, past.epoch));
-        detector.release_left_locks(thread.number, strand);
-        if !races.is_empty() {
-            let current = access.at(detector.order.now(strand));
-            for past in races {
-                detector.report(&past, &current);
-            }
+        thread.access(detector, address, value, kind, frame, site);
+    });
+}
+
+/// A reference was read. .NET guarantees that whoever finds a reference sees what was written to its object before the
+/// reference was stored, even if the threads are not ordered.
+pub(crate) fn read_reference(address: usize, object: Option<Target>, frame: usize, site: Site) {
+    with_thread(|detector, thread| {
+        let value = thread.take_observed();
+        let races = thread.access(detector, address, value, AccessKind::Read, frame, site);
+        if value.is_reference
+            && let Some(object) = object
+        {
+            let strand = thread.strand(detector);
+            detector.publish(strand, address, object, &races);
         }
     });
+}
+
+pub(crate) fn write_reference(address: usize, frame: usize, site: Site) {
+    with_thread(|detector, thread| {
+        let value = thread.take_observed();
+        thread.access(detector, address, value, AccessKind::Write, frame, site);
+    });
+}
+
+/// An atomic operation gave a reference. It is ordered after the other atomic operations, but the reference can also come
+/// from an ordinary write.
+pub(crate) fn obtain_reference(address: usize, object: Option<Target>, frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        if thread.take_observed().is_reference
+            && let Some(object) = object
+        {
+            let strand = thread.strand(detector);
+            let writes = detector
+                .history
+                .unordered_writes(&detector.order, strand, address);
+            detector.publish(strand, address, object, &writes);
+        }
+    });
+}
+
+pub(crate) fn observe_value(size: usize, is_reference: bool) {
+    with_thread(|_, thread| thread.observed = Some(Observed { size, is_reference }));
 }
 
 /// Puts the current work item after the releases of the same object.
@@ -439,11 +569,15 @@ pub(crate) fn acquire(sync: Sync, frame: usize, site: Site) {
 }
 
 /// Takes an object that someone released with its content.
-pub(crate) fn acquire_content(object: Sync, length: usize, frame: usize) {
+pub(crate) fn acquire_content(object: Target, frame: usize) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if let Some(clock) = detector.order.released(object) {
-            detector.published.add(object.address, length, clock);
+        let sync = Sync {
+            kind: SyncKind::Content,
+            address: object.address,
+        };
+        if let Some(clock) = detector.order.released(sync) {
+            detector.published.add(object.address, object.length, clock);
         }
     });
 }

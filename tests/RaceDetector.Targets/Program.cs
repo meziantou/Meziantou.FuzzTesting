@@ -18,6 +18,8 @@ return args.FirstOrDefault() switch
     "ElementValues" => Elements.Values(),
     "OrderedElements" => Elements.Ordered(option),
     "RacyElements" => Elements.Racy(option),
+    "OrderedPublication" => Publication.Ordered(option),
+    "RacyPublication" => Publication.Racy(option),
     "RaceAcrossCollection" => Collections.RaceAcrossCollection(),
     "ReusedAddresses" => Collections.ReusedAddresses(),
     "CollectionTime" => Collections.CollectionTime(),

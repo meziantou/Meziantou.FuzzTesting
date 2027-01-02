@@ -297,6 +297,7 @@ The thirteenth part finds the deadlocks (D1 to D7):
 - **A second order** is kept for this, without the locks. Two threads that used a lock one after the other could have done it in the other order, so this must not count. But the order given by the start or the end of a thread, a task, an event or `Monitor.Pulse` does: a program that takes its locks in one order, waits for the end of its threads, and then takes them in the other order is correct.
 - **An actual deadlock** is found when its last thread starts to wait: at this time, each thread waits for something that another one has. When a task or a thread is a part of it, the report waits for 2 seconds without any change, as the end of a task is seen a little late.
 - **A semaphore** counts as a lock once the thread that took it releases it. When another thread releases it, it is a signal from then on.
+- **A synchronized method** takes and releases its lock in the runtime. .NET 10 does it with two methods of `Monitor`, and the detector follows both: with only the first one, the thread seemed to keep the lock for ever.
 - **The name of a lock** is the field where the code just read it. The locks in local variables have no name.
 - **Limits**, for each pair of locks: the last 8 different requests. A program with more than 131,072 pairs of locks at the same time gives a warning.
 - **At the memory limit**, all the requests are forgotten, with the locks that no thread uses at this time. Deadlocks may then be missed, like races.

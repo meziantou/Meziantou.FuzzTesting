@@ -618,6 +618,13 @@ const KNOWN: &[Known] = &[
 
 /// Details of .NET that only exist on some systems, or in some versions.
 const OPTIONAL: &[Known] = &[
+    // .NET 10 calls `Monitor.Enter` at the start of a synchronized method, and this method at its end
+    Known(
+        "System.Threading.Monitor",
+        "ExitIfLockTaken",
+        2,
+        Model::Release(THIS),
+    ),
     // `Monitor` uses these methods since .NET 11, as well as other types
     Known("System.Threading.Lock", "Wait", 1, Model::Wait(THIS)),
     Known("System.Threading.Lock", "Wait", 2, Model::Wait(THIS)),

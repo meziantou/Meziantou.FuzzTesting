@@ -24,6 +24,14 @@ internal static class Deadlocks
         public void Call() => Other?.End();
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.Synchronized)]
+        public void Throw() => throw new InvalidOperationException(Other is null ? "Planted" : "");
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.Synchronized)]
+        public static void CallStatic()
+        {
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.Synchronized)]
         private void End()
         {
         }
@@ -253,6 +261,14 @@ internal static class Deadlocks
                 SignalSemaphore(m);
                 break;
 
+            case "SemaphoreReleasedByAnotherThread":
+                SemaphoreReleasedByAnotherThread(m);
+                break;
+
+            case "SynchronizedInTurn":
+                SynchronizedInTurn(m);
+                break;
+
             case "AsyncLockOrder":
                 await AsyncLockOrder();
                 break;
@@ -316,6 +332,10 @@ internal static class Deadlocks
 
             case "TaskResult":
                 BlockOnTask(m, task => _ = task.Result);
+                break;
+
+            case "AfterException":
+                AfterException();
                 break;
 
             case "ForEver":
@@ -584,6 +604,99 @@ internal static class Deadlocks
                 lock (m.First)
                 {
                     semaphore.Wait();
+                }
+            });
+    }
+
+    /// <summary>The semaphore was used as a lock before. This happens when the code continues on another thread after an <c>await</c>.</summary>
+    private static void SemaphoreReleasedByAnotherThread(Monitors m)
+    {
+        var semaphore = new SemaphoreSlim(1);
+        OneAfterTheOther(
+            () =>
+            {
+                semaphore.Wait();
+                semaphore.Release();
+                semaphore.Wait();
+                Thread.Sleep(600);
+                Nest(m.First);
+            },
+            () => semaphore.Release(),
+            () =>
+            {
+                Thread.Sleep(300);
+                lock (m.First)
+                {
+                    semaphore.Wait();
+                    semaphore.Release();
+                }
+            });
+    }
+
+    /// <summary>The synchronized methods are finished when the other locks are taken.</summary>
+    private static void SynchronizedInTurn(Monitors m)
+    {
+        var shared = new Synchronized(other: null);
+        OneAfterTheOther(
+            () =>
+            {
+                shared.Call();
+                Synchronized.CallStatic();
+                try
+                {
+                    shared.Throw();
+                }
+                catch (InvalidOperationException)
+                {
+                    // Planted
+                }
+
+                Nest(m.First);
+            },
+            () =>
+            {
+                lock (m.First)
+                {
+                    shared.Call();
+                    Synchronized.CallStatic();
+                }
+            });
+    }
+
+    /// <summary>An exception leaves the synchronized method of the first thread, and the second thread then takes the same lock.</summary>
+    private static void AfterException()
+    {
+        var shared = new Synchronized(other: null);
+        var other = new Synchronized(other: null);
+        Block(
+            () =>
+            {
+                try
+                {
+                    shared.Throw();
+                }
+                catch (InvalidOperationException)
+                {
+                    Thread.Sleep(600);
+                }
+
+                lock (other)
+                {
+                    Thread.Sleep(600);
+                    lock (shared)
+                    {
+                    }
+                }
+            },
+            () =>
+            {
+                Thread.Sleep(300);
+                lock (shared)
+                {
+                    Thread.Sleep(600);
+                    lock (other)
+                    {
+                    }
                 }
             });
     }

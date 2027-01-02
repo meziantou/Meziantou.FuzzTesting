@@ -54,6 +54,10 @@ internal sealed unsafe class AgentHost
         SharedMemory? memory = null;
         try
         {
+            // .NET continues without a detector that it can't load: the inputs must not run without it
+            if (_arguments.RaceDetectorVersion != 0 && RaceDetectorProbe.Version() != _arguments.RaceDetectorVersion)
+                throw new FuzzTargetException($"The race detector is not active (version {RaceDetectorProbe.Version()}, expected: {_arguments.RaceDetectorVersion}).");
+
             memory = SharedMemory.Open(_arguments.SharedMemoryPath);
             FuzzRuntime.Attach(_arguments.SharedMemoryPath);
 
@@ -225,6 +229,7 @@ internal sealed unsafe class AgentHost
 
         var outcome = ExecutionOutcome.Success;
         Exception? exception = null;
+        RaceDetectorProbe.StartInput(control->InputNumber);
         // All the threads: the continuations of an async target, Task.Run and Parallel.For allocate on other threads
         var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
         var assertions = AssertionScope.Start();

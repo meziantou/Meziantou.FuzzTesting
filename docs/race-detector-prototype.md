@@ -242,10 +242,24 @@ With the default limit, the history of about 36 million numbers of 8 bytes fits 
 
 These programs were measured once, on macOS Arm64.
 
+The tenth part chooses which code is checked (C2), with the same rules as the instrumentation of the fuzzer.
+
+- **By default, only the code of the user:** the projects and the assemblies referenced by their path. The detector reads the `.deps.json` files of the folder of each assembly. Without such a file, everything is checked except .NET and the test frameworks.
+- **`MEZIANTOU_RACE_INCLUDE` and `MEZIANTOU_RACE_EXCLUDE`** are lists of patterns separated by semicolons. The assemblies of .NET and the test frameworks are only checked when a pattern names them, such as `System.Text.Json`. The exclusions win.
+- **The synchronization is followed everywhere.** A package that isn't checked can contain the lock that protects the data of the user. So its static fields and its static constructors are followed, and not only those of the user.
+- **The log** has a `checked` line for each assembly whose accesses are checked.
+
+There is one difference with the instrumentation: when a folder has several `.deps.json` files, they are all read. An assembly is the code of the user when one of them says so.
+
+A program that uses Newtonsoft.Json and Polly from 8 threads has no false race. When the packages are checked too, the detector finds that Newtonsoft.Json fills a cache without synchronization.
+
+- **Checking .NET** works, but it reports the fields that .NET shares without synchronization on purpose, in its sockets and its channels for example. It can also hide a race between two work items that run on the same thread, when .NET keeps data for this thread.
+- **Packages:** an object stored by a package in an ordinary field, and found by another thread without any order, can give a false race when the package isn't checked.
+- **Skipped methods:** a method that uses a field of a value whose type is unknown is not checked. There was one in Newtonsoft.Json.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:
 
 - An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
-- The checked code can't be selected (C2).
 - Deadlocks, `dotnet fuzz race`, and the packages.

@@ -82,6 +82,7 @@ unsafe fn start(info: *mut c_void, settings: Settings) -> Result<(), String> {
     info.set_event_mask(events, 0)
         .map_err(|error| format!("the runtime refused the events: {error}"))?;
     detector::lock().limit_memory(settings.memory);
+    rewriter::select(settings.patterns.clone());
     if settings.trace {
         detector::lock().trace_orders();
     }

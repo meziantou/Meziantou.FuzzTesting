@@ -7,7 +7,7 @@ mod probe;
 mod runtime;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, PoisonError, RwLock};
+use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 
 use crate::clr::com::Hresult;
 use crate::clr::info::{Id, Info};
@@ -19,9 +19,10 @@ use crate::il::opcodes as op;
 use crate::il::reader::IlError;
 use crate::il::signature::{MethodSig, write_static_method};
 use crate::log::{self, Object};
+use crate::selection::{Patterns, Selection};
 use crate::settings::{Mode, Settings, SyncMode};
 use members::Members;
-use method::{MethodRewriter, Target};
+use method::{MethodRewriter, StaticConstructor, Target};
 
 /// Why a method is not rewritten.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,33 +57,40 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// What is done with a module.
+/// What a module is. Its synchronization is always followed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
-    /// The accesses are checked, and the synchronization is followed
-    Checked,
-    /// Only the synchronization is followed
-    Followed,
+    /// The code of the user, or of a library
+    Program,
+    /// A part of .NET, whose services are shared by the whole process
+    Framework,
     /// The library that contains the basic types, with the known methods
     Core,
 }
 
 impl Role {
     fn of(assembly: &str) -> Self {
-        const FOLLOWED: [&str; 3] = ["System.", "Microsoft.", "Meziantou.FuzzTesting."];
+        const FRAMEWORK: [&str; 3] = ["System.", "Microsoft.", "Meziantou.FuzzTesting."];
         if assembly == "System.Private.CoreLib" {
             Self::Core
-        } else if FOLLOWED.iter().any(|prefix| assembly.starts_with(prefix))
+        } else if FRAMEWORK.iter().any(|prefix| assembly.starts_with(prefix))
             || matches!(
                 assembly,
                 "System" | "mscorlib" | "netstandard" | "WindowsBase"
             )
         {
-            Self::Followed
+            Self::Framework
         } else {
-            Self::Checked
+            Self::Program
         }
     }
+}
+
+static SELECTION: LazyLock<Mutex<Selection>> = LazyLock::new(Mutex::default);
+
+/// Chooses the assemblies to check, before the first module loads.
+pub(crate) fn select(patterns: Patterns) {
+    *SELECTION.lock().unwrap_or_else(PoisonError::into_inner) = Selection::new(patterns);
 }
 
 /// The methods with hooks that depend on their own frame: they must not be inlined.
@@ -116,6 +124,8 @@ struct ModuleRewriter {
     members: Members,
     path: String,
     role: Role,
+    /// Whether the accesses to the memory are checked
+    is_checked: bool,
     sync: SyncMode,
     /// The tokens of the signatures of the hooks
     signatures: HashMap<Vec<u8>, u32>,
@@ -127,8 +137,15 @@ struct ModuleRewriter {
 pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Settings) {
     let assembly = assembly_name(&path);
     let role = Role::of(assembly);
-    if settings.mode == Mode::Probe && role != Role::Checked {
+    let is_checked = SELECTION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_checked(&path, assembly);
+    if settings.mode == Mode::Probe && !is_checked {
         return;
+    }
+    if is_checked {
+        log::write(&Object::new("checked").string("module", &path));
     }
 
     let metadata = match info.metadata(module) {
@@ -149,6 +166,7 @@ pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Se
         members: Members::new(metadata),
         path,
         role,
+        is_checked,
         sync: settings.sync,
         signatures: HashMap::new(),
         thread_type: None,
@@ -239,7 +257,7 @@ impl ModuleRewriter {
         }
 
         let signature = MethodSig::read(&member.signature)?;
-        let model = if self.role == Role::Checked {
+        let model = if self.role == Role::Program {
             None
         } else {
             runtime::find(type_name, &member.name, &signature).map(|(index, model)| {
@@ -249,33 +267,46 @@ impl ModuleRewriter {
                 model
             })
         };
+        let collection = if self.role == Role::Program {
+            None
+        } else {
+            collections::find(type_name, &member.name, member.attributes)
+        };
         let body = Body::read(&self.info.il_body(self.module, token)?)?;
-        let is_checked = self.role == Role::Checked;
         let is_called_on_type = !signature.has_this || member.name == ".ctor";
+        // The methods of .NET with a known meaning tell what they do, instead of what they access
+        let is_known =
+            self.role != Role::Program && (model.is_some() || collections::is_known(type_name));
+        let is_checked = self.is_checked && !is_known;
+        // A library can create the objects of the user in its static constructors. The ones of .NET are too many
+        let follows_types = is_checked || self.role == Role::Program;
+        let static_constructor = if !follows_types {
+            StaticConstructor::Unrelated
+        } else if member.name == ".cctor" {
+            StaticConstructor::Itself
+        } else if is_called_on_type && self.metadata.runs_constructor_on_call(member.parent) {
+            StaticConstructor::Before
+        } else {
+            StaticConstructor::Unrelated
+        };
         let target = Target {
             token,
             parent: member.parent,
             name: format!("{type_name}.{}", member.name),
             type_name: type_name.to_owned(),
-            is_static_constructor: is_checked && member.name == ".cctor",
-            needs_static_constructor: is_checked
-                && is_called_on_type
-                && member.name != ".cctor"
-                && self.metadata.runs_constructor_on_call(member.parent),
+            is_checked,
+            follows_types,
+            static_constructor,
             is_synchronized,
             signature,
             model,
-            collection: if is_checked {
-                None
-            } else {
-                collections::find(type_name, &member.name, member.attributes)
-            },
+            collection,
         };
         let Some(output) = MethodRewriter::new(self, &target, body)?.rewrite()? else {
             return Ok(false);
         };
         self.info.set_il_body(self.module, token, &output.bytes)?;
-        if self.role == Role::Checked {
+        if is_checked {
             let mut hooked = HOOKED.write().unwrap_or_else(PoisonError::into_inner);
             hooked.offsets.insert((self.module, token), output.offsets);
         }
@@ -320,7 +351,7 @@ impl ModuleRewriter {
     /// Whether the atomic operations on static fields are ignored: in .NET, these fields belong to services that the
     /// whole process shares.
     fn ignores_statics(&self) -> bool {
-        self.isolates_services() && self.role != Role::Checked
+        self.isolates_services() && self.role != Role::Program
     }
 
     fn start_helper_field(&self) -> Result<u32, Error> {
@@ -344,10 +375,10 @@ mod tests {
     fn the_role_depends_on_the_name() {
         for (path, role) in [
             ("/dotnet/System.Private.CoreLib.dll", Role::Core),
-            ("C:\\app\\System.Text.Json.dll", Role::Followed),
-            ("/app/Meziantou.FuzzTesting.Agent.dll", Role::Followed),
-            ("/app/Systematic.dll", Role::Checked),
-            ("/app/My.App.dll", Role::Checked),
+            ("C:\\app\\System.Text.Json.dll", Role::Framework),
+            ("/app/Meziantou.FuzzTesting.Agent.dll", Role::Framework),
+            ("/app/Systematic.dll", Role::Program),
+            ("/app/My.App.dll", Role::Program),
         ] {
             assert_eq!(Role::of(assembly_name(path)), role, "{path}");
         }

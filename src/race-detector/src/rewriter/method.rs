@@ -5,7 +5,7 @@ use std::rc::Rc;
 use super::collections::{self, Owner, Usage};
 use super::members::{Callee, Field, Owners, ValueKind};
 use super::runtime::{Condition, INTERLOCKED, Model, Share, Source, is_atomic_type};
-use super::{Error, ModuleRewriter, Role};
+use super::{Error, ModuleRewriter};
 use crate::core::history::AccessKind;
 use crate::core::stacks::Site;
 use crate::detector::{self, CollectionSite, MethodInfo, SiteInfo};
@@ -25,6 +25,16 @@ const EXTRA_STACK: u16 = 8;
 const ARRAY_ELEMENT: &str = "an element of an array";
 const ADDRESS: &str = "a reference to a variable";
 
+/// What a method has to do with the static constructor of its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StaticConstructor {
+    Unrelated,
+    /// The method is the constructor: its end is before the uses of the type
+    Itself,
+    /// The constructor ends before the method starts
+    Before,
+}
+
 /// The method to rewrite.
 pub(super) struct Target {
     pub(super) token: u32,
@@ -32,10 +42,11 @@ pub(super) struct Target {
     pub(super) parent: u32,
     pub(super) name: String,
     pub(super) type_name: String,
-    /// The end of the method is before the uses of the type
-    pub(super) is_static_constructor: bool,
-    /// The static constructor of the type ends before the method starts
-    pub(super) needs_static_constructor: bool,
+    /// Whether the accesses to the memory are checked
+    pub(super) is_checked: bool,
+    /// Whether the static constructors are followed
+    pub(super) follows_types: bool,
+    pub(super) static_constructor: StaticConstructor,
     /// The runtime takes a lock around the method
     pub(super) is_synchronized: bool,
     pub(super) signature: MethodSig,
@@ -115,10 +126,10 @@ impl<'a> MethodRewriter<'a> {
 
     /// Adds the hooks. Returns the new body, or `None` if the method doesn't need any.
     pub(super) fn rewrite(mut self) -> Result<Option<Output>, Error> {
-        if self.module.role == Role::Checked {
+        if self.target.is_checked {
             self.add_entry(Hook::Enter)?;
         }
-        if self.target.needs_static_constructor {
+        if self.target.static_constructor == StaticConstructor::Before {
             let instructions = self.type_hook(Hook::StaticConstructorAcquire)?;
             self.edits.start.extend(instructions);
         }
@@ -164,7 +175,7 @@ impl<'a> MethodRewriter<'a> {
         index: usize,
         instruction: &Instruction,
     ) -> Result<(), Error> {
-        let is_checked = self.module.role == Role::Checked;
+        let is_checked = self.target.is_checked;
         let is_volatile = self.has_prefix(start, index, op::VOLATILE)
             || (instruction.code == op::LDFLD && self.target.model == Some(Model::AcquireReads));
         match instruction.code {
@@ -188,10 +199,22 @@ impl<'a> MethodRewriter<'a> {
             op::LDFLD | op::STFLD | op::LDSFLD | op::STSFLD if is_checked => {
                 self.add_field(start, index, instruction)?;
             }
-            op::LDSFLDA if is_checked => {
+            op::LDSFLD if self.target.follows_types => {
                 let token = instruction.token().ok_or(IlError::Invalid)?;
                 let field = self.module.members.field(token)?;
-                self.add_thread_static(start, &field, instruction.offset)?;
+                if let Some(type_name) = &field.constructed_by {
+                    let acquire = self.acquire_static_field(type_name, instruction.offset)?;
+                    self.edits
+                        .before(start, [Instruction::new(op::LDSFLDA, Argument::Int(token))]);
+                    self.edits.before(start, acquire);
+                }
+            }
+            op::LDSFLDA if self.target.follows_types => {
+                let token = instruction.token().ok_or(IlError::Invalid)?;
+                let field = self.module.members.field(token)?;
+                if is_checked {
+                    self.add_thread_static(start, &field, instruction.offset)?;
+                }
                 if let Some(type_name) = &field.constructed_by {
                     let acquire = self.acquire_static_field(type_name, instruction.offset)?;
                     let keep_address = Instruction::new(op::DUP, Argument::None);
@@ -440,11 +463,11 @@ impl<'a> MethodRewriter<'a> {
             let instructions = self.synchronized_hook(false)?;
             self.edits.before(index, instructions);
         }
-        if self.target.is_static_constructor {
+        if self.target.static_constructor == StaticConstructor::Itself {
             let instructions = self.type_hook(Hook::StaticConstructorRelease)?;
             self.edits.before(index, instructions);
         }
-        if self.module.role == Role::Checked && !is_after_tail_call {
+        if self.target.is_checked && !is_after_tail_call {
             let instructions = self.frame_hook(Hook::Leave)?;
             self.edits.before(index, instructions);
         }
@@ -660,7 +683,7 @@ impl<'a> MethodRewriter<'a> {
         value: &TypeSig,
     ) -> Result<(), Error> {
         let kind = self.module.members.value_kind(value, self.owners());
-        if self.module.role != Role::Checked || kind == ValueKind::Other {
+        if !self.target.is_checked || kind == ValueKind::Other {
             return Ok(());
         }
 
@@ -1035,7 +1058,7 @@ impl<'a> MethodRewriter<'a> {
             return Ok(());
         }
 
-        let name = if self.module.role == Role::Checked {
+        let name = if self.target.is_checked {
             self.pointed(start, values.len())
         } else {
             None

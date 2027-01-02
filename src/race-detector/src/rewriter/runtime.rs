@@ -1155,6 +1155,12 @@ pub(crate) fn is_read_only_structure(type_name: &str) -> bool {
     ) || name.starts_with("ValueTuple`")
 }
 
+/// The collections of this library never change, so a thread can share one without any order. What they contain is visible
+/// to who finds them, but only if the detector follows the references inside them.
+pub(crate) fn is_immutable_library(assembly: &str) -> bool {
+    assembly == "System.Collections.Immutable"
+}
+
 /// The types that implement the atomic operations: their methods are replaced by the compiler.
 pub(crate) fn is_atomic_type(type_name: &str) -> bool {
     matches!(type_name, INTERLOCKED | "System.Threading.Volatile")

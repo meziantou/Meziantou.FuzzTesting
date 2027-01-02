@@ -131,6 +131,8 @@ struct ModuleRewriter {
     role: Role,
     /// Whether the accesses to the memory are checked
     is_checked: bool,
+    /// Whether the references are followed even if the accesses are not checked
+    follows_references: bool,
     sync: SyncMode,
     /// Whether the threads wait around the synchronization of the checked code
     waits: bool,
@@ -172,6 +174,7 @@ pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Se
             return;
         }
     };
+    let follows_references = runtime::is_immutable_library(assembly);
     let mut rewriter = ModuleRewriter {
         info,
         module,
@@ -180,6 +183,7 @@ pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Se
         path,
         role,
         is_checked,
+        follows_references,
         sync: settings.sync,
         waits: is_checked && settings.delay,
         signatures: HashMap::new(),

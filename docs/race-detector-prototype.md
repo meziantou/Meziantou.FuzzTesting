@@ -155,18 +155,21 @@ The size of an object is needed to know which accesses are in the array. The run
 
 A field of a structure is only an access to the memory when the structure is in an object, not when it is a copy on the stack. The detector finds it by following the instructions backward, in all the branches that give the value, as `a ??= b` and `a ? b : c` have two.
 
-A method of a structure of .NET reads its fields in code that is not checked. So the call itself is a read of the structure, for the types whose methods never change it: `Nullable<T>`, the dates, the numbers, the tuples... It is recorded after the arguments are computed, as one of them can take a lock. The other structures are not read by their methods, as some of them change or order the threads, such as an enumerator or a `SpinLock`. `ImmutableArray<T>` is one of these too: it only contains a reference, and is often a cache that any thread can fill.
+A method of a structure of .NET reads its fields in code that is not checked. So the call itself is a read of the structure, for the types whose methods never change it: `Nullable<T>`, the dates, the numbers, the tuples... It is recorded after the arguments are computed, as one of them can take a lock. The other structures are not read by their methods, as some of them change or order the threads, such as an enumerator or a `SpinLock`. `ImmutableArray<T>` is one of these too: it only contains a reference, and is often a cache that any thread can fill. So a race on the array itself is only seen when it is copied.
 
 The third part follows the rules on the publication of objects.
 
 - **Content (O5):** when a read of a reference is not ordered with its write, the detector looks for what the writer had finished at that time. The accesses to the object from before that point are not reported anymore. This only applies to the object: the two threads are still not ordered for the rest of the memory, and a change of the object after its publication is a race.
-- **Chains:** an object that is found in a published one was visible at the same time as the first one, so it gets the same rights.
-- **References (O6):** the reference itself is written in the log as a `publication`, and not as a `race`.
-- **Type parameters:** whether a `T` is a reference is only known when the program runs, so the added code converts the value to an object to see it. This makes an allocation at each access when `T` is a structure.
+- **Chains:** an object that is found in a published one was visible at the same time as the first one, so it gets the same rights. The chain also goes through the `readonly` fields, whose reads are followed but not checked.
+- **References (O6):** the reference itself is written in the log as a `publication`, and not as a `race`. A structure that only contains a reference, such as `ImmutableArray<T>`, is one too. A structure with something else is a race, as a thread can see a part of each of two writes.
+- **Type parameters:** whether a `T` is a reference is only known when the program runs, so the added code converts the value to an object to see it. When this gives null, the type of an empty array of `T` tells it.
+- **Structures:** when one is read as a whole, each of its references is followed. The added code converts it to an object too, and the detector reads where the references are in the description of its type, as the garbage collector does. The structures of the program that contain no reference are found before, without running anything. A structure of another assembly that is read through a `ref` is not followed when nothing proves that it isn't a span, which can't be converted to an object.
+- **Immutable collections:** the code of `System.Collections.Immutable` is not checked, but the references that it reads are followed. So the items of a shared `ImmutableArray<T>`, `ImmutableList<T>` or `ImmutableDictionary<TKey, TValue>` are visible.
+- **Cost:** these conversions make an allocation at each read of a structure of 8 bytes or more that can contain a reference, at each write when it has exactly 8 bytes, and at each read of a null `T`.
 
 When another strand learned something after it stored the reference, the detector can also excuse it. This can hide a race, but keeping each past clock would need too much memory.
 
-The detector only follows the references that the checked code reads. So the content of an object can still give a **false race** when its reference goes through the code of .NET: the variables captured by a delegate, or the items of an immutable collection, when the delegate or the collection is shared without any order. The same happens with a reference inside a structure that is read as a whole.
+The detector only follows the references that the checked code reads. So the content of an object can still give a **false race** when its reference goes through the code of .NET, such as the variables captured by a delegate, or the items of a `List<T>`, when the delegate or the list is shared without any order.
 
 The fourth part handles the timers and the handles of the system, such as the events.
 

@@ -32,6 +32,7 @@ internal static class Publication
         var nodes = new Node?[2];
         var holder = new Holder<Node>();
         var arrays = new Holder<int[]>();
+        var text = new Holder<string>();
         Action[] actions = scenario switch
         {
             "Field" => [() => root.Next = Create(), () => Use(root.Next!.Value)],
@@ -68,6 +69,13 @@ internal static class Publication
                     Use(node.Value);
                     GC.Collect();
                     Use(node.Value);
+                }],
+            "EmptyString" => [
+                () => text.Value = "",
+                () =>
+                {
+                    Use(text.Value!.Length);
+                    GC.Collect(); // The detector checks the size of the objects
                 }],
             "ChangedByReader" => [() => root.Next = Create(), () => root.Next!.Value++],
             "MethodAsDelegate" => [UseMethodAsDelegate, UseMethodAsDelegate],

@@ -5,13 +5,17 @@
 //! waits for the end of the hook, so the addresses received stay valid. In return, a hook must be short, and must
 //! never call the runtime.
 
+use std::cell::Cell;
+
 use crate::channel::{Channel, Channels};
-use crate::clr::object::{characters, content_length, handle_value};
+use crate::clr::object::{
+    Content, characters, content_length, content_of, handle_value, references,
+};
 use crate::core::delays::Place;
 use crate::core::history::AccessKind;
 use crate::core::order::{Sync, SyncKind};
 use crate::core::stacks::Site;
-use crate::detector::{self, FIRST_VALID_ADDRESS, Target};
+use crate::detector::{self, FIRST_VALID_ADDRESS, Target, Value};
 use crate::il::signature::{BYREF, I4, I8, NATIVE_INT, OBJECT, TypeSig, U1};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,9 +32,9 @@ pub(crate) enum Hook {
     /// Reads or writes a reference to an object
     ReadReference,
     WriteReference,
-    /// Looks at a value whose type is a type parameter, to know whether it is a reference. The next hook uses the answer
+    /// Looks at a value that can be a reference, or contain some. The next hook uses the answer
     ObserveValue,
-    /// After an atomic operation that gives a reference
+    /// After an atomic operation that gives a reference, or a read that is not checked
     ObtainReference,
     AtomicAcquire,
     AtomicRelease,
@@ -341,28 +345,88 @@ fn describe(object: usize) -> Option<Target> {
     })
 }
 
+/// What is known about the value of the next access.
+#[derive(Clone, Copy, Debug)]
+struct Observed {
+    /// The address of a local variable with the same value
+    value: usize,
+    size: usize,
+    content: Content,
+}
+
+impl Observed {
+    /// Without an observation, the value is a reference.
+    fn take() -> Self {
+        OBSERVED.take().unwrap_or(Self {
+            value: 0,
+            size: size_of::<usize>(),
+            content: Content::Reference,
+        })
+    }
+
+    /// A structure of this size only contains its reference.
+    fn value(&self) -> Value {
+        Value {
+            size: self.size,
+            is_reference: self.content != Content::Numbers && self.size == size_of::<usize>(),
+        }
+    }
+}
+
+thread_local! {
+    static OBSERVED: Cell<Option<Observed>> = const { Cell::new(None) };
+}
+
+/// Calls an action with what was read, and the references inside it. `object` is the value when it is a reference.
+fn with_value(object: usize, action: impl FnOnce(Value, &[(usize, Target)])) {
+    let observed = Observed::take();
+    let value = observed.value();
+    match observed.content {
+        Content::Numbers => action(value, &[]),
+        Content::Reference => {
+            action(value, describe(object).map(|object| (0, object)).as_slice());
+        }
+        Content::Structure(method_table) => {
+            // SAFETY: the variable belongs to the method that called the two hooks, and it didn't change between them.
+            let references = unsafe { references(observed.value, observed.size, method_table) };
+            let references: Vec<_> = references
+                .into_iter()
+                .filter_map(|(offset, object)| Some((offset, describe(object)?)))
+                .collect();
+            action(value, &references);
+        }
+    }
+}
+
 extern "C" fn read_reference(address: usize, object: usize, frame: usize, site: u32) {
-    detector::read_reference(address, describe(object), frame, Site(site));
+    with_value(object, |value, references| {
+        detector::read_reference(address, value, references, frame, Site(site));
+    });
 }
 
 extern "C" fn write_reference(address: usize, _object: usize, frame: usize, site: u32) {
-    detector::write_reference(address, frame, Site(site));
+    // The objects are only needed by who reads them
+    detector::write_reference(address, Observed::take().value(), frame, Site(site));
 }
 
 extern "C" fn obtain_reference(address: usize, object: usize, frame: usize) {
-    detector::obtain_reference(address, describe(object), frame);
+    with_value(object, |_, references| {
+        detector::obtain_references(address, references, frame);
+    });
 }
 
-/// `value` is the address of a local variable, and `boxed` the same value converted to an object: for a reference, it is
-/// the reference itself. Nothing distinguishes an absent reference from an empty structure, so it is not one.
-extern "C" fn observe_value(value: usize, size: u32, boxed: usize) {
+/// `value` is the address of a local variable. `described` is the same value converted to an object: for a reference, it is
+/// the reference itself. When this gives null, it is an array of the same type.
+extern "C" fn observe_value(value: usize, size: u32, described: usize) {
     let size = usize::try_from(size).unwrap_or(0);
-    let is_reference = boxed != 0 && size == size_of::<usize>() && {
-        let value: *const usize = std::ptr::with_exposed_provenance(value);
-        // SAFETY: the variable has this size, and the method that called the hook owns it.
-        unsafe { value.read_unaligned() == boxed }
-    };
-    detector::observe_value(size, is_reference);
+    // SAFETY: the variable has this size, and the method that called the hook owns it. A collection waits for the end of the
+    // hook.
+    let content = unsafe { content_of(value, size, described) };
+    OBSERVED.set(Some(Observed {
+        value,
+        size,
+        content,
+    }));
 }
 
 extern "C" fn atomic_acquire(address: usize, frame: usize, site: u32) {

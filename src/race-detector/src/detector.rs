@@ -68,11 +68,12 @@ pub(crate) struct Target {
     pub(crate) length: usize,
 }
 
-/// A value whose type is a type parameter.
+/// What an access reads or writes.
 #[derive(Clone, Copy, Debug)]
-struct Observed {
-    size: usize,
-    is_reference: bool,
+pub(crate) struct Value {
+    pub(crate) size: usize,
+    /// It is a reference, or a structure that only contains one
+    pub(crate) is_reference: bool,
 }
 
 /// A place in a method.
@@ -84,7 +85,7 @@ pub(crate) struct SiteInfo {
     pub(crate) offset: u32,
     /// The field that is accessed
     pub(crate) field: Option<String>,
-    /// Whether the value accessed can be a reference to an object
+    /// Whether the value accessed can be a reference to an object. For a structure, it is only known after an access
     pub(crate) can_be_reference: bool,
     pub(crate) collection: CollectionSite,
 }
@@ -702,6 +703,26 @@ impl Detector {
         }
     }
 
+    /// Makes visible the objects of the references that a strand found from this address.
+    fn find(&mut self, strand: Strand, address: usize, references: &[(usize, Target)]) {
+        for (offset, object) in references {
+            let address = address.saturating_add(*offset);
+            let writes = self.history.unordered_writes(&self.order, strand, address);
+            self.publish(strand, address, *object, &writes);
+        }
+    }
+
+    /// Remembers that a place uses a structure that only contains a reference.
+    fn note_reference(&mut self, site: Site, value: Value) {
+        if value.is_reference
+            && let Some(site) = usize::try_from(site.0)
+                .ok()
+                .and_then(|site| self.sites.get_mut(site))
+        {
+            site.can_be_reference = true;
+        }
+    }
+
     /// The objects whose size was read, with the number of bytes after their address.
     pub(crate) fn published_objects(&self) -> Vec<(usize, usize)> {
         self.published.objects().collect()
@@ -821,8 +842,6 @@ struct Thread {
     services: Vec<usize>,
     /// The orders of the variables that are on the stack. Each work item of the thread puts its own ones at the same place
     stack_orders: Vec<Sync>,
-    /// What is known about the value of the next access
-    observed: Option<Observed>,
     /// The method that an exception is leaving
     unwinding: Option<u32>,
     /// The last method of a collection called by the checked code
@@ -870,7 +889,6 @@ impl Thread {
             running: Vec::new(),
             services: Vec::new(),
             stack_orders: Vec::new(),
-            observed: None,
             unwinding: None,
             collection_call: None,
             is_waiting: false,
@@ -980,20 +998,12 @@ impl Thread {
         kind.is_reader_writer() || !self.is_in_service()
     }
 
-    /// What is known about the value of this access. Without a type parameter, it is a reference.
-    fn take_observed(&mut self) -> Observed {
-        self.observed.take().unwrap_or(Observed {
-            size: size_of::<usize>(),
-            is_reference: true,
-        })
-    }
-
     /// Checks an access. Returns the past accesses that are not ordered with it, even if they are not a race.
     fn access(
         &mut self,
         detector: &mut Detector,
         address: usize,
-        value: Observed,
+        value: Value,
         kind: AccessKind,
         frame: usize,
         site: Site,
@@ -1013,7 +1023,7 @@ impl Thread {
         &mut self,
         detector: &mut Detector,
         address: usize,
-        value: Observed,
+        value: Value,
         kind: AccessKind,
         stack: StackId,
     ) -> Vec<PastAccess> {
@@ -1250,7 +1260,7 @@ pub(crate) fn visit(frame: usize, site: Site) {
 
 pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usize, site: Site) {
     with_thread(|detector, thread| {
-        let value = Observed {
+        let value = Value {
             size: length,
             is_reference: false,
         };
@@ -1303,7 +1313,7 @@ pub(crate) fn use_collection(
             };
             thread.collection_call = Some(call);
             let stack = detector.stacks.add(Some(caller), call.site);
-            let whole = Observed {
+            let whole = Value {
                 size: size_of::<usize>(),
                 is_reference: false,
             };
@@ -1312,48 +1322,47 @@ pub(crate) fn use_collection(
     });
 }
 
-/// A reference was read. .NET guarantees that whoever finds a reference sees what was written to its object before the
-/// reference was stored, even if the threads are not ordered.
-pub(crate) fn read_reference(address: usize, object: Option<Target>, frame: usize, site: Site) {
+/// A reference was read, or a structure that contains some. .NET guarantees that whoever finds a reference sees what was
+/// written to its object before the reference was stored, even if the threads are not ordered.
+pub(crate) fn read_reference(
+    address: usize,
+    value: Value,
+    references: &[(usize, Target)],
+    frame: usize,
+    site: Site,
+) {
     with_thread(|detector, thread| {
-        let value = thread.take_observed();
+        detector.note_reference(site, value);
         let races = thread.access(detector, address, value, AccessKind::Read, frame, site);
-        if value.is_reference
-            && let Some(object) = object
-        {
-            thread.last_read = Some((object.address, site, detector.counters.collections));
-            let strand = thread.strand(detector);
-            detector.publish(strand, address, object, &races);
+        let strand = thread.strand(detector);
+        if value.is_reference {
+            for (_, object) in references {
+                thread.last_read = Some((object.address, site, detector.counters.collections));
+                detector.publish(strand, address, *object, &races);
+            }
+        } else {
+            detector.find(strand, address, references);
         }
     });
 }
 
-pub(crate) fn write_reference(address: usize, frame: usize, site: Site) {
+pub(crate) fn write_reference(address: usize, value: Value, frame: usize, site: Site) {
     with_thread(|detector, thread| {
-        let value = thread.take_observed();
+        detector.note_reference(site, value);
         thread.access(detector, address, value, AccessKind::Write, frame, site);
     });
 }
 
-/// An atomic operation gave a reference. It is ordered after the other atomic operations, but the reference can also come
-/// from an ordinary write.
-pub(crate) fn obtain_reference(address: usize, object: Option<Target>, frame: usize) {
+/// References were read without an access to check. An atomic operation is ordered after the other ones, but what it gives
+/// can also come from an ordinary write.
+pub(crate) fn obtain_references(address: usize, references: &[(usize, Target)], frame: usize) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
-        if thread.take_observed().is_reference
-            && let Some(object) = object
-        {
+        if !references.is_empty() {
             let strand = thread.strand(detector);
-            let writes = detector
-                .history
-                .unordered_writes(&detector.order, strand, address);
-            detector.publish(strand, address, object, &writes);
+            detector.find(strand, address, references);
         }
     });
-}
-
-pub(crate) fn observe_value(size: usize, is_reference: bool) {
-    with_thread(|_, thread| thread.observed = Some(Observed { size, is_reference }));
 }
 
 /// Puts the current work item after the releases of the same object.

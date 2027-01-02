@@ -157,6 +157,29 @@ public sealed unsafe class SymbolicExecutionTests : IClassFixture<SymbolicInstru
     }
 
     [Fact]
+    public void Explorer_TargetsTheOutcomesThatOnlyLookCovered_TheSecondTime()
+    {
+        // Two edges can share an entry of the coverage map: the outcome looks covered, but no trace takes it
+        var explorer = new ConcolicExplorer { IsCovered = (_, _, _) => true };
+        var trace = Record(typeof(SymbolicSamples), nameof(SymbolicSamples.CoupledEquations), [new IntegerValue(FuzzInputReadKind.Int32, 5), new IntegerValue(FuzzInputReadKind.Int32, 7)], out var reads);
+        var input = Encode(reads, 5, 7);
+
+        var skipped = new List<(int Site, int Outcome, int Occurrence)>();
+        Assert.Empty(explorer.GetTargets(trace, input, reads, skipped));
+        Assert.Equal(1, explorer.CoveredOutcomeCount);
+        var outcome = Assert.Single(skipped);
+        Assert.True(explorer.IsMissing(outcome));
+
+        var target = Assert.Single(explorer.GetTargets(trace, input, reads));
+        Assert.Equal((outcome.Site, outcome.Outcome), (target.Site, target.Outcome));
+
+        // A trace that takes the outcome: it was covered
+        var trace2 = Record(typeof(SymbolicSamples), nameof(SymbolicSamples.CoupledEquations), [new IntegerValue(FuzzInputReadKind.Int32, 0x2222221), new IntegerValue(FuzzInputReadKind.Int32, 0)], out var reads2);
+        _ = explorer.GetTargets(trace2, Encode(reads2, 0x2222221, 0), reads2, skipped);
+        Assert.False(explorer.IsMissing(outcome));
+    }
+
+    [Fact]
     public void Explorer_DoesNotTargetSeenOutcomes()
     {
         var explorer = new ConcolicExplorer();

@@ -46,11 +46,13 @@ pub(crate) enum Model {
     RunThread(Source),
     /// Waits for the end of a thread
     Join(Source, Condition),
+    /// Only uses locks and caches that the whole process shares
+    Service,
 }
 
 impl Model {
-    const fn source(self) -> Source {
-        match self {
+    const fn source(self) -> Option<Source> {
+        Some(match self {
             Self::Acquire(source, _)
             | Self::Release(source)
             | Self::Wait(source)
@@ -59,14 +61,19 @@ impl Model {
             | Self::Run(source)
             | Self::RunThread(source)
             | Self::Join(source, _) => source,
-        }
+            Self::Service => return None,
+        })
     }
 
     /// The synchronization made by the method is an implementation detail.
     pub(crate) const fn is_service(self) -> bool {
         matches!(
             self,
-            Self::Acquire(..) | Self::Release(_) | Self::Wait(_) | Self::GiveToService(_)
+            Self::Acquire(..)
+                | Self::Release(_)
+                | Self::Wait(_)
+                | Self::GiveToService(_)
+                | Self::Service
         )
     }
 }
@@ -189,6 +196,14 @@ const KNOWN: &[Known] = &[
         2,
         Model::Run(THIS),
     ),
+    // The texts of .NET, such as the default message of each exception
+    Known("System.SR", "InternalGetResourceString", 1, Model::Service),
+    Known(
+        "System.Resources.ResourceManager",
+        "GetString",
+        2,
+        Model::Service,
+    ),
 ];
 
 /// The number of different methods in the table. All of them must exist, otherwise this version is not supported.
@@ -200,7 +215,11 @@ pub(crate) fn find(type_name: &str, name: &str, signature: &MethodSig) -> Option
         known.0 == type_name && known.1 == name && known.2 == signature.parameters.len()
     })?;
     // Some overloads are internal, and receive the object in another way
-    if !has_object(signature, known.3.source()) {
+    if known
+        .3
+        .source()
+        .is_some_and(|source| !has_object(signature, source))
+    {
         return None;
     }
 

@@ -89,13 +89,15 @@ Following everything is correct but hides most races. In `SharedServices`, two w
 | `ArrayPool<byte>.Shared` | 0 | 20 |
 | `Task` and its continuation | 0 | 20 |
 | `ThreadPool.QueueUserWorkItem` | 0 | 20 |
+| The message of an exception | 0 | 20 |
 | `new Timer` | 0 | **2 (.NET 10), 8 (.NET 11)** |
 | `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
 
-The list has 22 entries, all in `System.Private.CoreLib`:
+The list has 24 entries, all in `System.Private.CoreLib`:
 
 - **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
 - **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
+- **The texts of .NET** come from tables with locks that the whole process shares. Every exception loads its default message from them, so without this entry, two threads that throw are ordered. CI found it.
 - **Each work item, task and thread is its own unit**, which the code calls a *strand*. It is only ordered after who started it, and not after what ran before on the same thread. This also solves O10.
 
 Everything else works without being listed, which is what O8 asks: `await`, `Task.WhenAll`, `SemaphoreSlim`, `Parallel`, continuations, `Volatile` and `Interlocked`. A correct program that uses them all, 50 times per run, was silent in every run.

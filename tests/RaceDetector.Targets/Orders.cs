@@ -24,6 +24,7 @@ internal static class Orders
             "ArrayPool" => () => ArrayPool<byte>.Shared.Return(ArrayPool<byte>.Shared.Rent(1000)),
             "TaskId" => () => _ = Task.CompletedTask.ContinueWith(_ => { }, TaskScheduler.Default).Id,
             "Timer" => () => new Timer(_ => { }, state: null, dueTime: 1, period: Timeout.Infinite).Dispose(),
+            "Exception" => () => _ = new InvalidOperationException().Message,
             "Pool" => () => ThreadPool.QueueUserWorkItem(_ => { }),
             _ => throw new ArgumentException("Unknown service", nameof(service)),
         };

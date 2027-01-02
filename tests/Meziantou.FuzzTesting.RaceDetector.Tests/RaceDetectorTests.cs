@@ -120,6 +120,7 @@ public sealed partial class RaceDetectorTests
     [InlineData("ArrayPool")]
     [InlineData("TaskId")]
     [InlineData("Pool")]
+    [InlineData("Exception")]
     public async Task ServicesOfDotNet_DoNotHideARace(string service)
     {
         var results = await Execution.RunManyAsync(5, "SharedServices", service);

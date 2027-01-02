@@ -580,7 +580,7 @@ impl<'a> MethodRewriter<'a> {
 
     fn add_model_start(&mut self, model: Model) -> Result<(), Error> {
         let instructions = match model {
-            Model::Acquire(..) | Model::Join(..) => Vec::new(),
+            Model::Acquire(..) | Model::Join(..) | Model::Service => Vec::new(),
             Model::Release(source) | Model::Wait(source) => {
                 self.object_hook(Hook::LockRelease, source)?
             }
@@ -624,9 +624,11 @@ impl<'a> MethodRewriter<'a> {
                 self.conditional_hook(Hook::HandoffAcquire, source, condition)?
             }
             Model::RunThread(_) => self.object_hook(Hook::HandoffRelease, Source::CurrentThread)?,
-            Model::Release(_) | Model::Give(_) | Model::GiveToService(_) | Model::Run(_) => {
-                Vec::new()
-            }
+            Model::Release(_)
+            | Model::Give(_)
+            | Model::GiveToService(_)
+            | Model::Run(_)
+            | Model::Service => Vec::new(),
         };
         self.edits.before(index, instructions);
         if matches!(model, Model::Run(_) | Model::RunThread(_)) && is_isolated {

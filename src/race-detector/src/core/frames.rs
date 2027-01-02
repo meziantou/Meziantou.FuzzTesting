@@ -4,7 +4,7 @@
 //! caller, on all the supported platforms. So an address higher than a frame proves that this frame is gone, even when
 //! an exception skipped the end of the method.
 
-use super::stacks::{Site, StackId, Stacks};
+use super::stacks::{Numbering, Site, StackId};
 
 #[derive(Clone, Copy, Debug)]
 struct Frame {
@@ -22,7 +22,13 @@ pub(crate) struct Frames {
 
 impl Frames {
     /// Records that a method starts.
-    pub(crate) fn enter(&mut self, stacks: &mut Stacks, address: usize, method: u32, site: Site) {
+    pub(crate) fn enter(
+        &mut self,
+        stacks: &mut impl Numbering,
+        address: usize,
+        method: u32,
+        site: Site,
+    ) {
         self.discard_callees(address);
         self.frames.pop_if(|frame| frame.address == address);
         self.push(stacks, address, method, site);
@@ -42,7 +48,7 @@ impl Frames {
     /// Records where a method is, and returns the stack.
     pub(crate) fn visit(
         &mut self,
-        stacks: &mut Stacks,
+        stacks: &mut impl Numbering,
         address: usize,
         method: u32,
         site: Site,
@@ -51,7 +57,7 @@ impl Frames {
         match self.frames.last_mut() {
             Some(frame) if frame.address == address => {
                 frame.site = site;
-                stacks.add(frame.caller, site)
+                stacks.number(frame.caller, site)
             }
             // An async method that resumes: its start was recorded on another stack
             _ => self.push(stacks, address, method, site),
@@ -67,12 +73,12 @@ impl Frames {
     /// The innermost method and its stack, for a method that is called at this address without being a part of the stack.
     pub(crate) fn caller_of(
         &mut self,
-        stacks: &mut Stacks,
+        stacks: &mut impl Numbering,
         address: usize,
     ) -> Option<(StackId, Site)> {
         self.discard_callees(address);
         let frame = self.frames.last()?;
-        Some((stacks.add(frame.caller, frame.site), frame.site))
+        Some((stacks.number(frame.caller, frame.site), frame.site))
     }
 
     /// Forgets the frames called by the one at this address: they ended without saying so.
@@ -84,24 +90,31 @@ impl Frames {
         {}
     }
 
-    fn push(&mut self, stacks: &mut Stacks, address: usize, method: u32, site: Site) -> StackId {
+    fn push(
+        &mut self,
+        stacks: &mut impl Numbering,
+        address: usize,
+        method: u32,
+        site: Site,
+    ) -> StackId {
         let caller = self
             .frames
             .last()
-            .map(|frame| stacks.add(frame.caller, frame.site));
+            .map(|frame| stacks.number(frame.caller, frame.site));
         self.frames.push(Frame {
             address,
             method,
             caller,
             site,
         });
-        stacks.add(caller, site)
+        stacks.number(caller, site)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::stacks::Stacks;
 
     fn visit(frames: &mut Frames, stacks: &mut Stacks, address: usize, site: u32) -> Vec<u32> {
         // The tests use the hundreds of the site as the number of the method

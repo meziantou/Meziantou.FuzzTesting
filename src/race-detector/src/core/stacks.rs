@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use super::hash::FastMap;
+
 /// A place in the code under test. The meaning of the number belongs to the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Site(pub(crate) u32);
@@ -10,6 +12,38 @@ pub(crate) struct Site(pub(crate) u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct StackId(u32);
 
+/// Gives the number of each stack.
+pub(crate) trait Numbering {
+    fn number(&mut self, caller: Option<StackId>, site: Site) -> StackId;
+}
+
+/// After this number of stacks, a thread forgets those that it knows.
+const MAXIMUM_KNOWN: usize = 1 << 14;
+
+/// The stacks that a thread already used. It asks the others to `find`.
+#[derive(Debug)]
+pub(crate) struct Known<'thread, F> {
+    pub(crate) stacks: &'thread mut KnownStacks,
+    pub(crate) find: F,
+}
+
+pub(crate) type KnownStacks = FastMap<(Option<StackId>, Site), StackId>;
+
+impl<F: FnMut(Option<StackId>, Site) -> StackId> Numbering for Known<'_, F> {
+    fn number(&mut self, caller: Option<StackId>, site: Site) -> StackId {
+        if let Some(id) = self.stacks.get(&(caller, site)) {
+            return *id;
+        }
+
+        let id = (self.find)(caller, site);
+        if self.stacks.len() >= MAXIMUM_KNOWN {
+            self.stacks.clear();
+        }
+        self.stacks.insert((caller, site), id);
+        id
+    }
+}
+
 /// All the stacks seen so far, as a tree that shares the callers.
 #[derive(Debug, Default)]
 pub(crate) struct Stacks {
@@ -17,6 +51,12 @@ pub(crate) struct Stacks {
     ids: HashMap<(Option<StackId>, Site), StackId>,
     /// After this number of stacks, the new ones only have their two innermost places
     limit: Option<usize>,
+}
+
+impl Numbering for Stacks {
+    fn number(&mut self, caller: Option<StackId>, site: Site) -> StackId {
+        self.add(caller, site)
+    }
 }
 
 impl Stacks {
@@ -84,6 +124,28 @@ mod tests {
         assert_eq!(stacks.add(Some(main), Site(2)), left);
         assert_ne!(left, right);
         assert_eq!(stacks.sites(right), [Site(3), Site(1)]);
+    }
+
+    #[test]
+    fn a_known_stack_is_only_searched_once() {
+        let mut stacks = Stacks::default();
+        let mut known = KnownStacks::default();
+        let mut searches = 0_usize;
+        let mut number = |caller, site| {
+            let mut numbering = Known {
+                stacks: &mut known,
+                find: |caller, site| {
+                    searches = searches.strict_add(1);
+                    stacks.add(caller, site)
+                },
+            };
+            numbering.number(caller, site)
+        };
+        let main = number(None, Site(1));
+        let left = number(Some(main), Site(2));
+        assert_eq!(number(Some(main), Site(2)), left);
+        assert_ne!(number(None, Site(2)), left);
+        assert_eq!(searches, 3);
     }
 
     #[test]

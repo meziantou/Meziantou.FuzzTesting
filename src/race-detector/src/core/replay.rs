@@ -58,7 +58,7 @@ impl Event {
 /// The events that race with an earlier one, according to the detector.
 fn detect(events: &[Event]) -> Vec<usize> {
     let mut order = Order::default();
-    let mut history = History::default();
+    let history = History::default();
     let strands: Vec<Strand> = (0..STRANDS).map(|_| order.start()).collect();
     let stack = Stacks::default().add(None, Site(0));
     let sync = |lock| Sync {

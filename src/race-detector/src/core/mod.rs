@@ -4,7 +4,9 @@
 
 pub(crate) mod clock;
 pub(crate) mod delays;
+pub(crate) mod filter;
 pub(crate) mod frames;
+pub(crate) mod hash;
 pub(crate) mod history;
 pub(crate) mod inputs;
 pub(crate) mod limit;

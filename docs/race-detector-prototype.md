@@ -75,7 +75,7 @@ The cost, in a loop on one thread of macOS Arm64:
 | Call a method without any access | 1.7 ns | 43 ns |
 | Call a method that reads a field | 1.2 ns | 107 ns |
 
-So recording the stack costs about as much as checking the access. All the hooks take a single lock, so several threads are slower than that. `LostUpdate` takes 0.14 s instead of 0.02 s, mostly to compile the code of .NET, whose precompiled version can't be used.
+So recording the stack costs about as much as checking the access. In this prototype, all the hooks took a single lock, so several threads were slower than that. The sixteenth part below changes this. `LostUpdate` takes 0.14 s instead of 0.02 s, mostly to compile the code of .NET, whose precompiled version can't be used.
 
 ## 3. How are accidental orders avoided?
 
@@ -328,6 +328,24 @@ The fifteenth part removes the false races found on Meziantou.Framework:
 
 - **Task schedulers:** a scheduler that is not the thread pool can rely on running its tasks one after the other, like the exclusive one of `ConcurrentExclusiveSchedulerPair`, or the one of a user interface. So a task that runs in `TaskScheduler.TryExecuteTask` is ordered after what its caller did, and before what its caller does next. The tasks that a scheduler runs in two different work items are still not ordered. But when a scheduler allows several tasks at the same time, and runs two of them one after the other in the same work item, a race between the two is missed.
 - **The private collections of `System.Collections.Immutable`:** it keeps a `Stack<T>` for each thread, and the work items of this thread use it without any order. The detector took it for a collection of the program when the program gave an immutable collection to `List<T>.AddRange`. The collections that this library creates are now ignored: it never gives them to the program.
+
+The sixteenth part lets the threads record their accesses at the same time:
+
+- **Without the lock of the detector:** the usual accesses, and the start and the end of the methods. A thread only locks what its strand knows, which is rarely used by others, and one of the 64 parts of the history.
+- **With it:** the synchronization, the collections, the first use of a stack by a thread, the accesses that are not ordered with a past one, and the references to objects that were published without synchronization.
+- **Forgetting at the memory limit** happens while the other threads record. An access is recorded while the clock of its strand is locked, and the accesses are forgotten before the orders. So an order is never forgotten while an access still needs it. A unit test with five threads fails when this is done in the other order.
+- **The memory limit** is checked at least once every 256 accesses of a thread.
+- **What is found without the lock can be out of date** once the thread has it: the orders that made an access correct can be forgotten in between. The detector then ignores what it found. Without this, the tests of the memory limit gave a false race in 15 of 16 runs.
+
+Millions of accesses per second for all the threads, each in its own part of one array, measured once on macOS Arm64 (5 fast cores and 10 slower ones) with .NET 11:
+
+| Threads | Before | Now |
+|---|---|---|
+| 1 | 8.3 | 11.3 |
+| 2 | 4.5 | 18.7 |
+| 4 | 2.4 | 25.6 |
+| 8 | 2.4 | 27.2 |
+| 15 | 2.6 | 24.1 |
 
 ## What the prototype doesn't do
 

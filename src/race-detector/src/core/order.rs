@@ -1,6 +1,7 @@
 //! The order between strands, created by the synchronization.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::clock::{Clock, Epoch, Forgetting, Mark, Strand};
 use super::moves::Moves;
@@ -100,10 +101,20 @@ impl Sync {
     }
 }
 
+/// What a strand knows. Its thread uses it at each access, without the rest of the order.
+///
+/// An access is recorded while this is locked. So once a mark has the time of a strand, all that this strand did before is
+/// in the history.
+pub(crate) type SharedClock = Arc<Mutex<Clock>>;
+
+pub(crate) fn lock(clock: &Mutex<Clock>) -> MutexGuard<'_, Clock> {
+    clock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The clocks of the strands and of the synchronization objects.
 #[derive(Debug, Default)]
 pub(crate) struct Order {
-    strands: Vec<Clock>,
+    strands: Vec<SharedClock>,
     syncs: HashMap<Sync, Clock>,
     retired: VecDeque<Strand>,
     /// When each strand started to use its number
@@ -122,8 +133,9 @@ impl Order {
             let time = self.now(strand).time.saturating_add(1);
             let mut clock = Clock::default();
             clock.set(strand, time);
-            if let Some(slot) = self.strands.get_mut(strand.0) {
-                self.forgotten.join(slot);
+            if let Some(slot) = self.strands.get(strand.0) {
+                let mut slot = lock(slot);
+                self.forgotten.join(&slot);
                 *slot = clock;
             }
             if let Some(start) = self.starts.get_mut(strand.0) {
@@ -136,7 +148,7 @@ impl Order {
         let strand = Strand(self.strands.len());
         let mut clock = Clock::default();
         clock.set(strand, 1);
-        self.strands.push(clock);
+        self.strands.push(Arc::new(Mutex::new(clock)));
         self.starts.push(1);
         strand
     }
@@ -148,57 +160,60 @@ impl Order {
 
     /// The current point of the execution of a strand.
     pub(crate) fn now(&self, strand: Strand) -> Epoch {
-        let time = self
-            .strands
-            .get(strand.0)
-            .map_or(0, |clock| clock.get(strand));
+        let time = self.clock(strand).map_or(0, |clock| clock.get(strand));
         Epoch { strand, time }
     }
 
     /// What a strand knows.
-    pub(crate) fn clock(&self, strand: Strand) -> Option<&Clock> {
-        self.strands.get(strand.0)
+    pub(crate) fn clock(&self, strand: Strand) -> Option<MutexGuard<'_, Clock>> {
+        self.strands.get(strand.0).map(|clock| lock(clock))
+    }
+
+    /// The same, for the thread that runs this strand.
+    pub(crate) fn share(&self, strand: Strand) -> SharedClock {
+        self.strands.get(strand.0).cloned().unwrap_or_default()
     }
 
     /// Whether the epoch is ordered before the next action of the strand.
+    #[cfg(test)]
     pub(crate) fn is_before(&self, epoch: Epoch, strand: Strand) -> bool {
-        self.strands
-            .get(strand.0)
-            .is_some_and(|clock| clock.covers(epoch))
+        self.clock(strand).is_some_and(|clock| clock.covers(epoch))
     }
 
     /// Puts the strand after the releases of the same object. Returns whether it learned something.
-    pub(crate) fn acquire(&mut self, strand: Strand, sync: Sync) -> bool {
-        match (self.strands.get_mut(strand.0), self.syncs.get(&sync)) {
-            (Some(clock), Some(released)) => clock.join(released),
+    pub(crate) fn acquire(&self, strand: Strand, sync: Sync) -> bool {
+        match (self.clock(strand), self.syncs.get(&sync)) {
+            (Some(mut clock), Some(released)) => clock.join(released),
             _ => false,
         }
     }
 
     /// Makes what the strand did so far visible to whoever acquires the same object later.
     pub(crate) fn release(&mut self, strand: Strand, sync: Sync) {
-        if let Some(clock) = self.strands.get_mut(strand.0) {
-            self.syncs.entry(sync).or_default().join(clock);
+        if let Some(clock) = self.strands.get(strand.0) {
+            let mut clock = lock(clock);
+            self.syncs.entry(sync).or_default().join(&clock);
             // What the strand does next is not covered by this release
-            clock.set(strand, clock.get(strand).saturating_add(1));
+            clock.tick(strand);
         }
     }
 
     /// Puts a strand after what another one did so far.
-    pub(crate) fn follow(&mut self, strand: Strand, previous: Strand) {
-        let Some(known) = self.strands.get(previous.0).cloned() else {
+    pub(crate) fn follow(&self, strand: Strand, previous: Strand) {
+        // Two clocks are never locked at the same time
+        let Some(known) = self.clock(previous).map(|clock| clock.clone()) else {
             return;
         };
-        if let Some(clock) = self.strands.get_mut(strand.0) {
+        if let Some(mut clock) = self.clock(strand) {
             clock.join(&known);
         }
         self.tick(previous);
     }
 
     /// Makes the next actions of a strand distinct from the previous ones.
-    pub(crate) fn tick(&mut self, strand: Strand) {
-        if let Some(clock) = self.strands.get_mut(strand.0) {
-            clock.set(strand, clock.get(strand).saturating_add(1));
+    pub(crate) fn tick(&self, strand: Strand) {
+        if let Some(mut clock) = self.clock(strand) {
+            clock.tick(strand);
         }
     }
 
@@ -212,19 +227,18 @@ impl Order {
             .get(epoch.strand.0)
             .is_some_and(|start| *start <= epoch.time);
         let known = if is_same_strand {
-            self.strands.get(epoch.strand.0)
+            self.clock(epoch.strand).map(|clock| clock.clone())
         } else {
-            Some(&self.forgotten)
+            Some(self.forgotten.clone())
         };
-        let mut clock = known.cloned().unwrap_or_default();
+        let mut clock = known.unwrap_or_default();
         clock.set(epoch.strand, epoch.time);
         clock
     }
 
     /// Whether a strand already knows all of this.
     pub(crate) fn knows(&self, strand: Strand, clock: &Clock) -> bool {
-        self.strands
-            .get(strand.0)
+        self.clock(strand)
             .is_some_and(|known| known.contains(clock))
     }
 
@@ -234,12 +248,16 @@ impl Order {
     }
 
     /// Marks this point of the execution. What comes next is distinct from what is already done.
-    pub(crate) fn mark(&mut self) -> Mark {
-        let times = (0..self.strands.len())
-            .map(|index| {
+    pub(crate) fn mark(&self) -> Mark {
+        let times = self
+            .strands
+            .iter()
+            .enumerate()
+            .map(|(index, clock)| {
                 let strand = Strand(index);
-                let time = self.now(strand).time;
-                self.tick(strand);
+                let mut clock = lock(clock);
+                let time = clock.get(strand);
+                clock.tick(strand);
                 time
             })
             .collect();
@@ -249,9 +267,9 @@ impl Order {
     /// Forgets the orders of what was finished at a mark. The accesses made before it must be forgotten too: they would
     /// look unordered.
     pub(crate) fn forget_finished(&mut self, forgetting: &mut Forgetting) {
-        for clock in &mut self.strands {
+        for clock in &self.strands {
             // The time of the strand itself is after the mark, so it is kept
-            clock.forget(forgetting);
+            lock(clock).forget(forgetting);
         }
         self.forgotten.forget(forgetting);
         self.syncs.retain(|_, clock| clock.forget(forgetting));
@@ -262,13 +280,22 @@ impl Order {
 
     /// Forgets all the orders. Nothing that was done before must be compared with what comes next.
     pub(crate) fn forget_all(&mut self) {
-        for (index, clock) in self.strands.iter_mut().enumerate() {
+        for (index, clock) in self.strands.iter().enumerate() {
+            let mut clock = lock(clock);
             let time = clock.get(Strand(index));
             *clock = Clock::default();
             clock.set(Strand(index), time);
         }
         self.forgotten = Clock::default();
         self.syncs = HashMap::new();
+    }
+
+    /// The addresses that are used with atomic operations.
+    pub(crate) fn atomics(&self) -> impl Iterator<Item = usize> {
+        self.syncs
+            .keys()
+            .filter(|sync| sync.kind == SyncKind::Atomic)
+            .map(|sync| sync.address)
     }
 
     /// Forgets what was released with an object.

@@ -487,8 +487,7 @@ impl Locks {
                 clock: self
                     .order
                     .clock(requester.strand)
-                    .cloned()
-                    .unwrap_or_default(),
+                    .map_or_else(Clock::default, |clock| clock.clone()),
                 held: held.clone(),
                 taken_at,
                 requested_at: stack,

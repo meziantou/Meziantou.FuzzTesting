@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use super::clock::{Clock, Epoch, Strand};
+use super::clock::{Clock, Epoch, Forgetting, Mark, Strand};
 use super::moves::Moves;
 
 /// The number of a finished strand is used again only when this many others finished after it.
@@ -208,6 +208,33 @@ impl Order {
         self.syncs.get(&sync)
     }
 
+    /// Marks this point of the execution. What comes next is distinct from what is already done.
+    pub(crate) fn mark(&mut self) -> Mark {
+        let times = (0..self.strands.len())
+            .map(|index| {
+                let strand = Strand(index);
+                let time = self.now(strand).time;
+                self.tick(strand);
+                time
+            })
+            .collect();
+        Mark(times)
+    }
+
+    /// Forgets the orders of what was finished at a mark. The accesses made before it must be forgotten too: they would
+    /// look unordered.
+    pub(crate) fn forget_finished(&mut self, forgetting: &mut Forgetting) {
+        for clock in &mut self.strands {
+            // The time of the strand itself is after the mark, so it is kept
+            clock.forget(forgetting);
+        }
+        self.forgotten.forget(forgetting);
+        self.syncs.retain(|_, clock| clock.forget(forgetting));
+        if self.syncs.capacity() > self.syncs.len().saturating_mul(4) {
+            self.syncs.shrink_to_fit();
+        }
+    }
+
     /// Forgets what was released with an object.
     pub(crate) fn forget(&mut self, sync: Sync) {
         self.syncs.remove(&sync);
@@ -374,5 +401,31 @@ mod tests {
         }
 
         assert!(order.knowledge(stored).covers(before));
+    }
+
+    #[test]
+    fn the_orders_of_what_follows_a_mark_are_kept() {
+        let mut order = Order::default();
+        let (first, second, third) = (order.start(), order.start(), order.start());
+        let old_lock = Sync {
+            address: 0x2000,
+            ..LOCK
+        };
+        order.release(first, old_lock);
+        let old = order.now(first);
+        let mark = order.mark();
+        let recent = order.now(first);
+        order.release(first, LOCK);
+        assert!(mark.covers(old));
+        assert!(!mark.covers(recent), "the mark separates the two");
+
+        order.forget_finished(&mut Forgetting::new(&mark));
+
+        assert_eq!(order.sync_count(), 1, "nothing remains for the old lock");
+        assert_eq!(order.now(first).strand, first);
+        assert!(order.now(first).time > recent.time, "the time continues");
+        assert!(order.acquire(second, LOCK));
+        assert!(order.is_before(recent, second));
+        assert!(!order.is_before(recent, third));
     }
 }

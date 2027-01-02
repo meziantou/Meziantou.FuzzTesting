@@ -54,6 +54,11 @@ internal sealed partial class Execution
         Assert.Empty(result.OfKind("skipped"));
         Assert.Single(result.OfKind("ready"));
         Assert.Single(result.OfKind("end"));
+        if (!variables.ContainsKey("MEZIANTOU_RACE_MEMORY"))
+        {
+            Assert.Empty(result.OfKind("warning"));
+        }
+
         return result;
     }
 

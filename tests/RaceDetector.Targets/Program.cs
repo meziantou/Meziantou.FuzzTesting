@@ -25,6 +25,8 @@ return args.FirstOrDefault() switch
     "RacySynchronization" => Synchronization.Racy(option),
     "OrderedTransfers" => await Transfers.Ordered(option),
     "RacyTransfers" => await Transfers.Racy(option),
+    "OrderedMemory" => Memory.Ordered(option),
+    "RacyMemory" => Memory.Racy(option),
     "RacyContainerWrites" => Containers.TwoWrites(option),
     "RacyContainerRead" => Containers.ReadAfterWrite(option),
     "RacyContainerWriteAfterRead" => Containers.WriteAfterRead(option),

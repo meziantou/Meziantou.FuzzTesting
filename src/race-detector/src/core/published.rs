@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::clock::{Clock, Epoch};
+use super::clock::{Clock, Epoch, Forgetting};
 use super::moves::Moves;
 
 #[derive(Debug)]
@@ -50,6 +50,12 @@ impl Published {
             .map(|(address, content)| (*address, content.length))
     }
 
+    /// Forgets what was finished at a mark: the accesses that it excuses are forgotten too.
+    pub(crate) fn forget(&mut self, forgetting: &mut Forgetting) {
+        self.objects
+            .retain(|_, content| content.clock.forget(forgetting));
+    }
+
     /// Follows the objects that moved, and forgets those that don't exist anymore.
     pub(crate) fn relocate(&mut self, moves: &Moves) {
         self.objects = std::mem::take(&mut self.objects)
@@ -62,7 +68,7 @@ impl Published {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::clock::Strand;
+    use crate::core::clock::{Mark, Strand};
 
     fn clock(time: u64) -> Clock {
         let mut clock = Clock::default();
@@ -111,5 +117,17 @@ mod tests {
         assert_eq!(published.objects().collect::<Vec<_>>(), [(0x1000, 0x20)]);
         assert!(published.covers(0x1010, at(3)));
         assert!(!published.covers(0x1020, at(3)));
+    }
+
+    #[test]
+    fn what_was_finished_at_the_mark_is_forgotten() {
+        let mut published = Published::default();
+        published.add(0x1000, 0x20, &clock(3));
+        published.add(0x2000, 0x20, &clock(5));
+        let mark = Mark(vec![3]);
+        published.forget(&mut Forgetting::new(&mark));
+
+        assert_eq!(published.objects().collect::<Vec<_>>(), [(0x2000, 0x20)]);
+        assert!(published.covers(0x2000, at(5)));
     }
 }

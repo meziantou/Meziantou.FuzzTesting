@@ -5,6 +5,7 @@
 pub(crate) mod clock;
 pub(crate) mod frames;
 pub(crate) mod history;
+pub(crate) mod limit;
 pub(crate) mod moves;
 pub(crate) mod order;
 pub(crate) mod published;

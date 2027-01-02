@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::members::{Callee, Field, Owners, ValueKind};
-use super::runtime::{Condition, INTERLOCKED, Model, Source, is_atomic_type};
+use super::runtime::{Condition, INTERLOCKED, Model, Share, Source, is_atomic_type};
 use super::{Error, ModuleRewriter, Role};
 use crate::core::stacks::Site;
 use crate::detector::{self, MethodInfo, SiteInfo};
@@ -1075,6 +1075,7 @@ impl<'a> MethodRewriter<'a> {
     fn add_model_start(&mut self, model: Model) -> Result<(), Error> {
         let instructions = match model {
             Model::Acquire(..)
+            | Model::AcquireShared(..)
             | Model::Join(..)
             | Model::TakeContent(_)
             | Model::Stop(_)
@@ -1100,6 +1101,14 @@ impl<'a> MethodRewriter<'a> {
             Model::UseThreadData => self.place_hook(Hook::UseThreadData, 0, None)?.collect(),
             Model::Release(source) | Model::Wait(source) => {
                 self.object_hook(Hook::LockRelease, source)?
+            }
+            Model::ReleaseShared(source, share) => {
+                let hook = match share {
+                    Share::Read => Hook::ReadLockRelease,
+                    Share::Write => Hook::WriteLockRelease,
+                    Share::Upgradeable => Hook::UpgradeableLockRelease,
+                };
+                self.object_hook(hook, source)?
             }
             Model::Give(source) | Model::GiveToService(source) => {
                 self.object_hook(Hook::HandoffRelease, source)?
@@ -1143,6 +1152,14 @@ impl<'a> MethodRewriter<'a> {
             Model::Acquire(source, condition) => {
                 self.conditional_hook(Hook::LockAcquire, source, condition)?
             }
+            Model::AcquireShared(source, share, condition) => {
+                let hook = match share {
+                    Share::Read => Hook::ReadLockAcquire,
+                    Share::Write => Hook::WriteLockAcquire,
+                    Share::Upgradeable => Hook::UpgradeableLockAcquire,
+                };
+                self.conditional_hook(hook, source, condition)?
+            }
             Model::Wait(source) => {
                 self.conditional_hook(Hook::LockAcquire, source, Condition::Always)?
             }
@@ -1174,6 +1191,7 @@ impl<'a> MethodRewriter<'a> {
             Model::RunCallback(source) => self.object_hook(Hook::CallbacksRelease, source)?,
             Model::Stop(source) => self.object_hook(Hook::CallbacksAcquire, source)?,
             Model::Release(_)
+            | Model::ReleaseShared(..)
             | Model::Give(_)
             | Model::GiveToService(_)
             | Model::GiveContent(_)

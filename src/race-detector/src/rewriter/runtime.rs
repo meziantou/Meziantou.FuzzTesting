@@ -31,6 +31,14 @@ pub(crate) enum Condition {
     Argument(u8),
 }
 
+/// Who can hold a reader-writer lock at the same time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Share {
+    Read,
+    Write,
+    Upgradeable,
+}
+
 /// What is added to a method of .NET.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Model {
@@ -38,6 +46,10 @@ pub(crate) enum Model {
     Acquire(Source, Condition),
     /// Releases the lock of an object
     Release(Source),
+    /// Takes a reader-writer lock
+    AcquireShared(Source, Share, Condition),
+    /// Releases a reader-writer lock
+    ReleaseShared(Source, Share),
     /// `Monitor.Wait`: releases the lock, then takes it again
     Wait(Source),
     /// Gives an object to who will run it
@@ -84,6 +96,8 @@ impl Model {
     const fn source(self) -> Option<Source> {
         Some(match self {
             Self::Acquire(source, _)
+            | Self::AcquireShared(source, _, _)
+            | Self::ReleaseShared(source, _)
             | Self::Release(source)
             | Self::Wait(source)
             | Self::Give(source)
@@ -120,6 +134,8 @@ impl Model {
         matches!(
             self,
             Self::Acquire(..)
+                | Self::AcquireShared(..)
+                | Self::ReleaseShared(..)
                 | Self::Release(_)
                 | Self::Wait(_)
                 | Self::GiveToService(_)
@@ -253,6 +269,43 @@ const KNOWN: &[Known] = &[
         "DispatchWorkItem",
         2,
         Model::Run(THIS),
+    ),
+    // Their own synchronization orders the readers with each other
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "TryEnterReadLockCore",
+        1,
+        Model::AcquireShared(THIS, Share::Read, Condition::Result),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "ExitReadLock",
+        0,
+        Model::ReleaseShared(THIS, Share::Read),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "TryEnterWriteLockCore",
+        1,
+        Model::AcquireShared(THIS, Share::Write, Condition::Result),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "ExitWriteLock",
+        0,
+        Model::ReleaseShared(THIS, Share::Write),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "TryEnterUpgradeableReadLockCore",
+        1,
+        Model::AcquireShared(THIS, Share::Upgradeable, Condition::Result),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLockSlim",
+        "ExitUpgradeableReadLock",
+        0,
+        Model::ReleaseShared(THIS, Share::Upgradeable),
     ),
     // The system orders who signals a handle and who waits for it
     Known(
@@ -441,6 +494,50 @@ const OPTIONAL: &[Known] = &[
         "Release",
         0,
         Model::Service,
+    ),
+    // This lock is not in the main library of .NET, which is the only one whose methods are all needed
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "AcquireReaderLock",
+        1,
+        Model::AcquireShared(THIS, Share::Read, Condition::Always),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "ReleaseReaderLock",
+        0,
+        Model::ReleaseShared(THIS, Share::Read),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "AcquireWriterLock",
+        1,
+        Model::AcquireShared(THIS, Share::Write, Condition::Always),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "ReleaseWriterLock",
+        0,
+        Model::ReleaseShared(THIS, Share::Write),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "UpgradeToWriterLock",
+        1,
+        Model::AcquireShared(THIS, Share::Write, Condition::Always),
+    ),
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "DowngradeFromWriterLock",
+        1,
+        Model::ReleaseShared(THIS, Share::Write),
+    ),
+    // It can take the lock again for a reader or a writer. Having too much order is better than a false race
+    Known(
+        "System.Threading.ReaderWriterLock",
+        "RestoreLock",
+        1,
+        Model::AcquireShared(THIS, Share::Write, Condition::Always),
     ),
     // What a thread needs to wait, which its work items share
     Known("System.Threading.Thread", "get_WaitInfo", 0, Model::Service),

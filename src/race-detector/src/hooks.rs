@@ -32,6 +32,12 @@ pub(crate) enum Hook {
     AtomicRelease,
     LockAcquire,
     LockRelease,
+    ReadLockAcquire,
+    ReadLockRelease,
+    WriteLockAcquire,
+    WriteLockRelease,
+    UpgradeableLockAcquire,
+    UpgradeableLockRelease,
     HandoffAcquire,
     HandoffRelease,
     WaitHandleAcquire,
@@ -86,6 +92,12 @@ impl Hook {
             Self::AtomicRelease => atomic_release as *const (),
             Self::LockAcquire => lock_acquire as *const (),
             Self::LockRelease => lock_release as *const (),
+            Self::ReadLockAcquire => read_lock_acquire as *const (),
+            Self::ReadLockRelease => read_lock_release as *const (),
+            Self::WriteLockAcquire => write_lock_acquire as *const (),
+            Self::WriteLockRelease => write_lock_release as *const (),
+            Self::UpgradeableLockAcquire => upgradeable_lock_acquire as *const (),
+            Self::UpgradeableLockRelease => upgradeable_lock_release as *const (),
             Self::HandoffAcquire => handoff_acquire as *const (),
             Self::HandoffRelease => handoff_release as *const (),
             Self::WaitHandleAcquire => wait_handle_acquire as *const (),
@@ -136,10 +148,18 @@ impl Hook {
             Self::ObserveValue => vec![frame(), number(), object()],
             Self::ObtainReference => vec![address(), object(), frame()],
             Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
-            Self::LockAcquire | Self::HandoffAcquire | Self::WaitHandleAcquire => {
+            Self::LockAcquire
+            | Self::ReadLockAcquire
+            | Self::WriteLockAcquire
+            | Self::UpgradeableLockAcquire
+            | Self::HandoffAcquire
+            | Self::WaitHandleAcquire => {
                 vec![object(), number(), frame(), number()]
             }
             Self::LockRelease
+            | Self::ReadLockRelease
+            | Self::WriteLockRelease
+            | Self::UpgradeableLockRelease
             | Self::HandoffRelease
             | Self::ContentAcquire
             | Self::ContentRelease
@@ -254,6 +274,45 @@ extern "C" fn lock_acquire(object: usize, taken: u32, frame: usize, site: u32) {
 
 extern "C" fn lock_release(object: usize, frame: usize, site: u32) {
     detector::release(sync(SyncKind::Lock, object), frame, Site(site));
+}
+
+/// A reader comes after the writers, but not after the other readers.
+extern "C" fn read_lock_acquire(lock: usize, taken: u32, frame: usize, site: u32) {
+    if is_true(taken) {
+        detector::acquire(sync(SyncKind::Writers, lock), frame, Site(site));
+    }
+}
+
+/// Only the writers come after a reader.
+extern "C" fn read_lock_release(lock: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Readers, lock), frame, Site(site));
+}
+
+/// A writer comes after everyone.
+extern "C" fn write_lock_acquire(lock: usize, taken: u32, frame: usize, site: u32) {
+    if is_true(taken) {
+        detector::acquire(sync(SyncKind::Writers, lock), frame, Site(site));
+        detector::acquire(sync(SyncKind::Readers, lock), frame, Site(site));
+    }
+}
+
+/// Everyone comes after a writer.
+extern "C" fn write_lock_release(lock: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Writers, lock), frame, Site(site));
+}
+
+/// Only one thread at a time can be an upgradeable reader.
+extern "C" fn upgradeable_lock_acquire(lock: usize, taken: u32, frame: usize, site: u32) {
+    if is_true(taken) {
+        detector::acquire(sync(SyncKind::Writers, lock), frame, Site(site));
+        detector::acquire(sync(SyncKind::Upgradeable, lock), frame, Site(site));
+    }
+}
+
+/// The writers and the other upgradeable readers come after an upgradeable reader.
+extern "C" fn upgradeable_lock_release(lock: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Readers, lock), frame, Site(site));
+    detector::release(sync(SyncKind::Upgradeable, lock), frame, Site(site));
 }
 
 extern "C" fn handoff_acquire(object: usize, finished: u32, frame: usize, site: u32) {

@@ -350,6 +350,69 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    [Theory]
+    [InlineData("SemaphoreSlim")]
+    [InlineData("SemaphoreSlimAsync")]
+    [InlineData("Monitor")]
+    [InlineData("Barrier")]
+    [InlineData("BarrierAction")]
+    [InlineData("CountdownEvent")]
+    [InlineData("ReaderWriterLockSlim")]
+    [InlineData("ReaderWriterLock")]
+    [InlineData("SpinLock")]
+    [InlineData("UnboundedChannel")]
+    [InlineData("BoundedChannel")]
+    [InlineData("SingleReaderChannel")]
+    [InlineData("ConcurrentQueue")]
+    [InlineData("ConcurrentStack")]
+    [InlineData("ConcurrentBag")]
+    [InlineData("ConcurrentDictionary")]
+    [InlineData("ConcurrentDictionaryOtherData")]
+    [InlineData("BlockingCollection")]
+    [InlineData("Lazy")]
+    [InlineData("LazyPublicationOnly")]
+    [InlineData("LazyInitializer")]
+    [InlineData("CancellationToken")]
+    [InlineData("CancellationRequested")]
+    [InlineData("TaskCompletionSource")]
+    [InlineData("WhenAny")]
+    [InlineData("ParallelForEachAsync")]
+    [InlineData("AsyncEnumerable")]
+    [InlineData("Pipe")]
+    [InlineData("WriterAfterReader")]
+    [InlineData("WriterAfterUpgradeableReader")]
+    [InlineData("OnlyUpgradeableReaders")]
+    [InlineData("OldWriterAfterReader")]
+    [InlineData("OldWriterReleasedAsReader")]
+    [InlineData("OldLockRestored")]
+    public async Task SynchronizationOfDotNet_OrdersTheThreads(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedSynchronization", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("WriteUnderReadLock")]
+    [InlineData("WriteUnderOldReadLock")]
+    [InlineData("AfterWriteLock")]
+    [InlineData("Lazy")]
+    [InlineData("CancellationToken")]
+    [InlineData("ConcurrentDictionary")]
+    [InlineData("OwnChannel")]
+    [InlineData("OwnSemaphoreSlim")]
+    [InlineData("OwnBlockingCollection")]
+    [InlineData("OwnTasks")]
+    [InlineData("OwnReaderWriterLockSlim")]
+    [InlineData("WriteUnderUpgradeableLock")]
+    [InlineData("ReadAfterUpgradeableLock")]
+    public async Task SynchronizationOfDotNet_DoesNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacySynchronization", scenario);
+
+        Assert.NotEmpty(result.Races);
+    }
+
     [Fact]
     public async Task OrderedAccesses_AreSilent()
     {

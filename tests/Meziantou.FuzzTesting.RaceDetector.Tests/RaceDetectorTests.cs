@@ -128,6 +128,36 @@ public sealed partial class RaceDetectorTests
         Assert.All(results, result => Assert.NotEmpty(result.Races));
     }
 
+    [Theory]
+    [InlineData("ReadOnlyField")]
+    [InlineData("Field")]
+    [InlineData("FieldAddress")]
+    [InlineData("StaticMethod")]
+    [InlineData("Constructor")]
+    [InlineData("Generic")]
+    [InlineData("Instance")]
+    [InlineData("Static")]
+    [InlineData("Exception")]
+    [InlineData("Lock")]
+    public async Task OrdersOfATypeByDotNet_AreSilent(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedTypes", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("Field")]
+    [InlineData("Static")]
+    [InlineData("OneSide")]
+    [InlineData("AfterException")]
+    public async Task OrdersOfATypeByDotNet_DoNotHideARace(string scenario)
+    {
+        var result = await Execution.RunAsync("RacyTypes", scenario);
+
+        Assert.NotEmpty(result.Races);
+    }
+
     [Fact]
     public async Task OrderedAccesses_AreSilent()
     {

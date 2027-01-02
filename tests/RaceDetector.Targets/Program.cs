@@ -13,6 +13,8 @@ return args.FirstOrDefault() switch
     "ExceptionLines" => Stacks.ExceptionLines(),
     "SharedServices" => Orders.SharedServices(option),
     "Ordered" => Orders.Ordered(),
+    "OrderedTypes" => Types.Ordered(option),
+    "RacyTypes" => Types.Racy(option),
     "RaceAcrossCollection" => Collections.RaceAcrossCollection(),
     "ReusedAddresses" => Collections.ReusedAddresses(),
     "CollectionTime" => Collections.CollectionTime(),

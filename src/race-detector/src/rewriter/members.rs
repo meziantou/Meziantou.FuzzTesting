@@ -17,6 +17,8 @@ const INIT_ONLY: u32 = 0x20;
 #[derive(Debug)]
 pub(crate) struct Field {
     pub(crate) name: String,
+    /// The type that contains the field, when its static constructor can matter
+    pub(crate) constructed_by: Option<String>,
     /// The type of the value, without the parameters of the generic type that contains it
     pub(crate) value: TypeSig,
     /// Whether the field belongs to a structure. `None` when its type is in another module
@@ -32,6 +34,12 @@ pub(crate) struct Callee {
     pub(crate) type_name: String,
     pub(crate) name: String,
     pub(crate) signature: MethodSig,
+}
+
+/// Whether a type only contains the cached delegates or the constants of the compiler.
+fn is_generated(type_name: &str) -> bool {
+    let name = type_name.rsplit(['+', '.']).next().unwrap_or(type_name);
+    name.starts_with("<>") || name.starts_with("<PrivateImplementationDetails>")
 }
 
 /// The members of a module, each read once.
@@ -88,6 +96,7 @@ impl Members {
         Ok(Field {
             is_ignored: self.is_ignored(&member, definition),
             name: format!("{type_name}.{}", member.name),
+            constructed_by: (!is_generated(&type_name)).then_some(type_name),
             value,
             in_value_type,
         })

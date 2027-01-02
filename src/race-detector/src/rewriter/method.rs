@@ -22,6 +22,13 @@ const EXTRA_STACK: u16 = 8;
 pub(super) struct Target {
     pub(super) token: u32,
     pub(super) name: String,
+    pub(super) type_name: String,
+    /// The end of the method is before the uses of the type
+    pub(super) is_static_constructor: bool,
+    /// The static constructor of the type ends before the method starts
+    pub(super) needs_static_constructor: bool,
+    /// The runtime takes a lock around the method
+    pub(super) is_synchronized: bool,
     pub(super) signature: MethodSig,
     pub(super) model: Option<Model>,
 }
@@ -74,6 +81,14 @@ impl<'a> MethodRewriter<'a> {
     pub(super) fn rewrite(mut self) -> Result<Option<Output>, Error> {
         if self.module.role == Role::Checked {
             self.add_entry(Hook::Enter)?;
+        }
+        if self.target.needs_static_constructor {
+            let instructions = self.type_hook(Hook::StaticConstructorAcquire)?;
+            self.edits.start.extend(instructions);
+        }
+        if self.target.is_synchronized {
+            let instructions = self.synchronized_hook(true)?;
+            self.edits.start.extend(instructions);
         }
         if let Some(model) = self.target.model {
             self.add_model_start(model)?;
@@ -132,6 +147,16 @@ impl<'a> MethodRewriter<'a> {
             }
             op::LDFLD | op::STFLD | op::LDSFLD | op::STSFLD if is_checked => {
                 self.add_field(start, instruction)?;
+            }
+            op::LDSFLDA if is_checked => {
+                let token = instruction.token().ok_or(IlError::Invalid)?;
+                let field = self.module.members.field(token)?;
+                if let Some(type_name) = &field.constructed_by {
+                    let acquire = self.acquire_static_field(type_name, instruction.offset)?;
+                    let keep_address = Instruction::new(op::DUP, Argument::None);
+                    self.edits
+                        .after(index, std::iter::once(keep_address).chain(acquire));
+                }
             }
             op::LDIND_I1..=op::LDIND_REF | op::LDOBJ if is_volatile => {
                 self.add_volatile_load(start, index, instruction.offset)?;
@@ -240,6 +265,38 @@ impl<'a> MethodRewriter<'a> {
         Ok(())
     }
 
+    // What belongs to a type
+
+    /// Calls a hook with the number of the type of the method.
+    fn type_hook(&mut self, hook: Hook) -> Result<Vec<Instruction>, Error> {
+        let number = detector::lock().type_number(&self.target.type_name);
+        let mut instructions = vec![load_number(number)];
+        instructions.extend(self.place_hook(hook, 0, None)?);
+        Ok(instructions)
+    }
+
+    /// The lock of a synchronized method is its object, or its type.
+    fn synchronized_hook(&mut self, is_start: bool) -> Result<Vec<Instruction>, Error> {
+        match (self.target.signature.has_this, is_start) {
+            (true, true) => self.object_hook(Hook::EnterSynchronized, Source::Argument(0)),
+            (true, false) => self.object_hook(Hook::LeaveSynchronized, Source::Argument(0)),
+            (false, true) => self.type_hook(Hook::EnterStaticSynchronized),
+            (false, false) => self.type_hook(Hook::LeaveStaticSynchronized),
+        }
+    }
+
+    /// Puts the access to a static field after the static constructor. The address of the field is on the stack.
+    fn acquire_static_field(
+        &mut self,
+        type_name: &str,
+        offset: u32,
+    ) -> Result<Vec<Instruction>, Error> {
+        let number = detector::lock().type_number(type_name);
+        let mut instructions = vec![load_number(number)];
+        instructions.extend(self.place_hook(Hook::StaticFieldAcquire, offset, None)?);
+        Ok(instructions)
+    }
+
     // The stack of the checked code
 
     fn add_return(&mut self, index: usize) -> Result<(), Error> {
@@ -253,6 +310,17 @@ impl<'a> MethodRewriter<'a> {
                 return Err(Error::Unsupported("a tail call in a known method"));
             }
             self.add_model_end(index, model)?;
+        }
+        if self.target.is_synchronized {
+            if is_after_tail_call {
+                return Err(Error::Unsupported("a tail call in a synchronized method"));
+            }
+            let instructions = self.synchronized_hook(false)?;
+            self.edits.before(index, instructions);
+        }
+        if self.target.is_static_constructor {
+            let instructions = self.type_hook(Hook::StaticConstructorRelease)?;
+            self.edits.before(index, instructions);
         }
         if self.module.role == Role::Checked && !is_after_tail_call {
             let instructions = self.frame_hook(Hook::Leave)?;
@@ -304,11 +372,17 @@ impl<'a> MethodRewriter<'a> {
     fn add_field(&mut self, start: usize, instruction: &Instruction) -> Result<(), Error> {
         let token = instruction.token().ok_or(IlError::Invalid)?;
         let field = self.module.members.field(token)?;
+        let is_static = matches!(instruction.code, op::LDSFLD | op::STSFLD);
+        if is_static && let Some(type_name) = &field.constructed_by {
+            let acquire = self.acquire_static_field(type_name, instruction.offset)?;
+            self.edits
+                .before(start, [Instruction::new(op::LDSFLDA, Argument::Int(token))]);
+            self.edits.before(start, acquire);
+        }
         if field.is_ignored {
             return Ok(());
         }
 
-        let is_static = matches!(instruction.code, op::LDSFLD | op::STSFLD);
         let is_write = matches!(instruction.code, op::STFLD | op::STSFLD);
         if instruction.code == op::LDFLD && !self.reads_memory(start, &field)? {
             return Ok(());

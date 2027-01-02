@@ -28,6 +28,14 @@ pub(crate) enum Hook {
     EndWork,
     EnterService,
     LeaveService,
+    /// Before the access to a static field, whose address proves that the static constructor ran
+    StaticFieldAcquire,
+    StaticConstructorAcquire,
+    StaticConstructorRelease,
+    EnterSynchronized,
+    LeaveSynchronized,
+    EnterStaticSynchronized,
+    LeaveStaticSynchronized,
 }
 
 impl Hook {
@@ -53,6 +61,13 @@ impl Hook {
             Self::EndWork => end_work as *const (),
             Self::EnterService => enter_service as *const (),
             Self::LeaveService => leave_service as *const (),
+            Self::StaticFieldAcquire => static_field_acquire as *const (),
+            Self::StaticConstructorAcquire => static_constructor_acquire as *const (),
+            Self::StaticConstructorRelease => static_constructor_release as *const (),
+            Self::EnterSynchronized => enter_synchronized as *const (),
+            Self::LeaveSynchronized => leave_synchronized as *const (),
+            Self::EnterStaticSynchronized => enter_static_synchronized as *const (),
+            Self::LeaveStaticSynchronized => leave_static_synchronized as *const (),
         }
         .expose_provenance()
     }
@@ -66,14 +81,22 @@ impl Hook {
         match self {
             Self::Leave | Self::EndWork | Self::EnterService | Self::LeaveService => vec![frame()],
             Self::Enter | Self::Visit => vec![frame(), number()],
-            Self::Read | Self::Write => vec![address(), number(), frame(), number()],
+            Self::Read | Self::Write | Self::StaticFieldAcquire => {
+                vec![address(), number(), frame(), number()]
+            }
             Self::AtomicAcquire | Self::AtomicRelease => vec![address(), frame(), number()],
             Self::LockAcquire | Self::HandoffAcquire => {
                 vec![object(), number(), frame(), number()]
             }
-            Self::LockRelease | Self::HandoffRelease | Self::StartWork => {
-                vec![object(), frame(), number()]
-            }
+            Self::LockRelease
+            | Self::HandoffRelease
+            | Self::StartWork
+            | Self::EnterSynchronized
+            | Self::LeaveSynchronized => vec![object(), frame(), number()],
+            Self::StaticConstructorAcquire
+            | Self::StaticConstructorRelease
+            | Self::EnterStaticSynchronized
+            | Self::LeaveStaticSynchronized => vec![number(), frame(), number()],
         }
     }
 }
@@ -110,6 +133,11 @@ extern "C" fn atomic_acquire(address: usize, frame: usize, site: u32) {
 
 extern "C" fn atomic_release(address: usize, frame: usize, site: u32) {
     detector::release(sync(SyncKind::Atomic, address), frame, Site(site));
+}
+
+/// Something that belongs to a type and not to an object.
+fn type_sync(kind: SyncKind, type_number: u32) -> Sync {
+    sync(kind, usize::try_from(type_number).unwrap_or(0))
 }
 
 /// `taken` is a `bool` of .NET: only its first byte is meaningful.
@@ -151,4 +179,37 @@ extern "C" fn enter_service(frame: usize) {
 
 extern "C" fn leave_service(frame: usize) {
     detector::leave_service(frame);
+}
+
+/// The address is not needed: computing it makes the runtime run the static constructor, or wait for its end.
+extern "C" fn static_field_acquire(_address: usize, type_number: u32, frame: usize, site: u32) {
+    static_constructor_acquire(type_number, frame, site);
+}
+
+extern "C" fn static_constructor_acquire(type_number: u32, frame: usize, site: u32) {
+    let constructor = type_sync(SyncKind::StaticConstructor, type_number);
+    detector::acquire(constructor, frame, Site(site));
+}
+
+extern "C" fn static_constructor_release(type_number: u32, frame: usize, site: u32) {
+    let constructor = type_sync(SyncKind::StaticConstructor, type_number);
+    detector::release(constructor, frame, Site(site));
+}
+
+extern "C" fn enter_synchronized(object: usize, frame: usize, site: u32) {
+    detector::enter_synchronized(sync(SyncKind::Lock, object), frame, Site(site));
+}
+
+extern "C" fn leave_synchronized(object: usize, frame: usize, site: u32) {
+    detector::leave_synchronized(sync(SyncKind::Lock, object), frame, Site(site));
+}
+
+extern "C" fn enter_static_synchronized(type_number: u32, frame: usize, site: u32) {
+    let lock = type_sync(SyncKind::StaticLock, type_number);
+    detector::enter_synchronized(lock, frame, Site(site));
+}
+
+extern "C" fn leave_static_synchronized(type_number: u32, frame: usize, site: u32) {
+    let lock = type_sync(SyncKind::StaticLock, type_number);
+    detector::leave_synchronized(lock, frame, Site(site));
 }

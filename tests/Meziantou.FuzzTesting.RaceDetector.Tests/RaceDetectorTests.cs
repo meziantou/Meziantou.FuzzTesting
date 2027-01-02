@@ -194,6 +194,10 @@ public sealed partial class RaceDetectorTests
     [InlineData("ThreadStatic")]
     [InlineData("ThreadLocal")]
     [InlineData("Stack")]
+    [InlineData("MemberWithLock")]
+    [InlineData("MemberAfterLockInArgument")]
+    [InlineData("MemberOfReadOnlyField")]
+    [InlineData("MembersOfTwoReaders")]
     public async Task OrderedElements_AreSilent(string scenario)
     {
         var result = await Execution.RunAsync("OrderedElements", scenario);
@@ -213,6 +217,11 @@ public sealed partial class RaceDetectorTests
     [InlineData("Initialized", "Counter.Pair")]
     [InlineData("JoinedReferences", "Pair.Left")]
     [InlineData("JoinedValues", "Counter.Pair")]
+    [InlineData("Member", "Counter.Number")]
+    [InlineData("MemberWithArgument", "Counter.Date")]
+    [InlineData("MemberOfBaseType", "Counter.Number")]
+    [InlineData("MemberOfElement", "an element of an array")]
+    [InlineData("MemberAndAssignment", "Counter.Optional")]
     [InlineData("UseAfterReturn", "an element of an array")]
     public async Task RacyElements_AreFound(string scenario, string name)
     {

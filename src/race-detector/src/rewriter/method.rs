@@ -7,7 +7,7 @@ use super::collections::{self, Owner, Usage};
 use super::members::{Callee, Field, Owners, ValueKind};
 use super::runtime::{
     self, ASYNC_HELPERS, Condition, INTERLOCKED, Model, Share, Source, Waits, is_atomic_type,
-    is_lock_type,
+    is_lock_type, is_read_only_structure,
 };
 use super::{Error, ModuleRewriter};
 use crate::core::delays::Place;
@@ -574,6 +574,8 @@ impl<'a> MethodRewriter<'a> {
             return Ok(());
         }
 
+        self.add_member_use(start, index, instruction)?;
+
         // The compiler recognizes some instructions only when they follow each other: the creation of a delegate, the
         // data of an array, and the call of a method whose result is awaited
         let previous = index
@@ -600,6 +602,82 @@ impl<'a> MethodRewriter<'a> {
             self.edits.before(start, instructions);
         }
 
+        Ok(())
+    }
+
+    /// A call of a method of a structure of .NET, which reads the structure in code that is not checked.
+    fn add_member_use(
+        &mut self,
+        start: usize,
+        index: usize,
+        instruction: &Instruction,
+    ) -> Result<(), Error> {
+        let Some(token) = instruction.token() else {
+            return Ok(());
+        };
+        if !matches!(instruction.code, op::CALL | op::CALLVIRT) {
+            return Ok(());
+        }
+
+        let callee = self.module.members.callee(token)?;
+        if !callee.signature.has_this {
+            return Ok(());
+        }
+
+        // The methods of `object` are called with the type of the structure in a prefix
+        let constrained = self
+            .body
+            .instructions
+            .get(start..index)
+            .and_then(|prefixes| {
+                prefixes
+                    .iter()
+                    .find(|prefix| prefix.code == op::CONSTRAINED)
+            })
+            .and_then(Instruction::token);
+        let is_read_only = match constrained {
+            Some(token) => is_read_only_structure(&self.module.members.type_name(token)?),
+            None => is_read_only_structure(&callee.type_name),
+        };
+        let parameters = &callee.signature.parameters;
+        if !is_read_only {
+            return Ok(());
+        }
+
+        let Some(name) = self.pointed(start, parameters.len()) else {
+            return Ok(());
+        };
+
+        // The arguments are above the address. They are computed first, as one of them can take a lock.
+        let mut arguments = Vec::new();
+        for (position, parameter) in parameters.iter().enumerate() {
+            arguments.push(self.temporary(parameter, position.saturating_add(2))?);
+        }
+        let save = arguments
+            .iter()
+            .rev()
+            .map(|local| Instruction::new(op::STLOC, Argument::Short(*local)));
+        self.edits.before(start, save);
+        self.add_access(
+            start,
+            Access {
+                index,
+                offset: instruction.offset,
+                name,
+                value: TypeSig::primitive(VOID),
+                load_size: Instruction::new(
+                    op::SIZEOF,
+                    Argument::Int(constrained.unwrap_or(callee.parent)),
+                ),
+                load_address: vec![Instruction::new(op::DUP, Argument::None)],
+                restore: None,
+                is_write: callee.name == ".ctor",
+            },
+        )?;
+        let load = arguments
+            .iter()
+            .map(|local| Instruction::new(op::LDLOC, Argument::Short(*local)));
+        self.edits.before(start, load);
         Ok(())
     }
 

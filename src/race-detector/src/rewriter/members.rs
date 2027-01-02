@@ -36,6 +36,8 @@ pub(crate) struct Field {
 pub(crate) struct Callee {
     /// The full name of the type, or an empty string for an array
     pub(crate) type_name: String,
+    /// The token of the type, with its arguments
+    pub(crate) parent: u32,
     pub(crate) name: String,
     pub(crate) signature: MethodSig,
 }
@@ -197,6 +199,17 @@ impl Members {
         })
     }
 
+    /// The full name of a type given by its token, without its arguments.
+    pub(crate) fn type_name(&self, token: u32) -> Result<String, Error> {
+        let definition = if token_kind(token) == TYPE_SPEC {
+            GenericInstance::read(&self.metadata.type_spec(token)?)?
+                .map_or(token, |instance| instance.definition)
+        } else {
+            token
+        };
+        Ok(self.metadata.type_name(definition).unwrap_or_default())
+    }
+
     /// The signature of a type given by its token.
     pub(crate) fn type_signature(&mut self, token: u32) -> Result<TypeSig, Error> {
         if token_kind(token) == TYPE_SPEC {
@@ -290,6 +303,7 @@ impl Members {
 
         Ok(Callee {
             type_name: self.metadata.type_name(parent).unwrap_or_default(),
+            parent: member.parent,
             name: member.name,
             signature,
         })

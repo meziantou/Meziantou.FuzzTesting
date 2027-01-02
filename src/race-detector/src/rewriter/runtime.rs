@@ -1107,6 +1107,54 @@ pub(crate) fn is_lock_type(type_name: &str) -> bool {
     )
 }
 
+/// The structures of .NET whose methods only read them. The code of these methods is not checked, so the code that calls
+/// one reads the structure. The other structures can change, or order the threads, such as an enumerator or a `SpinLock`.
+///
+/// `ImmutableArray<T>` is not there: it only contains a reference, and is often a cache that any thread can fill.
+pub(crate) fn is_read_only_structure(type_name: &str) -> bool {
+    let Some(name) = type_name.strip_prefix("System.") else {
+        return false;
+    };
+    matches!(
+        name,
+        "Nullable`1"
+            | "DateTime"
+            | "DateTimeOffset"
+            | "DateOnly"
+            | "TimeOnly"
+            | "TimeSpan"
+            | "Guid"
+            | "Boolean"
+            | "Char"
+            | "SByte"
+            | "Byte"
+            | "Int16"
+            | "UInt16"
+            | "Int32"
+            | "UInt32"
+            | "Int64"
+            | "UInt64"
+            | "Int128"
+            | "UInt128"
+            | "IntPtr"
+            | "UIntPtr"
+            | "Half"
+            | "Single"
+            | "Double"
+            | "Decimal"
+            | "Index"
+            | "Range"
+            | "ArraySegment`1"
+            | "Memory`1"
+            | "ReadOnlyMemory`1"
+            | "Collections.Generic.KeyValuePair`2"
+            | "Numerics.BigInteger"
+            | "Numerics.Complex"
+            | "Text.Rune"
+            | "Threading.CancellationToken"
+    ) || name.starts_with("ValueTuple`")
+}
+
 /// The types that implement the atomic operations: their methods are replaced by the compiler.
 pub(crate) fn is_atomic_type(type_name: &str) -> bool {
     matches!(type_name, INTERLOCKED | "System.Threading.Volatile")
@@ -1116,6 +1164,27 @@ pub(crate) fn is_atomic_type(type_name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::il::signature::VOID;
+
+    #[test]
+    fn the_structures_that_change_are_not_read_only() {
+        for name in [
+            "System.Nullable`1",
+            "System.DateTime",
+            "System.ValueTuple`2",
+        ] {
+            assert!(is_read_only_structure(name), "{name}");
+        }
+
+        for name in [
+            "System.Threading.SpinLock",
+            "System.Collections.Generic.List`1+Enumerator",
+            "System.HashCode",
+            "Nullable`1",
+            "Other.DateTime",
+        ] {
+            assert!(!is_read_only_structure(name), "{name}");
+        }
+    }
 
     #[test]
     fn the_threads_wait_around_the_synchronization() {

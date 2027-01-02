@@ -155,7 +155,7 @@ The size of an object is needed to know which accesses are in the array. The run
 
 A field of a structure is only an access to the memory when the structure is in an object, not when it is a copy on the stack. The detector finds it by following the instructions backward, in all the branches that give the value, as `a ??= b` and `a ? b : c` have two.
 
-A method of a structure of .NET reads its fields in code that is not checked. So a field of type `int?` that is only read with `HasValue` can have a race that is not found.
+A method of a structure of .NET reads its fields in code that is not checked. So the call itself is a read of the structure, for the types whose methods never change it: `Nullable<T>`, the dates, the numbers, the tuples... It is recorded after the arguments are computed, as one of them can take a lock. The other structures are not read by their methods, as some of them change or order the threads, such as an enumerator or a `SpinLock`. `ImmutableArray<T>` is one of these too: it only contains a reference, and is often a cache that any thread can fill.
 
 The third part follows the rules on the publication of objects.
 

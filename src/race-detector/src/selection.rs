@@ -306,16 +306,17 @@ mod tests {
 
     #[test]
     fn what_is_installed_with_dotnet_is_not_a_part_of_the_program() {
+        // These folders must not exist: the manifests of a real one would be used
         for (core, sdk, app) in [
             (
-                "/usr/share/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Private.CoreLib.dll",
-                "/usr/share/dotnet/sdk/11.0.101/My.App.dll",
-                "/usr/share/dotnet-app/My.App.dll",
+                "/no such folder/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Private.CoreLib.dll",
+                "/no such folder/dotnet/sdk/11.0.101/My.App.dll",
+                "/no such folder/dotnet-app/My.App.dll",
             ),
             (
-                "C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App\\11.0.1\\System.Private.CoreLib.dll",
-                "C:\\Program Files\\dotnet\\sdk\\11.0.101\\My.App.dll",
-                "C:\\Program Files\\App\\My.App.dll",
+                "C:\\No such folder\\dotnet\\shared\\Microsoft.NETCore.App\\11.0.1\\System.Private.CoreLib.dll",
+                "C:\\No such folder\\dotnet\\sdk\\11.0.101\\My.App.dll",
+                "C:\\No such folder\\App\\My.App.dll",
             ),
         ] {
             let mut selection = selection(&[], &[]);

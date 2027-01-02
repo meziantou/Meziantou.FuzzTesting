@@ -918,6 +918,75 @@ fn has_object(signature: &MethodSig, source: Source) -> bool {
 
 pub(crate) const INTERLOCKED: &str = "System.Threading.Interlocked";
 
+/// The methods that runtime async uses to wait for a task.
+pub(crate) const ASYNC_HELPERS: &str = "System.Runtime.CompilerServices.AsyncHelpers";
+
+/// Where a thread can wait to change the order of the threads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Waits {
+    pub(crate) before: bool,
+    pub(crate) after: bool,
+}
+
+impl Waits {
+    pub(crate) const AROUND: Self = Self {
+        before: true,
+        after: true,
+    };
+    const BEFORE: Self = Self {
+        before: true,
+        after: false,
+    };
+    const AFTER: Self = Self {
+        before: false,
+        after: true,
+    };
+    const NEVER: Self = Self {
+        before: false,
+        after: false,
+    };
+}
+
+/// Where to wait around a call to a method of .NET.
+pub(crate) fn waits(type_name: &str, name: &str) -> Waits {
+    if let Some(type_name) = type_name.strip_prefix("System.Runtime.CompilerServices.") {
+        // What the compiler generates for `await`
+        return match name {
+            "SetResult" | "SetException" if type_name.contains("MethodBuilder") => Waits::BEFORE,
+            "GetResult" if type_name.contains("Await") => Waits::AFTER,
+            _ if type_name == "AsyncHelpers" => Waits::AFTER,
+            _ => Waits::NEVER,
+        };
+    }
+    // These properties always give the same object. They are often used to start a task
+    let is_constant = matches!(
+        name,
+        "get_Factory" | "get_Default" | "get_None" | "get_CompletedTask"
+    );
+    if name == ".ctor" || is_constant {
+        return Waits::NEVER;
+    }
+
+    match type_name {
+        // A thread that waits before it starts another one gives time to those that it already started: they would follow
+        // each other instead of running together
+        "System.Threading.Thread" => match name {
+            "Join" => Waits::AFTER,
+            "MemoryBarrier" | "VolatileRead" | "VolatileWrite" => Waits::AROUND,
+            _ => Waits::NEVER,
+        },
+        "System.Threading.ThreadPool" | "System.Threading.Tasks.TaskFactory" => Waits::NEVER,
+        "System.Threading.Tasks.Task" if matches!(name, "Run" | "Start") => Waits::NEVER,
+        _ if type_name.starts_with("System.Threading.")
+            || type_name.starts_with("System.Collections.Concurrent.")
+            || type_name.starts_with("System.Lazy`") =>
+        {
+            Waits::AROUND
+        }
+        _ => Waits::NEVER,
+    }
+}
+
 /// The types that implement the atomic operations: their methods are replaced by the compiler.
 pub(crate) fn is_atomic_type(type_name: &str) -> bool {
     matches!(type_name, INTERLOCKED | "System.Threading.Volatile")
@@ -927,6 +996,47 @@ pub(crate) fn is_atomic_type(type_name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::il::signature::VOID;
+
+    #[test]
+    fn the_threads_wait_around_the_synchronization() {
+        const COMPILER: &str = "System.Runtime.CompilerServices.";
+        for (type_name, name, expected) in [
+            ("System.Threading.Monitor", "Enter", Waits::AROUND),
+            ("System.Threading.Interlocked", "Increment", Waits::AROUND),
+            ("System.Threading.Tasks.Task`1", "get_Result", Waits::AROUND),
+            ("System.Threading.CancellationToken", ".ctor", Waits::NEVER),
+            ("System.Threading.Tasks.Task", "get_Factory", Waits::NEVER),
+            (
+                "System.Collections.Concurrent.ConcurrentQueue`1",
+                "Enqueue",
+                Waits::AROUND,
+            ),
+            ("System.Lazy`1", "get_Value", Waits::AROUND),
+            ("System.Threading.Thread", "Join", Waits::AFTER),
+            ("System.Threading.Thread", "Start", Waits::NEVER),
+            ("System.Threading.Tasks.Task", "Run", Waits::NEVER),
+            ("System.Threading.Tasks.Task", "Wait", Waits::AROUND),
+            ("System.Collections.Generic.List`1", "Add", Waits::NEVER),
+            ("My.Threading.Monitor", "Enter", Waits::NEVER),
+        ] {
+            assert_eq!(waits(type_name, name), expected, "{type_name}.{name}");
+        }
+        for (type_name, name, expected) in [
+            ("AsyncHelpers", "Await", Waits::AFTER),
+            ("AsyncTaskMethodBuilder", "SetResult", Waits::BEFORE),
+            ("AsyncTaskMethodBuilder", "Start", Waits::NEVER),
+            (
+                "ConfiguredTaskAwaitable+ConfiguredTaskAwaiter",
+                "GetResult",
+                Waits::AFTER,
+            ),
+            ("TaskAwaiter`1", "get_IsCompleted", Waits::NEVER),
+            ("Unsafe", "As", Waits::NEVER),
+        ] {
+            let type_name = format!("{COMPILER}{type_name}");
+            assert_eq!(waits(&type_name, name), expected, "{type_name}.{name}");
+        }
+    }
 
     #[test]
     fn the_overloads_are_distinguished() {

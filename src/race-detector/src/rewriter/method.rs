@@ -4,8 +4,11 @@ use std::rc::Rc;
 
 use super::collections::{self, Owner, Usage};
 use super::members::{Callee, Field, Owners, ValueKind};
-use super::runtime::{Condition, INTERLOCKED, Model, Share, Source, is_atomic_type};
+use super::runtime::{
+    self, ASYNC_HELPERS, Condition, INTERLOCKED, Model, Share, Source, Waits, is_atomic_type,
+};
 use super::{Error, ModuleRewriter};
+use crate::core::delays::Place;
 use crate::core::history::AccessKind;
 use crate::core::stacks::Site;
 use crate::detector::{self, CollectionSite, MethodInfo, SiteInfo};
@@ -154,7 +157,18 @@ impl<'a> MethodRewriter<'a> {
                 op::VOLATILE | op::UNALIGNED | op::TAIL | op::CONSTRAINED | op::READONLY => {
                     continue;
                 }
-                _ => self.add_hooks(start, index, &instruction)?,
+                _ => {
+                    let waits = self.waits(start, index, &instruction);
+                    if waits.before && !self.is_awaited(Some(index)) {
+                        let instructions = self.wait_hook(instruction.offset, false)?;
+                        self.edits.before(start, instructions);
+                    }
+                    self.add_hooks(start, index, &instruction)?;
+                    if waits.after && !self.is_awaited(index.checked_add(1)) {
+                        let instructions = self.wait_hook(instruction.offset, true)?;
+                        self.edits.after(index, instructions);
+                    }
+                }
             }
             start = index.saturating_add(1);
         }
@@ -249,6 +263,54 @@ impl<'a> MethodRewriter<'a> {
         }
 
         Ok(())
+    }
+
+    /// Where the thread waits around an instruction, to change what the other threads see.
+    fn waits(&mut self, start: usize, index: usize, instruction: &Instruction) -> Waits {
+        if !self.module.waits || !self.target.is_checked {
+            return Waits::default();
+        }
+
+        match instruction.code {
+            op::CALL | op::CALLVIRT if !self.has_prefix(start, index, op::TAIL) => instruction
+                .token()
+                .and_then(|token| self.module.members.callee(token).ok())
+                .map_or_else(Waits::default, |callee| {
+                    runtime::waits(&callee.type_name, &callee.name)
+                }),
+            _ if self.has_prefix(start, index, op::VOLATILE) => Waits::AROUND,
+            _ => Waits::default(),
+        }
+    }
+
+    /// Whether an instruction awaits the result of the previous one. The compiler recognizes them only together.
+    fn is_awaited(&mut self, index: Option<usize>) -> bool {
+        index
+            .and_then(|index| self.body.instructions.get(index))
+            .filter(|instruction| instruction.code == op::CALL)
+            .and_then(Instruction::token)
+            .is_some_and(|token| {
+                self.module
+                    .members
+                    .callee(token)
+                    .is_ok_and(|callee| callee.type_name == ASYNC_HELPERS)
+            })
+    }
+
+    /// Waits for a random time, before or after an instruction.
+    fn wait_hook(
+        &mut self,
+        offset: u32,
+        is_after: bool,
+    ) -> Result<impl Iterator<Item = Instruction> + use<>, Error> {
+        // Two places for each instruction
+        let offset = offset.wrapping_mul(2).wrapping_add(u32::from(is_after));
+        let Place(place) = detector::place(&self.module.path, self.target.token, offset);
+        let place = Instruction::new(op::LDC_I8, Argument::Long(place));
+        let [address, convert] = self.load_frame()?;
+        Ok([address, convert, place]
+            .into_iter()
+            .chain(self.call(Hook::Delay)?))
     }
 
     fn has_prefix(&self, start: usize, index: usize, code: u16) -> bool {
@@ -495,12 +557,7 @@ impl<'a> MethodRewriter<'a> {
         let is_pair = match previous.map(|previous| previous.code) {
             Some(op::LDFTN | op::LDVIRTFTN | op::LDTOKEN) => true,
             Some(op::CALL | op::CALLVIRT) => {
-                instruction.code == op::CALL
-                    && instruction.token().is_some_and(|token| {
-                        self.module.members.callee(token).is_ok_and(|callee| {
-                            callee.type_name == "System.Runtime.CompilerServices.AsyncHelpers"
-                        })
-                    })
+                instruction.code == op::CALL && self.is_awaited(Some(index))
             }
             _ => false,
         };

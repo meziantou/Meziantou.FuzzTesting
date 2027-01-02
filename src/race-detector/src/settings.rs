@@ -13,6 +13,10 @@ const TRACE: &str = "MEZIANTOU_RACE_TRACE";
 /// The assemblies to check in addition to the user code, and those not to check: patterns separated by semicolons
 const INCLUDE: &str = "MEZIANTOU_RACE_INCLUDE";
 const EXCLUDE: &str = "MEZIANTOU_RACE_EXCLUDE";
+/// Makes the threads wait for a short random time around the synchronization
+const DELAY: &str = "MEZIANTOU_RACE_DELAY";
+/// The number that decides the delays
+const SEED: &str = "MEZIANTOU_RACE_SEED";
 /// In megabytes
 pub(crate) const MEMORY: &str = "MEZIANTOU_RACE_MEMORY";
 
@@ -56,6 +60,10 @@ pub(crate) struct Settings {
     pub(crate) memory: usize,
     /// Which assemblies are checked
     pub(crate) patterns: Patterns,
+    /// Whether the threads wait around the synchronization
+    pub(crate) delay: bool,
+    /// What decides the delays. Without it, each execution has different ones
+    pub(crate) seed: Option<u64>,
 }
 
 /// The path of the log. Without it, nothing can be reported.
@@ -113,6 +121,14 @@ impl Settings {
                 include: patterns(INCLUDE),
                 exclude: patterns(EXCLUDE),
             },
+            delay: option(DELAY, &["0", "1"])? == 1,
+            seed: variable(SEED)
+                .map(|value| {
+                    value
+                        .parse()
+                        .map_err(|_| format!("{SEED}: '{value}' is not a positive number"))
+                })
+                .transpose()?,
         })
     }
 }
@@ -130,6 +146,25 @@ mod tests {
         assert!(!settings.trace);
         assert_eq!(settings.memory, 1024 * 1024 * 1024);
         assert_eq!(settings.patterns, Patterns::default());
+        assert!(!settings.delay);
+        assert_eq!(settings.seed, None);
+    }
+
+    #[test]
+    fn the_seed_is_a_number() {
+        let parse = |seed: &str| {
+            Settings::parse(|name| match name {
+                DELAY => Some("1".to_owned()),
+                SEED => Some(seed.to_owned()),
+                _ => None,
+            })
+        };
+        let settings = parse("18446744073709551615").unwrap();
+        assert!(settings.delay);
+        assert_eq!(settings.seed, Some(u64::MAX));
+        for wrong in ["", "-1", "a"] {
+            assert!(parse(wrong).unwrap_err().starts_with(SEED), "{wrong}");
+        }
     }
 
     #[test]

@@ -29,6 +29,8 @@ return args.FirstOrDefault() switch
     "RacyMemory" => Memory.Racy(option),
     "OrderedSelection" => Selection.Ordered(option),
     "RacySelection" => Selection.Racy(option),
+    "OrderedDelays" => Delays.Ordered(option),
+    "RacyDelays" => Delays.Racy(),
     "RacyContainerWrites" => Containers.TwoWrites(option),
     "RacyContainerRead" => Containers.ReadAfterWrite(option),
     "RacyContainerWriteAfterRead" => Containers.WriteAfterRead(option),

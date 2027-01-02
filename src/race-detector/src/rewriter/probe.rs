@@ -3,19 +3,15 @@
 //! The process that starts the program contains a type `RaceDetectorProbe`, whose methods do nothing. The detector
 //! gives them a body, so their results prove that it is active, and that it can call its own code.
 
-use super::{Error, ModuleRewriter};
+use super::{Error, ModuleRewriter, UNMANAGED_C};
 use crate::clr::metadata::Member;
 use crate::il::body::{Argument, Body, Edits, Instruction};
 use crate::il::opcodes as op;
-use crate::il::signature::{BYREF, I4, NATIVE_INT, TypeSig};
+use crate::il::signature::{BYREF, I4, I8, NATIVE_INT, TypeSig};
 use crate::probe;
 
 pub(super) const TYPE_NAME: &str = "RaceDetectorProbe";
 
-/// The type `long`.
-const I8: u8 = 0x0A;
-/// The convention of C, which tells the runtime that the thread leaves managed code.
-const UNMANAGED_C: u8 = 0x01;
 const MANAGED: u8 = 0x00;
 
 impl ModuleRewriter {

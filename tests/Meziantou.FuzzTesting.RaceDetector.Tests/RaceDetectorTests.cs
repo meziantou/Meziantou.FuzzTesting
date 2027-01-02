@@ -267,9 +267,9 @@ public sealed partial class RaceDetectorTests
     [InlineData("CancelAfter")]
     public async Task OrdersOfATimer_AreSilent(string scenario)
     {
-        var result = await Execution.RunAsync("OrderedTimers", scenario);
+        var results = await Execution.RunWithAndWithoutDelaysAsync("OrderedTimers", scenario);
 
-        Assert.Empty(result.Races);
+        Assert.All(results, AssertSilent);
     }
 
     [Theory]
@@ -299,9 +299,9 @@ public sealed partial class RaceDetectorTests
     [InlineData("SafeHandle")]
     public async Task OrdersOfAHandle_AreSilent(string scenario)
     {
-        var result = await Execution.RunAsync("OrderedHandles", scenario);
+        var results = await Execution.RunWithAndWithoutDelaysAsync("OrderedHandles", scenario);
 
-        Assert.Empty(result.Races);
+        Assert.All(results, AssertSilent);
     }
 
     [Theory]
@@ -388,9 +388,9 @@ public sealed partial class RaceDetectorTests
     [InlineData("OldLockRestored")]
     public async Task SynchronizationOfDotNet_OrdersTheThreads(string scenario)
     {
-        var result = await Execution.RunAsync("OrderedSynchronization", scenario);
+        var results = await Execution.RunWithAndWithoutDelaysAsync("OrderedSynchronization", scenario);
 
-        Assert.Empty(result.Races);
+        Assert.All(results, AssertSilent);
     }
 
     [Theory]
@@ -417,9 +417,9 @@ public sealed partial class RaceDetectorTests
     [InlineData("FileAsync")]
     public async Task DataSentThroughTheSystem_OrdersTheThreads(string scenario)
     {
-        var result = await Execution.RunAsync("OrderedTransfers", scenario);
+        var results = await Execution.RunWithAndWithoutDelaysAsync("OrderedTransfers", scenario);
 
-        Assert.Empty(result.Races);
+        Assert.All(results, AssertSilent);
     }
 
     [Theory]
@@ -443,6 +443,85 @@ public sealed partial class RaceDetectorTests
         var results = await Execution.RunManyAsync(10, "RacyTransfers", "TwoHttpRequests");
 
         Assert.Contains(results, result => result.Races.Count > 0);
+    }
+
+    /// <summary>The seed gives the delays again.</summary>
+    private static void AssertSilent(Execution result)
+        => Assert.True(result.Races.Count == 0, $"seed {result.Seed}: {string.Join('\n', result.Races)}");
+
+    [Fact]
+    public async Task SameSeed_GivesTheSameDelays()
+    {
+        var results = await Task.WhenAll(new ulong[] { 1, 1, 2 }.Select(seed => Execution.RunDelayedAsync(seed, "OrderedDelays", "SameCalls")));
+
+        // The threads don't run in the same order
+        var delays = results.Select(result => result.OfKind("delay").Select(line => line.ToString()).Order(StringComparer.Ordinal).ToArray()).ToArray();
+        Assert.Equal([1UL, 1UL, 2UL], results.Select(result => result.Seed));
+        Assert.InRange(delays[0].Length, 20, 1000);
+        Assert.Equal(delays[0], delays[1]);
+        Assert.NotEqual(delays[0], delays[2]);
+        Assert.All(results, AssertSilent);
+        Assert.All(results, result => Assert.Equal(result.OfKind("delay").Count(), Assert.Single(result.OfKind("end")).GetProperty("waits").GetInt32()));
+
+        // The main thread, 2 other ones, 8 work items and 2 callbacks of a timer have their own ones
+        Assert.Equal(13, results[0].OfKind("delay").Select(line => line.GetProperty("strand").GetString()).Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task WithoutSeed_TheDelaysAreDifferentEachTime()
+    {
+        var results = await Task.WhenAll(Execution.RunDelayedAsync(seed: null, "OrderedDelays", "SameCalls"), Execution.RunDelayedAsync(seed: null, "OrderedDelays", "SameCalls"));
+
+        Assert.NotNull(results[0].Seed);
+        Assert.NotEqual(results[0].Seed, results[1].Seed);
+    }
+
+    [Fact]
+    public async Task WithoutDelays_TheThreadsDoNotWait()
+    {
+        var result = await Execution.RunAsync("OrderedDelays", "SameCalls");
+
+        Assert.Null(result.Seed);
+        Assert.Equal(0, Assert.Single(result.OfKind("end")).GetProperty("waits").GetInt32());
+    }
+
+    /// <summary>Each program runs one instruction many times. The threads can wait before it and after it.</summary>
+    [Theory]
+    [InlineData("AtomicOperation", 2)]
+    [InlineData("VolatileField", 4)]
+    [InlineData("TaskStart", 0)]
+    public async Task WaitsOfAThread_AreAroundTheSynchronization(string scenario, int places)
+    {
+        var result = await Execution.RunDelayedAsync(seed: 1, "OrderedDelays", scenario);
+
+        // The other places run only once
+        var waits = result.OfKind("delay").GroupBy(line => line.GetProperty("place").GetString(), StringComparer.Ordinal).Where(group => group.Count() > 1);
+        Assert.Equal(places, waits.Count());
+    }
+
+    /// <summary>It depends on timing. When the waits block the garbage collector, the longest collections take about 9 milliseconds.</summary>
+    [Fact]
+    public async Task CollectionDoesNotWait_ForTheDelays()
+    {
+        var pauses = new List<int>();
+        for (var i = 0; i < 3; i++)
+        {
+            var result = await Execution.RunDelayedAsync(seed: null, "OrderedDelays", "Collections");
+            pauses.Add(int.Parse(result.Output, CultureInfo.InvariantCulture));
+        }
+
+        Assert.InRange(pauses.Min(), 0, 4000);
+    }
+
+    /// <summary>It depends on timing. Without the delays, this race is found in a few runs out of 100.</summary>
+    [Fact]
+    public async Task Delays_ShowARareRace()
+    {
+        var results = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Execution.RunDelayedAsync(seed: null, "RacyDelays")));
+
+        var found = results.Where(result => result.Races.Count > 0).ToArray();
+        Assert.InRange(found.Length, 3, 10);
+        Assert.All(found, result => Assert.All(result.OfKind("race"), race => Assert.Equal(result.Seed, race.GetProperty("seed").GetUInt64())));
     }
 
     /// <summary>The origin of the library in the <c>.deps.json</c> file, the patterns, and what must be checked.</summary>
@@ -598,9 +677,9 @@ public sealed partial class RaceDetectorTests
     [InlineData("ReadAfterUpgradeableLock")]
     public async Task SynchronizationOfDotNet_DoesNotHideARace(string scenario)
     {
-        var result = await Execution.RunAsync("RacySynchronization", scenario);
+        var results = await Execution.RunWithAndWithoutDelaysAsync("RacySynchronization", scenario);
 
-        Assert.NotEmpty(result.Races);
+        Assert.All(results, result => Assert.NotEmpty(result.Races));
     }
 
     [Theory]

@@ -44,3 +44,29 @@ pub(crate) unsafe fn content_length(object: usize) -> usize {
 
     size.saturating_sub(HEADER_SIZE)
 }
+
+/// The number that a `SafeHandle` protects, which is its first field.
+///
+/// # Safety
+///
+/// The address must be the one of a `SafeHandle`, and no collection must be able to start.
+pub(crate) const unsafe fn handle_value(object: usize) -> usize {
+    let value: *const usize =
+        std::ptr::with_exposed_provenance(object.saturating_add(size_of::<usize>()));
+    // SAFETY: the fields come after the address of the type, and the runtime puts the largest ones first.
+    unsafe { value.read() }
+}
+
+/// The characters of a string.
+///
+/// # Safety
+///
+/// The address must be the one of a string, and no collection must be able to start as long as the result is used.
+pub(crate) unsafe fn characters<'a>(object: usize) -> &'a [u16] {
+    let length: *const u32 =
+        std::ptr::with_exposed_provenance(object.saturating_add(size_of::<usize>()));
+    // SAFETY: the length comes after the address of the type.
+    let count = usize::try_from(unsafe { length.read() }).unwrap_or(0);
+    // SAFETY: the characters come after the length, in the same object.
+    unsafe { std::slice::from_raw_parts(length.wrapping_add(1).cast(), count) }
+}

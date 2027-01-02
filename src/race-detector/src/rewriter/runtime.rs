@@ -19,6 +19,12 @@ pub(crate) enum Source {
     Result,
     /// The `ReadOnlySpan<WaitHandle>` of the first argument
     Handles,
+    /// The path of an argument, which is a `SafeFileHandle`
+    Path(u8),
+    /// The path of the file of an asynchronous operation
+    OperationPath,
+    /// The `SafeSocketHandle` of an asynchronous operation
+    OperationSocket,
 }
 
 /// When an action at the end of a method happens.
@@ -92,6 +98,26 @@ pub(crate) enum Model {
     AcquireReads,
     /// Only uses locks and caches that the whole process shares
     Service,
+    /// Handles something that is not ordered after the thread that gives it
+    RunAlone,
+    /// Sends data, or the end of the data, with a `SafeSocketHandle`
+    Send(Source),
+    /// Receives data with a `SafeSocketHandle`, where a negative result is a failure
+    ReceiveData(Source, Condition),
+    /// The end of an asynchronous operation of a socket
+    FinishSocketOperation,
+    /// Sends data that can't be told apart
+    SendShared,
+    /// Receives data that can't be told apart
+    ReceiveShared,
+    /// The same, when the method starts with the data
+    ReceiveSharedFirst,
+    /// Writes to a file, given by its `SafeFileHandle`
+    WriteFile(Source),
+    /// Reads a file, given by its `SafeFileHandle`
+    ReadFile(Source),
+    /// The end of an asynchronous operation of a file
+    FinishFileOperation,
 }
 
 impl Model {
@@ -114,6 +140,10 @@ impl Model {
             | Self::WaitHandle(source)
             | Self::NotifyEnd(source)
             | Self::Stop(source)
+            | Self::Send(source)
+            | Self::ReceiveData(source, _)
+            | Self::WriteFile(source)
+            | Self::ReadFile(source)
             | Self::Join(source, _) => source,
             Self::WaitHandles => Source::Handles,
             Self::SignalAndWait => THIS,
@@ -121,6 +151,12 @@ impl Model {
             | Self::AcquireReads
             | Self::UseThreadData
             | Self::SignalAny
+            | Self::RunAlone
+            | Self::FinishSocketOperation
+            | Self::SendShared
+            | Self::ReceiveShared
+            | Self::ReceiveSharedFirst
+            | Self::FinishFileOperation
             | Self::RegisteredWait => {
                 return None;
             }
@@ -131,7 +167,11 @@ impl Model {
     pub(crate) const fn is_work(self) -> bool {
         matches!(
             self,
-            Self::Run(_) | Self::RunThread(_) | Self::RunCallback(_) | Self::NotifyEnd(_)
+            Self::Run(_)
+                | Self::RunAlone
+                | Self::RunThread(_)
+                | Self::RunCallback(_)
+                | Self::NotifyEnd(_)
         )
     }
 
@@ -581,6 +621,236 @@ const OPTIONAL: &[Known] = &[
         0,
         Model::Service,
     ),
+    // Who receives data comes after who sent it. These are the calls to the system on Unix
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysSend",
+        6,
+        Model::Send(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysSend",
+        7,
+        Model::Send(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysWrite",
+        5,
+        Model::Send(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SendFile",
+        5,
+        Model::Send(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysReceive",
+        4,
+        Model::ReceiveData(THIS, Condition::Result),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysReceive",
+        7,
+        Model::ReceiveData(THIS, Condition::Result),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysReceiveMessageFrom",
+        10,
+        Model::ReceiveData(THIS, Condition::Result),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SysRead",
+        3,
+        Model::ReceiveData(THIS, Condition::Result),
+    ),
+    // The same on Windows
+    Known("System.Net.Sockets.SocketPal", "Send", 4, Model::Send(THIS)),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "SendTo",
+        5,
+        Model::Send(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "Receive",
+        4,
+        Model::ReceiveData(THIS, Condition::Always),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "ReceiveFrom",
+        6,
+        Model::ReceiveData(THIS, Condition::Always),
+    ),
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "ReceiveMessageFrom",
+        8,
+        Model::ReceiveData(Source::Argument(1), Condition::Always),
+    ),
+    // The asynchronous operations, on all the systems
+    Known(
+        "System.Net.Sockets.SocketAsyncEventArgs",
+        "DoOperationSend",
+        2,
+        Model::Send(Source::Argument(1)),
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncEventArgs",
+        "DoOperationSendTo",
+        2,
+        Model::Send(Source::Argument(1)),
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncEventArgs",
+        "DoOperationSendPackets",
+        3,
+        Model::Send(Source::Argument(2)),
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncEventArgs",
+        "FinishOperationSyncSuccess",
+        2,
+        Model::FinishSocketOperation,
+    ),
+    // The other end receives the end of the data
+    Known(
+        "System.Net.Sockets.SocketPal",
+        "Shutdown",
+        4,
+        Model::Send(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SafeSocketHandle",
+        "CloseAsIs",
+        1,
+        Model::Send(THIS),
+    ),
+    // The sockets are followed by a few threads, and each of their work items can handle several connections
+    Known(
+        "System.Net.Sockets.SocketAsyncContext",
+        "HandleEvents",
+        1,
+        Model::Run(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncContext",
+        "HandleSyncEventsSpeculatively",
+        1,
+        Model::Run(THIS),
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncEngine",
+        "TryRegisterSocket",
+        4,
+        Model::Service,
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncEngine",
+        "UnregisterSocket",
+        1,
+        Model::Service,
+    ),
+    Known(
+        "System.Net.Sockets.SocketAsyncEngine",
+        "System.Threading.IThreadPoolWorkItem.Execute",
+        0,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.ThreadPoolTypedWorkItemQueue",
+        "System.Threading.IThreadPoolWorkItem.Execute",
+        0,
+        Model::Service,
+    ),
+    Known(
+        "System.Threading.PortableThreadPool+IOCompletionPoller+Event",
+        "Invoke",
+        0,
+        Model::RunAlone,
+    ),
+    // The pipes have no identity that both ends know
+    Known(
+        "System.IO.Pipes.PipeStream",
+        "WriteCore",
+        1,
+        Model::SendShared,
+    ),
+    Known(
+        "System.IO.Pipes.PipeStream",
+        "WriteAsyncCore",
+        2,
+        Model::SendShared,
+    ),
+    Known(
+        "System.IO.Pipes.PipeStream",
+        "Dispose",
+        1,
+        Model::SendShared,
+    ),
+    Known(
+        "System.IO.Pipes.PipeStream",
+        "ReadCore",
+        1,
+        Model::ReceiveShared,
+    ),
+    Known(
+        "System.IO.Pipes.PipeStream+PipeValueTaskSource",
+        "Complete",
+        2,
+        Model::ReceiveSharedFirst,
+    ),
+    // The files
+    Known(
+        "System.IO.RandomAccess",
+        "WriteAtOffset",
+        3,
+        Model::WriteFile(THIS),
+    ),
+    Known(
+        "System.IO.RandomAccess",
+        "WriteGatherAtOffset",
+        3,
+        Model::WriteFile(THIS),
+    ),
+    Known(
+        "System.IO.RandomAccess",
+        "QueueAsyncWriteFile",
+        5,
+        Model::WriteFile(THIS),
+    ),
+    Known(
+        "System.IO.RandomAccess",
+        "WriteFileGatherAsync",
+        5,
+        Model::WriteFile(THIS),
+    ),
+    Known(
+        "System.IO.RandomAccess",
+        "ReadAtOffset",
+        3,
+        Model::ReadFile(THIS),
+    ),
+    Known(
+        "System.IO.RandomAccess",
+        "ReadScatterAtOffset",
+        3,
+        Model::ReadFile(THIS),
+    ),
+    Known(
+        "Microsoft.Win32.SafeHandles.SafeFileHandle+OverlappedValueTaskSource",
+        "Complete",
+        2,
+        Model::FinishFileOperation,
+    ),
 ];
 
 /// The number of different methods in the table. All of them must exist, otherwise this version is not supported.
@@ -626,7 +896,8 @@ fn has_object(signature: &MethodSig, source: Source) -> bool {
                 .first()
                 .is_some_and(TypeSig::is_generic_structure);
         }
-        Source::Argument(index) => index,
+        Source::Argument(index) | Source::Path(index) => index,
+        Source::OperationPath | Source::OperationSocket => return true,
         Source::Result => return signature.result.is_object(),
         Source::StartHelper | Source::CurrentThread => return signature.has_this,
     };

@@ -49,6 +49,7 @@ impl Opcode {
 }
 
 pub(crate) const LDARG_0: u16 = 0x02;
+pub(crate) const LDNULL: u16 = 0x14;
 pub(crate) const LDARG_3: u16 = 0x05;
 pub(crate) const LDLOC_0: u16 = 0x06;
 pub(crate) const LDLOC_3: u16 = 0x09;

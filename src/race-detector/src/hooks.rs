@@ -5,7 +5,8 @@
 //! waits for the end of the hook, so the addresses received stay valid. In return, a hook must be short, and must
 //! never call the runtime.
 
-use crate::clr::object::content_length;
+use crate::channel::{Channel, Channels};
+use crate::clr::object::{characters, content_length, handle_value};
 use crate::core::history::AccessKind;
 use crate::core::order::{Sync, SyncKind};
 use crate::core::stacks::Site;
@@ -70,6 +71,18 @@ pub(crate) enum Hook {
     LeaveStaticSynchronized,
     /// Before the use of data that belongs to the current thread
     UseThreadData,
+    /// Before data is sent by a `SafeSocketHandle`
+    SocketRelease,
+    /// After a `SafeSocketHandle` received data
+    SocketAcquire,
+    /// At the end of an asynchronous operation of a `SafeSocketHandle`, which can be a reception
+    SocketOperationAcquire,
+    /// Before a file is written, and after it is read. The file is given by its path
+    FileRelease,
+    FileAcquire,
+    /// The same for what has no identity
+    SharedChannelRelease,
+    SharedChannelAcquire,
 }
 
 impl Hook {
@@ -125,6 +138,13 @@ impl Hook {
             Self::EnterStaticSynchronized => enter_static_synchronized as *const (),
             Self::LeaveStaticSynchronized => leave_static_synchronized as *const (),
             Self::UseThreadData => use_thread_data as *const (),
+            Self::SocketRelease => socket_release as *const (),
+            Self::SocketAcquire => socket_acquire as *const (),
+            Self::SocketOperationAcquire => socket_operation_acquire as *const (),
+            Self::FileRelease => file_release as *const (),
+            Self::FileAcquire => file_acquire as *const (),
+            Self::SharedChannelRelease => shared_channel_release as *const (),
+            Self::SharedChannelAcquire => shared_channel_acquire as *const (),
         }
         .expose_provenance()
     }
@@ -141,6 +161,8 @@ impl Hook {
             | Self::RegisteredWaitAcquire
             | Self::Enter
             | Self::Visit
+            | Self::SharedChannelRelease
+            | Self::SharedChannelAcquire
             | Self::UseThreadData => vec![frame(), number()],
             Self::Read | Self::Write | Self::Update | Self::StaticFieldAcquire => {
                 vec![address(), number(), frame(), number()]
@@ -157,6 +179,8 @@ impl Hook {
             | Self::WriteLockAcquire
             | Self::UpgradeableLockAcquire
             | Self::HandoffAcquire
+            | Self::SocketAcquire
+            | Self::SocketOperationAcquire
             | Self::WaitHandleAcquire => {
                 vec![object(), number(), frame(), number()]
             }
@@ -170,6 +194,9 @@ impl Hook {
             | Self::CallbacksAcquire
             | Self::CallbacksRelease
             | Self::WaitHandleRelease
+            | Self::SocketRelease
+            | Self::FileRelease
+            | Self::FileAcquire
             | Self::StartWork
             | Self::StartNotification
             | Self::EnterSynchronized
@@ -486,4 +513,66 @@ extern "C" fn leave_static_synchronized(type_number: u32, frame: usize, site: u3
 
 extern "C" fn use_thread_data(frame: usize, site: u32) {
     detector::use_thread_data(frame, Site(site));
+}
+
+const fn channel_sync(channel: Channel) -> Sync {
+    sync(
+        SyncKind::Channel,
+        channel.0.saturating_add(FIRST_VALID_ADDRESS),
+    )
+}
+
+fn channels(socket: usize) -> Channels {
+    if socket == 0 {
+        return Channels::SHARED;
+    }
+
+    // SAFETY: the address comes from a reference to a `SafeSocketHandle`, and a collection waits for the end of the hook.
+    detector::socket_channels(socket, unsafe { handle_value(socket) })
+}
+
+extern "C" fn socket_release(socket: usize, frame: usize, site: u32) {
+    detector::release(channel_sync(channels(socket).send), frame, Site(site));
+}
+
+/// `count` is the number of bytes received, where zero is the end of the connection, or a negative number.
+extern "C" fn socket_acquire(socket: usize, count: u32, frame: usize, site: u32) {
+    if i32::try_from(count).is_ok() {
+        detector::acquire(channel_sync(channels(socket).receive), frame, Site(site));
+    }
+}
+
+/// `operation` is a `SocketAsyncOperation`.
+extern "C" fn socket_operation_acquire(socket: usize, operation: u32, frame: usize, site: u32) {
+    const RECEIVE: u32 = 4;
+    const RECEIVE_MESSAGE_FROM: u32 = 6;
+    if (RECEIVE..=RECEIVE_MESSAGE_FROM).contains(&operation) {
+        socket_acquire(socket, 0, frame, site);
+    }
+}
+
+/// The path is absent when the program gave the handle of the file.
+fn file_sync(path: usize) -> Sync {
+    channel_sync(if path == 0 {
+        Channel::SHARED
+    } else {
+        // SAFETY: the address comes from a reference to a string, and a collection waits for the end of the hook.
+        Channel::of_file(unsafe { characters(path) })
+    })
+}
+
+extern "C" fn file_release(path: usize, frame: usize, site: u32) {
+    detector::release(file_sync(path), frame, Site(site));
+}
+
+extern "C" fn file_acquire(path: usize, frame: usize, site: u32) {
+    detector::acquire(file_sync(path), frame, Site(site));
+}
+
+extern "C" fn shared_channel_release(frame: usize, site: u32) {
+    detector::release(channel_sync(Channel::SHARED), frame, Site(site));
+}
+
+extern "C" fn shared_channel_acquire(frame: usize, site: u32) {
+    detector::acquire(channel_sync(Channel::SHARED), frame, Site(site));
 }

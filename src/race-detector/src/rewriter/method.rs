@@ -14,7 +14,7 @@ use crate::il::body::{Argument, Body, Edits, Instruction, Output};
 use crate::il::opcodes::{self as op, Opcode, VARIABLE};
 use crate::il::reader::IlError;
 use crate::il::signature::{
-    BYREF, I2, I4, I8, MethodSig, NATIVE_INT, OBJECT, R4, R8, Shape, TypeSig, U1, VOID,
+    BYREF, I2, I4, I8, MethodSig, NATIVE_INT, OBJECT, R4, R8, Shape, TypeSig, U1, VOID, read_field,
     read_locals, write_locals,
 };
 
@@ -1105,7 +1105,63 @@ impl<'a> MethodRewriter<'a> {
                 op::CALL,
                 Argument::Int(self.module.current_thread_method()?),
             )],
+            Source::Path(index) => {
+                let index_of_parameter = if self.target.signature.has_this {
+                    usize::from(index).checked_sub(1)
+                } else {
+                    Some(usize::from(index))
+                };
+                let handle = index_of_parameter
+                    .and_then(|index| self.target.signature.parameters.get(index))
+                    .ok_or(Error::Unsupported("the file is not an argument"))?;
+                vec![
+                    Instruction::new(op::LDARG_S, Argument::Byte(index)),
+                    self.call_getter(handle, "get_Path")?,
+                ]
+            }
+            Source::OperationPath => self.load_property("_fileHandle", "get_Path")?,
+            Source::OperationSocket => {
+                self.load_property("_currentSocket", "get_InternalSafeHandle")?
+            }
         })
+    }
+
+    /// Calls a method without argument of a class of this module.
+    fn call_getter(&self, class: &TypeSig, name: &str) -> Result<Instruction, Error> {
+        let class = class.named_types()?;
+        let getter = class
+            .first()
+            .and_then(|class| self.module.metadata.find_method(class.token, name))
+            .ok_or(Error::Unsupported("a property of .NET doesn't exist"))?;
+        Ok(Instruction::new(op::CALL, Argument::Int(getter)))
+    }
+
+    /// Loads a property of an object that is in a field of `this`.
+    fn load_property(&self, field: &str, getter: &str) -> Result<Vec<Instruction>, Error> {
+        let metadata = &self.module.metadata;
+        let token = metadata
+            .find_field(self.target.parent, field)
+            .ok_or(Error::Unsupported("a field of .NET doesn't exist"))?;
+        let value = read_field(&metadata.field(token)?.signature)?;
+        Ok(vec![
+            Instruction::new(op::LDARG_0, Argument::None),
+            Instruction::new(op::LDFLD, Argument::Int(token)),
+            self.call_getter(&value, getter)?,
+        ])
+    }
+
+    /// At the start of the method that finishes an asynchronous operation of a socket.
+    fn finish_socket_operation(&mut self) -> Result<Vec<Instruction>, Error> {
+        let operation = self
+            .module
+            .metadata
+            .find_method(self.target.parent, "get_LastOperation")
+            .ok_or(Error::Unsupported("the operation of a socket is unknown"))?;
+        let mut instructions = self.load_source(Source::OperationSocket)?;
+        instructions.push(Instruction::new(op::LDARG_0, Argument::None));
+        instructions.push(Instruction::new(op::CALL, Argument::Int(operation)));
+        instructions.extend(self.place_hook(Hook::SocketOperationAcquire, 0, None)?);
+        Ok(instructions)
     }
 
     /// Calls a hook with an object.
@@ -1152,7 +1208,31 @@ impl<'a> MethodRewriter<'a> {
             | Model::WaitHandle(_)
             | Model::WaitHandles
             | Model::AcquireReads
+            | Model::ReceiveData(..)
+            | Model::ReceiveShared
+            | Model::ReadFile(_)
             | Model::Service => Vec::new(),
+            Model::Send(source) => self.object_hook(Hook::SocketRelease, source)?,
+            Model::FinishSocketOperation => self.finish_socket_operation()?,
+            Model::SendShared => self
+                .place_hook(Hook::SharedChannelRelease, 0, None)?
+                .collect(),
+            Model::ReceiveSharedFirst => self
+                .place_hook(Hook::SharedChannelAcquire, 0, None)?
+                .collect(),
+            Model::WriteFile(source) => self.object_hook(Hook::FileRelease, path_of(source))?,
+            Model::FinishFileOperation => {
+                self.object_hook(Hook::FileAcquire, Source::OperationPath)?
+            }
+            Model::RunAlone => {
+                if self.module.isolates_services() {
+                    let mut instructions = vec![Instruction::new(op::LDNULL, Argument::None)];
+                    instructions.extend(self.place_hook(Hook::StartWork, 0, None)?);
+                    instructions
+                } else {
+                    Vec::new()
+                }
+            }
             Model::Signal(source) => self.object_hook(Hook::WaitHandleRelease, source)?,
             Model::SignalAndWait => {
                 self.object_hook(Hook::WaitHandleRelease, Source::Argument(0))?
@@ -1261,7 +1341,21 @@ impl<'a> MethodRewriter<'a> {
             }
             Model::RunCallback(source) => self.object_hook(Hook::CallbacksRelease, source)?,
             Model::Stop(source) => self.object_hook(Hook::CallbacksAcquire, source)?,
+            Model::ReceiveData(source, condition) => {
+                self.conditional_hook(Hook::SocketAcquire, source, condition)?
+            }
+            Model::ReceiveShared => self
+                .place_hook(Hook::SharedChannelAcquire, 0, None)?
+                .collect(),
+            Model::ReadFile(source) => self.object_hook(Hook::FileAcquire, path_of(source))?,
             Model::Release(_)
+            | Model::Send(_)
+            | Model::SendShared
+            | Model::ReceiveSharedFirst
+            | Model::WriteFile(_)
+            | Model::FinishSocketOperation
+            | Model::FinishFileOperation
+            | Model::RunAlone
             | Model::ReleaseShared(..)
             | Model::Give(_)
             | Model::GiveToService(_)
@@ -1402,6 +1496,14 @@ impl<'a> MethodRewriter<'a> {
             index
         };
         Some(self.target.signature.parameters.get(index)?.shape())
+    }
+}
+
+/// The path of a file given by its handle.
+const fn path_of(source: Source) -> Source {
+    match source {
+        Source::Argument(index) => Source::Path(index),
+        source => source,
     }
 }
 

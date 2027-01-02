@@ -200,13 +200,26 @@ These uses are not found:
 - **`Hashtable`**, which allows one thread to change it while others read.
 - **A part of a `SortedSet<T>`** given by `GetViewBetween` is not linked to its set.
 
+The eighth part orders who receives data after who sent it, through the sockets, the pipes and the files (O11).
+
+- **Connections:** the two ends of a connection are different objects, but both know its two addresses. The detector asks them to the system at the first use of a socket, and keeps them: macOS forgets them once both directions are closed, when the last data may not be received yet.
+- **One order for each direction** of each connection, so the requests of a server that come from different connections stay unordered. The end of the data counts as data.
+- **No identity:** the datagrams, the pipes, and the Unix sockets on Windows share one order. All the connections to the same Unix socket share one too. This can hide a race, but can't give a false one.
+- **Files** are recognized by their path. Reading a file comes after the previous writes to it. Two threads that only write to the same file, such as a log, are not ordered.
+- **Bounded memory:** the connections and the files are spread over 8,192 numbers. Two of them can share a number, which can hide a race.
+- **The socket engine of .NET** follows all the sockets with one thread, and .NET 10 handles several connections in the same work item. Both ordered the requests of a server. Each connection is now handled in its own strand.
+
+With ASP.NET Core, a correct program where the client and the server change the same objects in turn had 4 false races before, and has none now. A race between two requests was found in 27 of 30 runs. In the traced runs where it was missed, the second request used a cache or a lock of .NET after the first one.
+
+These uses can still give a false race:
+
+- **Accepting a connection** is not ordered after the connection: only the data is.
+- **Libraries that don't use the sockets of .NET**, such as HTTP/3 and `HttpListener` on Windows.
+- **A file used with different paths**, such as a link or a file that was renamed after the write, and memory-mapped files.
+
 ## What the prototype doesn't do
 
-These are rules of the specification, for the next milestones. The other causes of **false races** are described above. The tests above found one more:
-
-- **Data sent through a socket (O11):** who receives it is not ordered after who sent it, so a program that only relies on that gives a false race. One order for all the sockets would be simple, but it would hide the races between the requests of a server. The connection must be identified instead. Pipes and files of the system were not tested.
-
-These only miss races:
+These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:
 
 - An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
 - The checked code can't be selected (C2).

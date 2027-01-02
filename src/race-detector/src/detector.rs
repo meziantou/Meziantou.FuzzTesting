@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use crate::channel::Channels;
 use crate::core::clock::{Clock, Strand};
 use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
@@ -104,6 +105,8 @@ pub(crate) struct Detector {
     held: Vec<Held>,
     /// The collections of .NET that the checked code uses. The other ones belong to .NET
     used_collections: HashSet<usize>,
+    /// The channels of each `SafeSocketHandle`. Some systems forget them before the last data is received
+    sockets: HashMap<usize, Channels>,
     /// The number of each type that has something static
     types: HashMap<String, u32>,
     /// The last release of each object, when the orders are traced
@@ -337,6 +340,11 @@ impl Detector {
             .used_collections
             .iter()
             .filter_map(|collection| moves.locate(*collection))
+            .collect();
+        self.sockets = self
+            .sockets
+            .iter()
+            .filter_map(|(socket, channels)| Some((moves.locate(*socket)?, *channels)))
             .collect();
         for held in &mut self.held {
             // The object exists as long as its method runs. Otherwise, the entry is only waiting to be removed
@@ -755,6 +763,19 @@ pub(crate) fn release(sync: Sync, frame: usize, site: Site) {
             }
         }
     });
+}
+
+/// The channels of a socket, which are asked to the system only once. `handle` is the number of the socket for the system.
+pub(crate) fn socket_channels(socket: usize, handle: usize) -> Channels {
+    if let Some(channels) = lock().sockets.get(&socket) {
+        return *channels;
+    }
+
+    let Some(channels) = Channels::of_socket(handle) else {
+        return Channels::SHARED;
+    };
+    lock().sockets.insert(socket, channels);
+    channels
 }
 
 /// Starts a work item, which is only ordered after those who gave it.

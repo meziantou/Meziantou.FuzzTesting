@@ -1,3 +1,4 @@
+using System.Globalization;
 using RaceDetector.Targets;
 
 // The programs that the tests run under the race detector, one execution per process.
@@ -9,6 +10,9 @@ return args.FirstOrDefault() switch
     "Probe" => Probe.Run(),
     "ProbeAddress" => Probe.RunWithAddress(),
     "LostUpdate" => PlantedBugs.LostUpdate(option),
+    "SharedDictionary" => PlantedBugs.SharedDictionary(option),
+    "HiddenByCounter" => PlantedBugs.HiddenByCounter(option),
+    "OrderedByCounter" => PlantedBugs.OrderedByCounter(),
     "LockOrder" => PlantedBugs.LockOrder(option),
     "CheckThenAct" => PlantedBugs.CheckThenAct(),
     "AwaitAtomicity" => await PlantedBugs.AwaitAtomicity(),
@@ -55,6 +59,8 @@ return args.FirstOrDefault() switch
     "RaceAcrossCollection" => Collections.RaceAcrossCollection(),
     "ReusedAddresses" => Collections.ReusedAddresses(),
     "CollectionTime" => Collections.CollectionTime(),
+    "GenerateRandomPrograms" => RandomPrograms.Generate(args[1], int.Parse(args[2], CultureInfo.InvariantCulture), int.Parse(args[3], CultureInfo.InvariantCulture)),
+    "RandomPrograms" => RandomPrograms.Run(args[1]),
     _ => UnknownTarget(args.FirstOrDefault()),
 };
 

@@ -7,8 +7,8 @@ use std::path::Path;
 use crate::glob::is_match;
 use crate::json::Json;
 
-/// Checked only when a pattern names them: the framework and the test frameworks.
-const DEFAULT_EXCLUDES: [&str; 9] = [
+/// Checked only when a pattern names them: the framework, the test frameworks and the fuzzer.
+const DEFAULT_EXCLUDES: [&str; 10] = [
     "System",
     "System.*",
     "Microsoft.*",
@@ -18,11 +18,15 @@ const DEFAULT_EXCLUDES: [&str; 9] = [
     "xunit*",
     "testhost*",
     "NuGet.*",
+    "Meziantou.FuzzTesting.*",
 ];
 
-/// Never checked: the fuzzing assemblies and the core of the runtime.
-const ALWAYS_EXCLUDED: [&str; 5] = [
-    "Meziantou.FuzzTesting.*",
+/// Never checked: what the fuzzer adds to the process of the target, as its shared memory is not synchronized like the code
+/// of the user, and the core of the runtime.
+const ALWAYS_EXCLUDED: [&str; 7] = [
+    "Meziantou.FuzzTesting.Agent",
+    "Meziantou.FuzzTesting.Runtime",
+    "Meziantou.FuzzTesting.Runtime.*",
     "System.Private.*",
     "System.Runtime",
     "mscorlib",
@@ -239,6 +243,7 @@ mod tests {
             "System.Private.CoreLib",
             "System.Runtime",
             "Meziantou.FuzzTesting.Agent",
+            "Meziantou.FuzzTesting.Engine",
         ]
         .into_iter()
         .filter(|name| selection.is_checked(&format!("{folder}/{name}.dll"), name))
@@ -359,6 +364,24 @@ mod tests {
             "System.Runtime",
         ] {
             assert!(!all.contains(&name), "{name}");
+        }
+    }
+
+    /// To find the races of the fuzzer itself.
+    #[test]
+    fn the_engine_is_only_checked_when_it_is_named() {
+        for (include, expected) in [
+            ("*", false),
+            ("Meziantou.*", false),
+            ("Meziantou.FuzzTesting.*", true),
+            ("Meziantou.FuzzTesting.Engine", true),
+        ] {
+            let all = checked(&mut selection(&[include], &[]), "/app");
+            assert_eq!(
+                all.contains(&"Meziantou.FuzzTesting.Engine"),
+                expected,
+                "{include}"
+            );
         }
     }
 

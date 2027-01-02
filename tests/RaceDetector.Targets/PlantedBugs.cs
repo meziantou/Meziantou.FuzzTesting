@@ -43,6 +43,82 @@ internal static class PlantedBugs
         return 0;
     }
 
+    /// <summary>Two tasks add to the same dictionary.</summary>
+    /// <param name="option"><c>--ordered</c> for the correct version.</param>
+    public static int SharedDictionary(string? option)
+    {
+        var gate = new Lock();
+        var values = new Dictionary<int, int>();
+        void Add(int key)
+        {
+            if (option == "--ordered")
+            {
+                lock (gate)
+                {
+                    values[key] = key;
+                }
+            }
+            else
+            {
+                values[key] = key;
+            }
+        }
+
+        Task.WaitAll(Task.Run(() => Add(1)), Task.Run(() => Add(2)));
+        Console.WriteLine("Finished");
+        return 0;
+    }
+
+    /// <summary>The same as <see cref="LostUpdate"/>, but both tasks also count their calls. This must not hide the race.</summary>
+    /// <param name="option"><c>--ordered</c> for the correct version.</param>
+    public static int HiddenByCounter(string? option)
+    {
+        var c = new Counter();
+        var gate = new Lock();
+        var calls = 0;
+        void Increment()
+        {
+            Interlocked.Increment(ref calls);
+            if (option == "--ordered")
+            {
+                lock (gate)
+                {
+                    c.Value++;
+                }
+            }
+            else
+            {
+                c.Value++;
+            }
+
+            Interlocked.Increment(ref calls);
+        }
+
+        Task.WaitAll(Task.Run(Increment), Task.Run(Increment));
+        Console.WriteLine($"Calls: {calls}");
+        return 0;
+    }
+
+    /// <summary>A correct program: the second task waits until it sees the counter change.</summary>
+    public static int OrderedByCounter()
+    {
+        var c = new Counter();
+        var calls = 0;
+        Task.WaitAll(
+            Task.Run(() =>
+            {
+                c.Value++;
+                Interlocked.Increment(ref calls);
+            }),
+            Task.Run(() =>
+            {
+                SpinWait.SpinUntil(() => Volatile.Read(ref calls) == 1);
+                c.Value++;
+            }));
+        Console.WriteLine($"Value: {c.Value}");
+        return 0;
+    }
+
     /// <summary>Two tasks take two locks in opposite orders. They sometimes block each other, so the program doesn't wait for ever.</summary>
     /// <param name="option"><c>--ordered</c> for the correct version.</param>
     public static int LockOrder(string? option)

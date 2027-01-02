@@ -70,7 +70,12 @@ enum Role {
 
 impl Role {
     fn of(assembly: &str) -> Self {
-        const FRAMEWORK: [&str; 3] = ["System.", "Microsoft.", "Meziantou.FuzzTesting."];
+        const FRAMEWORK: [&str; 4] = [
+            "System.",
+            "Microsoft.",
+            "Meziantou.FuzzTesting.Agent",
+            "Meziantou.FuzzTesting.Runtime",
+        ];
         if assembly == "System.Private.CoreLib" {
             Self::Core
         } else if FRAMEWORK.iter().any(|prefix| assembly.starts_with(prefix))
@@ -392,6 +397,7 @@ mod tests {
             ("/dotnet/System.Private.CoreLib.dll", Role::Core),
             ("C:\\app\\System.Text.Json.dll", Role::Framework),
             ("/app/Meziantou.FuzzTesting.Agent.dll", Role::Framework),
+            ("/app/Meziantou.FuzzTesting.Engine.dll", Role::Program),
             ("/app/Systematic.dll", Role::Program),
             ("/app/My.App.dll", Role::Program),
         ] {

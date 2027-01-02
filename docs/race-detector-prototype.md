@@ -93,7 +93,7 @@ Following everything is correct but hides most races. In `SharedServices`, two w
 | `new Timer` | 0 | **2 (.NET 10), 8 (.NET 11)** |
 | `LostUpdate`, for comparison | 19 (.NET 10), 18 (.NET 11) | 20 |
 
-The list has 24 entries, all in `System.Private.CoreLib`:
+The list has 28 entries, all in `System.Private.CoreLib`:
 
 - **Locks** (`Monitor`, `Lock`) order the threads that leave and enter the lock. What they do inside is ignored: a thread that fails to take a lock learns nothing.
 - **The queues of the thread pool** don't order the threads that use them. Instead, the item itself is ordered: queueing it is before running it.
@@ -141,6 +141,16 @@ The first part of the second milestone removes the false races of what .NET orde
 
 Two limits remain. All the instances of a generic type share the order of their static constructors, which can hide a race. A static synchronized method and `lock (typeof(T))` use the same lock, but the detector sees two, which can give a false race.
 
+The second part checks more accesses than those to fields.
+
+- **Elements of arrays, `ref` variables, spans and whole structures.** The added code computes the address of the element with the `readonly.` prefix, as an array can contain a more precise type than the one of the instruction. The exceptions are the same as before. Accesses through a pointer are not checked: native memory can be freed and allocated again without any order, which would give false races.
+- **`ArrayPool<T>.Shared`:** the next user of an array can see what the previous one wrote in it, but the two are not ordered for the rest of the memory. Otherwise, the pool would hide races (O9).
+- **Thread-static fields and `ThreadLocal<T>`:** two work items of the same thread are not ordered, except from the moment when the second one uses the data that the thread keeps.
+
+The size of an object is needed to know which accesses are in the array. The runtime refuses to give it to a hook, so the detector reads it in the header of the object, as the garbage collector does. Each collection compares some of these sizes with those of the runtime, and a difference is an error in the log.
+
+`Get` and `Set` on an array with several dimensions are not checked.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. These can give **false races**, which was checked with a small program for each:
@@ -152,6 +162,6 @@ The others only miss races:
 - Statistics counters (O3): `Interlocked.Increment` orders the threads even if its result is ignored.
 - Timers, as explained above.
 - Atomic operations are not recorded as accesses, so an ordinary write that conflicts with one is not found (O4).
-- Array elements and collections (C3) are not checked, and the checked code can't be selected (C2).
+- The collections of .NET (C3) are not checked, and the checked code can't be selected (C2).
 - The memory used by the history is not limited.
 - Deadlocks, `dotnet fuzz race`, and the packages.

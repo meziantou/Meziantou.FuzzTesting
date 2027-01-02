@@ -7,6 +7,7 @@ pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod moves;
 pub(crate) mod order;
+pub(crate) mod published;
 pub(crate) mod stacks;
 
 #[cfg(test)]

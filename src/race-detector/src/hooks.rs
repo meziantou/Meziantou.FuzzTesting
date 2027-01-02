@@ -5,6 +5,7 @@
 //! waits for the end of the hook, so the addresses received stay valid. In return, a hook must be short, and must
 //! never call the runtime.
 
+use crate::clr::object::content_length;
 use crate::core::history::AccessKind;
 use crate::core::order::{Sync, SyncKind};
 use crate::core::stacks::Site;
@@ -24,6 +25,9 @@ pub(crate) enum Hook {
     LockRelease,
     HandoffAcquire,
     HandoffRelease,
+    /// The content of an object is given to who takes the object, but the strands are not ordered
+    ContentAcquire,
+    ContentRelease,
     StartWork,
     EndWork,
     EnterService,
@@ -36,6 +40,8 @@ pub(crate) enum Hook {
     LeaveSynchronized,
     EnterStaticSynchronized,
     LeaveStaticSynchronized,
+    /// Before the use of data that belongs to the current thread
+    UseThreadData,
 }
 
 impl Hook {
@@ -57,6 +63,8 @@ impl Hook {
             Self::LockRelease => lock_release as *const (),
             Self::HandoffAcquire => handoff_acquire as *const (),
             Self::HandoffRelease => handoff_release as *const (),
+            Self::ContentAcquire => content_acquire as *const (),
+            Self::ContentRelease => content_release as *const (),
             Self::StartWork => start_work as *const (),
             Self::EndWork => end_work as *const (),
             Self::EnterService => enter_service as *const (),
@@ -68,6 +76,7 @@ impl Hook {
             Self::LeaveSynchronized => leave_synchronized as *const (),
             Self::EnterStaticSynchronized => enter_static_synchronized as *const (),
             Self::LeaveStaticSynchronized => leave_static_synchronized as *const (),
+            Self::UseThreadData => use_thread_data as *const (),
         }
         .expose_provenance()
     }
@@ -80,7 +89,7 @@ impl Hook {
         let number = || TypeSig::primitive(I4);
         match self {
             Self::Leave | Self::EndWork | Self::EnterService | Self::LeaveService => vec![frame()],
-            Self::Enter | Self::Visit => vec![frame(), number()],
+            Self::Enter | Self::Visit | Self::UseThreadData => vec![frame(), number()],
             Self::Read | Self::Write | Self::StaticFieldAcquire => {
                 vec![address(), number(), frame(), number()]
             }
@@ -90,6 +99,8 @@ impl Hook {
             }
             Self::LockRelease
             | Self::HandoffRelease
+            | Self::ContentAcquire
+            | Self::ContentRelease
             | Self::StartWork
             | Self::EnterSynchronized
             | Self::LeaveSynchronized => vec![object(), frame(), number()],
@@ -165,6 +176,18 @@ extern "C" fn handoff_release(object: usize, frame: usize, site: u32) {
     detector::release(sync(SyncKind::Handoff, object), frame, Site(site));
 }
 
+extern "C" fn content_acquire(object: usize, frame: usize, _site: u32) {
+    if object != 0 {
+        // SAFETY: the address comes from a reference, and a collection waits for the end of the hook.
+        let length = unsafe { content_length(object) };
+        detector::acquire_content(sync(SyncKind::Content, object), length, frame);
+    }
+}
+
+extern "C" fn content_release(object: usize, frame: usize, site: u32) {
+    detector::release(sync(SyncKind::Content, object), frame, Site(site));
+}
+
 extern "C" fn start_work(item: usize, frame: usize, site: u32) {
     detector::start_work(sync(SyncKind::Handoff, item), frame, Site(site));
 }
@@ -212,4 +235,8 @@ extern "C" fn enter_static_synchronized(type_number: u32, frame: usize, site: u3
 extern "C" fn leave_static_synchronized(type_number: u32, frame: usize, site: u32) {
     let lock = type_sync(SyncKind::StaticLock, type_number);
     detector::leave_synchronized(lock, frame, Site(site));
+}
+
+extern "C" fn use_thread_data(frame: usize, site: u32) {
+    detector::use_thread_data(frame, Site(site));
 }

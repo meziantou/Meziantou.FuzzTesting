@@ -8,12 +8,16 @@ use crate::clr::info::{
     DISABLE_ALL_NGEN_IMAGES, IID_PROFILER_INFO5, Info, InfoVtable, MODULE_DYNAMIC, MODULE_RESOURCE,
     MONITOR_EXCEPTIONS, MONITOR_GC, MONITOR_JIT_COMPILATION, MONITOR_MODULE_LOADS,
 };
+use crate::clr::object::HEADER_SIZE;
 use crate::log::{self, Object};
 use crate::settings::{self, Mode, Settings};
 use crate::{detector, rewriter};
 
 /// The versions of .NET whose known methods were checked.
 const SUPPORTED_VERSIONS: [u16; 2] = [10, 11];
+
+/// The number of sizes compared with those of the runtime at each collection.
+const CHECKED_SIZES: usize = 16;
 
 #[derive(Debug)]
 struct Profiler {
@@ -231,6 +235,15 @@ pub(crate) unsafe extern "system" fn surviving_references(
 pub(crate) extern "system" fn garbage_collection_finished(_: *mut c_void) -> Hresult {
     if let Some(profiler) = PROFILER.get() {
         detector::lock().finish_collection(profiler.settings.gc);
+        let objects = detector::lock().published_objects();
+        if let Some((_, length)) = objects.iter().take(CHECKED_SIZES).find(|(object, length)| {
+            // SAFETY: the objects that don't exist anymore were just forgotten.
+            let size = unsafe { profiler.info.object_size(*object) };
+            size != Ok(length.saturating_add(HEADER_SIZE))
+        }) {
+            let message = format!("the size of an object is not the expected one: {length}");
+            log::write(&Object::new("error").string("message", &message));
+        }
     }
 
     Hresult::OK

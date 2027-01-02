@@ -158,6 +158,54 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    /// <summary>The instructions added to an access must not change its value, nor its exceptions.</summary>
+    [Fact]
+    public async Task Elements_KeepTheirValues()
+    {
+        var expected = await Execution.StartAsync(library: null, variables: [], "ElementValues");
+        var actual = await Execution.RunAsync("ElementValues");
+
+        Assert.Contains("IndexOutOfRangeException", expected.Output, StringComparison.Ordinal);
+        Assert.Equal(expected.Output, actual.Output);
+        Assert.Empty(actual.Races);
+    }
+
+    [Theory]
+    [InlineData("OtherElement")]
+    [InlineData("NextByte")]
+    [InlineData("Lock")]
+    [InlineData("ArrayPool")]
+    [InlineData("ArrayPoolAndCollection")]
+    [InlineData("ThreadStatic")]
+    [InlineData("ThreadLocal")]
+    [InlineData("Stack")]
+    public async Task OrderedElements_AreSilent(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedElements", scenario);
+
+        Assert.Empty(result.Races);
+    }
+
+    [Theory]
+    [InlineData("Element", "an element of an array")]
+    [InlineData("Object", "an element of an array")]
+    [InlineData("Structure", "an element of an array")]
+    [InlineData("FieldOfElement", "Pair.Left")]
+    [InlineData("Generic", "an element of an array")]
+    [InlineData("Ref", "a reference to a variable")]
+    [InlineData("RefToField", "Counter.Value")]
+    [InlineData("Span", "a reference to a variable")]
+    [InlineData("CopiedStructure", "Counter.Pair")]
+    [InlineData("Initialized", "Counter.Pair")]
+    [InlineData("UseAfterReturn", "an element of an array")]
+    public async Task RacyElements_AreFound(string scenario, string name)
+    {
+        var result = await Execution.RunAsync("RacyElements", scenario);
+
+        Assert.NotEmpty(result.Races);
+        Assert.All(result.Races.SelectMany(race => race.Accesses), access => Assert.EndsWith(name, access.Field, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task OrderedAccesses_AreSilent()
     {
@@ -176,6 +224,7 @@ public sealed partial class RaceDetectorTests
         Assert.True(result.ExitCode == 0, $"Exit code {result.ExitCode}\n{result.Output}\n{result.Error}");
         Assert.Contains(nameof(LargeProgram_Works), result.Output, StringComparison.Ordinal);
         Assert.Empty(result.OfKind("error"));
+        Assert.Empty(result.OfKind("skipped"));
         Assert.Single(result.OfKind("end"));
     }
 

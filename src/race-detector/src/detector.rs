@@ -8,7 +8,8 @@ use crate::core::clock::Strand;
 use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
 use crate::core::moves::Moves;
-use crate::core::order::{Order, Sync};
+use crate::core::order::{Order, Sync, SyncKind};
+use crate::core::published::Published;
 use crate::core::stacks::{Site, StackId, Stacks};
 use crate::log::{self, Object};
 use crate::platform::StackEnd;
@@ -61,6 +62,7 @@ pub(crate) struct Detector {
     pub(crate) counters: Counters,
     order: Order,
     history: History,
+    published: Published,
     stacks: Stacks,
     methods: Vec<MethodInfo>,
     sites: Vec<SiteInfo>,
@@ -209,6 +211,11 @@ impl Detector {
         }
     }
 
+    /// The objects whose size was read, with the number of bytes after their address.
+    pub(crate) fn published_objects(&self) -> Vec<(usize, usize)> {
+        self.published.objects().collect()
+    }
+
     /// Releases the locks of the synchronized methods that an exception is leaving.
     fn release_left_locks(&mut self, thread: u32, strand: Strand) {
         for held in &self.held {
@@ -235,6 +242,7 @@ impl Detector {
         moves.prepare();
         // An order is always needed: losing it would give false races
         self.order.relocate(&moves);
+        self.published.relocate(&moves);
         for held in &mut self.held {
             // The object exists as long as its method runs. Otherwise, the entry is only waiting to be removed
             held.lock = held.lock.relocate(&moves).unwrap_or(held.lock);
@@ -306,7 +314,7 @@ impl Thread {
     /// Ends what a frame was running, when it returned to this one without saying so.
     fn settle(&mut self, detector: &mut Detector, frame: usize) {
         while let Some(ended) = self.running.pop_if(|running| running.frame < frame) {
-            detector.order.finish(ended.strand);
+            self.finish(detector, &ended);
         }
         while self.services.pop_if(|service| *service < frame).is_some() {}
         if !detector.held.is_empty() {
@@ -314,6 +322,21 @@ impl Thread {
             detector
                 .held
                 .retain(|held| held.thread != number || held.frame >= frame);
+        }
+    }
+
+    /// Ends a work item. The next ones of this thread are not ordered after it, unless they use the data of the thread.
+    fn finish(&self, detector: &mut Detector, ended: &Running) {
+        detector.order.release(ended.strand, self.data());
+        detector.order.finish(ended.strand);
+    }
+
+    /// What the thread keeps for itself between its work items.
+    fn data(&self) -> Sync {
+        let number = usize::try_from(self.number).unwrap_or(0);
+        Sync {
+            kind: SyncKind::ThreadData,
+            address: number.saturating_add(FIRST_VALID_ADDRESS),
         }
     }
 
@@ -392,7 +415,8 @@ pub(crate) fn access(address: usize, length: usize, kind: AccessKind, frame: usi
             stack,
             origin: thread.number,
         };
-        let races = detector.history.access(&detector.order, strand, &access);
+        let mut races = detector.history.access(&detector.order, strand, &access);
+        races.retain(|past| !detector.published.covers(address, past.epoch));
         detector.release_left_locks(thread.number, strand);
         if !races.is_empty() {
             let current = access.at(detector.order.now(strand));
@@ -414,6 +438,16 @@ pub(crate) fn acquire(sync: Sync, frame: usize, site: Site) {
     });
 }
 
+/// Takes an object that someone released with its content.
+pub(crate) fn acquire_content(object: Sync, length: usize, frame: usize) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        if let Some(clock) = detector.order.released(object) {
+            detector.published.add(object.address, length, clock);
+        }
+    });
+}
+
 pub(crate) fn release(sync: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
@@ -429,6 +463,9 @@ pub(crate) fn start_work(item: Sync, frame: usize, site: Site) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
         thread.frames.discard_callees(frame);
+        if let Some(outer) = thread.running.last() {
+            detector.order.release(outer.strand, thread.data());
+        }
         let strand = thread.start(detector, frame);
         detector.acquire(strand, item, site);
     });
@@ -438,8 +475,17 @@ pub(crate) fn end_work(frame: usize) {
     with_thread(|detector, thread| {
         thread.settle(detector, frame);
         if let Some(ended) = thread.running.pop_if(|running| running.frame == frame) {
-            detector.order.finish(ended.strand);
+            thread.finish(detector, &ended);
         }
+    });
+}
+
+/// Puts the current work item after the previous ones of the same thread, as it uses what they left there.
+pub(crate) fn use_thread_data(frame: usize, site: Site) {
+    with_thread(|detector, thread| {
+        thread.settle(detector, frame);
+        let strand = thread.strand(detector);
+        detector.acquire(strand, thread.data(), site);
     });
 }
 

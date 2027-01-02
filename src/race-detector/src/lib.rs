@@ -11,6 +11,7 @@ mod exports;
 mod hooks;
 mod il;
 mod log;
+mod memory;
 mod platform;
 mod probe;
 mod profiler;

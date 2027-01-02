@@ -437,6 +437,48 @@ public sealed partial class RaceDetectorTests
         Assert.NotEmpty(result.Races);
     }
 
+    /// <summary>The limit is much lower than what these programs need.</summary>
+    [Theory]
+    [InlineData("Objects")]
+    [InlineData("Array")]
+    [InlineData("Locks")]
+    [InlineData("Tasks")]
+    [InlineData("Published")]
+    [InlineData("Recursion")]
+    public async Task MemoryLimit_GivesNoFalseRace_AndIsReportedOnce(string scenario)
+    {
+        var result = await Execution.RunWithAsync(new() { ["MEZIANTOU_RACE_MEMORY"] = "8" }, "OrderedMemory", scenario);
+
+        Assert.Empty(result.Races);
+        var warning = Assert.Single(result.OfKind("warning"), warning => warning.GetProperty("resource").GetString() == "memory");
+        Assert.Contains("races may be missed", warning.GetProperty("message").GetString(), StringComparison.Ordinal);
+        // A garbage collection needs a little more for a moment
+        Assert.InRange(Assert.Single(result.OfKind("end")).GetProperty("memory").GetInt64(), 1, 12 * 1024 * 1024);
+    }
+
+    [Theory]
+    [InlineData("Objects")]
+    [InlineData("Tasks")]
+    public async Task DefaultMemoryLimit_IsNotReachedByASmallProgram(string scenario)
+    {
+        var result = await Execution.RunAsync("OrderedMemory", scenario);
+
+        Assert.Empty(result.Races);
+        Assert.InRange(Assert.Single(result.OfKind("end")).GetProperty("memory").GetInt64(), 1, 256 * 1024 * 1024);
+    }
+
+    [Fact]
+    public async Task MemoryLimit_ForgetsTheOldestAccessesFirst()
+    {
+        Dictionary<string, string> limit = new() { ["MEZIANTOU_RACE_MEMORY"] = "8" };
+
+        Assert.NotEmpty((await Execution.RunAsync("RacyMemory", "Old")).Races);
+        Assert.NotEmpty((await Execution.RunWithAsync(limit, "RacyMemory", "Recent")).Races);
+        var old = await Execution.RunWithAsync(limit, "RacyMemory", "Old");
+        Assert.Empty(old.Races);
+        Assert.NotEmpty(old.OfKind("warning"));
+    }
+
     [Theory]
     [InlineData("WriteUnderReadLock")]
     [InlineData("WriteUnderOldReadLock")]

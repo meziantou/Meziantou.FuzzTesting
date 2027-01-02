@@ -8,6 +8,11 @@ const MODE: &str = "MEZIANTOU_RACE_MODE";
 const SYNC: &str = "MEZIANTOU_RACE_SYNC";
 const GC: &str = "MEZIANTOU_RACE_GC";
 const TRACE: &str = "MEZIANTOU_RACE_TRACE";
+/// In megabytes
+pub(crate) const MEMORY: &str = "MEZIANTOU_RACE_MEMORY";
+
+const DEFAULT_MEMORY: usize = 1024;
+const MEGABYTE: usize = 1 << 20;
 
 /// What is rewritten.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +47,8 @@ pub(crate) struct Settings {
     pub(crate) gc: GcMode,
     /// Writes each order that a strand learns
     pub(crate) trace: bool,
+    /// The memory that the detector can use before it forgets old accesses, in bytes
+    pub(crate) memory: usize,
 }
 
 /// The path of the log. Without it, nothing can be reported.
@@ -78,6 +85,14 @@ impl Settings {
                 _ => GcMode::Forget,
             },
             trace: option(TRACE, &["0", "1"])? == 1,
+            memory: variable(MEMORY).map_or(Ok(DEFAULT_MEMORY * MEGABYTE), |value| {
+                value
+                    .parse()
+                    .ok()
+                    .filter(|megabytes| *megabytes > 0)
+                    .and_then(|megabytes: usize| megabytes.checked_mul(MEGABYTE))
+                    .ok_or_else(|| format!("{MEMORY}: '{value}' is not a number of megabytes"))
+            })?,
         })
     }
 }
@@ -93,6 +108,20 @@ mod tests {
         assert_eq!(settings.sync, SyncMode::Services);
         assert_eq!(settings.gc, GcMode::Follow);
         assert!(!settings.trace);
+        assert_eq!(settings.memory, 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_memory_is_a_number_of_megabytes() {
+        let parse = |value: &str| {
+            Settings::parse(|name| (name == MEMORY).then(|| value.to_owned()))
+                .map(|settings| settings.memory)
+        };
+        assert_eq!(parse("3"), Ok(3 * 1024 * 1024));
+        for value in ["0", "-1", "1.5", "1 GB", "", "99999999999999999"] {
+            let error = parse(value).unwrap_err();
+            assert!(error.contains("is not a number of megabytes"), "{error}");
+        }
     }
 
     #[test]

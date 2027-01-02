@@ -217,11 +217,35 @@ These uses can still give a false race:
 - **Libraries that don't use the sockets of .NET**, such as HTTP/3 and `HttpListener` on Windows.
 - **A file used with different paths**, such as a link or a file that was renamed after the write, and memory-mapped files.
 
+The ninth part limits the memory of the detector (R2), and says when races may be missed (R6).
+
+- **The limit** is 1 GB. `MEZIANTOU_RACE_MEMORY` changes it, in megabytes. The detector counts the bytes that it allocates itself, so the memory of the program is not included. The last line of the log has the highest value.
+- **The oldest accesses are forgotten first.** While its memory grows, the detector marks points of the execution. At the limit, it forgets what was done before the oldest mark, which is about one eighth of the memory.
+- **The orders follow the accesses.** Forgetting an order that is still needed would give a false race. But an order about something that was finished before the mark isn't needed anymore, as the accesses of that time are forgotten too. So both are forgotten up to the same point.
+- **One warning:** the first time that something is forgotten, the detector writes that races may be missed. Without this warning, nothing was forgotten.
+- **Stacks are never forgotten.** They can use a quarter of the limit. After that, the new ones only have the two innermost calls, which doesn't hide any race. Another warning says it.
+
+The detector can use more than its limit in two cases: for a moment during a garbage collection, and when what can't be forgotten, such as the methods of the program, already needs more.
+
+The memory is also used better, so the limit is reached later:
+
+- **Accesses:** one of them used about 300 bytes, mostly for lists with empty places. It now uses about 30, and the accesses to the same 256 bytes are stored together.
+- **Orders:** each lock had its own copy of the time of all the strands. They now share the parts that are the same.
+
+| Program | Memory of the process before | Now |
+|---|---|---|
+| Two threads that fill arrays of 500,000 numbers | 720 MB | 160 MB |
+| Two threads that create 200,000 objects at a time | 778 MB | 181 MB |
+| 50,000 small tasks | 1,329 MB | 177 MB |
+
+With the default limit, the history of about 36 million numbers of 8 bytes fits in the memory. When the limit is reached, the program waits while the detector forgets: up to 0.3 seconds with 1 GB, and 0.07 seconds with 256 MB. A garbage collection doesn't touch the history of the memory that didn't move, so a million remembered objects that move add about 40 ms.
+
+These programs were measured once, on macOS Arm64.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The causes of **false races** that are known are described above. These only miss races:
 
 - An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
 - The checked code can't be selected (C2).
-- The memory used by the history is not limited.
 - Deadlocks, `dotnet fuzz race`, and the packages.

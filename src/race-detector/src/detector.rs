@@ -8,16 +8,24 @@ use crate::channel::Channels;
 use crate::core::clock::{Clock, Strand};
 use crate::core::frames::Frames;
 use crate::core::history::{Access, AccessKind, History, PastAccess};
+use crate::core::limit::{Limit, Memory};
 use crate::core::moves::Moves;
 use crate::core::order::{Order, Sync, SyncKind};
 use crate::core::published::Published;
 use crate::core::stacks::{Site, StackId, Stacks};
 use crate::log::{self, Object};
+use crate::memory;
 use crate::platform::StackEnd;
-use crate::settings::GcMode;
+use crate::settings::{self, GcMode};
 
 /// The addresses below are never valid: they come from a field of a null pointer.
 pub(crate) const FIRST_VALID_ADDRESS: usize = 0x1000;
+
+/// The stacks can use one of this number of parts of the memory. They are never forgotten.
+const STACKS_PART: usize = 4;
+
+/// The memory used by a stack, with its entry in the table.
+const STACK_SIZE: usize = 64;
 
 /// A method with hooks.
 #[derive(Debug)]
@@ -111,6 +119,17 @@ pub(crate) struct Detector {
     types: HashMap<String, u32>,
     /// The last release of each object, when the orders are traced
     releases: Option<HashMap<Sync, (HashSet<Strand>, Site)>>,
+    /// The limit of the memory. Without it, nothing is forgotten
+    limit: Option<Limit>,
+    /// What the user already knows
+    warned: Warned,
+}
+
+/// The warnings that were written.
+#[derive(Clone, Copy, Debug, Default)]
+struct Warned {
+    memory: bool,
+    stacks: bool,
 }
 
 static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
@@ -125,6 +144,53 @@ pub(crate) fn lock() -> MutexGuard<'static, Detector> {
 impl Detector {
     pub(crate) fn trace_orders(&mut self) {
         self.releases = Some(HashMap::new());
+    }
+
+    /// Limits the memory used by the detector, in bytes.
+    pub(crate) fn limit_memory(&mut self, maximum: usize) {
+        self.limit = Some(Limit::new(maximum));
+        self.stacks.limit(
+            maximum
+                .checked_div(STACKS_PART * STACK_SIZE)
+                .unwrap_or(usize::MAX),
+        );
+    }
+
+    /// Forgets the oldest accesses when the detector uses too much memory. A quiet run must mean something, so the user
+    /// is told.
+    fn within_limit(&mut self) -> &mut Self {
+        let has_forgotten = self.limit.as_mut().is_some_and(|limit| {
+            limit.apply(
+                |_| memory::used(),
+                &mut Memory {
+                    order: &mut self.order,
+                    history: &mut self.history,
+                    published: &mut self.published,
+                },
+            )
+        });
+        if has_forgotten && !self.warned.memory {
+            self.warned.memory = true;
+            let message = format!(
+                "the detector reached its memory limit and forgot the oldest accesses: races may be missed. {} sets the limit",
+                settings::MEMORY
+            );
+            log::write(
+                &Object::new("warning")
+                    .string("resource", "memory")
+                    .string("message", &message),
+            );
+        }
+        if !self.warned.stacks && self.stacks.is_full() {
+            self.warned.stacks = true;
+            log::write(
+                &Object::new("warning")
+                    .string("resource", "stacks")
+                    .string("message", "the program has too many different stacks: the next reports can have only the two innermost calls"),
+            );
+        }
+
+        self
     }
 
     /// Adds a method, and returns its index.
@@ -372,6 +438,7 @@ impl Detector {
             .number("strands", self.counters.strands)
             .count("blocks", self.history.block_count())
             .count("syncs", self.order.sync_count())
+            .count("memory", memory::highest())
     }
 }
 
@@ -589,7 +656,7 @@ fn with_thread(action: impl FnOnce(&mut Detector, &mut Thread)) {
     });
     // It can't be borrowed already: an action never calls managed code
     if let Ok(mut thread) = thread.try_borrow_mut() {
-        action(&mut detector, &mut thread);
+        action(detector.within_limit(), &mut thread);
     }
 }
 

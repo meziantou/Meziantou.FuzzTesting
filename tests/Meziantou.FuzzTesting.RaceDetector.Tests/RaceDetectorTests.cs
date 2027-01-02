@@ -1,0 +1,180 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace Meziantou.FuzzTesting.RaceDetector.Tests;
+
+/// <summary>The criteria of the first milestone of docs/race-detector-spec.md.</summary>
+public sealed partial class RaceDetectorTests
+{
+    [Fact]
+    public async Task RewritesAMethod_AndKeepsTheReferencesValid()
+    {
+        var result = await Execution.RunWithAsync(new() { ["MEZIANTOU_RACE_MODE"] = "probe" }, "Probe");
+
+        Assert.Contains("Version: 1", result.Output, StringComparison.Ordinal);
+        var calls = ProbeLine().Matches(result.Output);
+        Assert.Equal(["Managed", "Unmanaged"], calls.Select(call => call.Groups["name"].Value));
+        Assert.All(calls, call =>
+        {
+            Assert.Equal("0", call.Groups["wrong"].Value);
+            Assert.NotEqual(0, int.Parse(call.Groups["calls"].Value, CultureInfo.InvariantCulture));
+            Assert.NotEqual(0, int.Parse(call.Groups["collections"].Value, CultureInfo.InvariantCulture));
+        });
+    }
+
+    [Fact]
+    public async Task RewritesNothing_WithoutTheDetector()
+    {
+        _ = DetectorLibrary.GetPath();
+        var result = await Execution.StartAsync(library: null, variables: [], "Probe");
+
+        Assert.Equal(3, result.ExitCode);
+        Assert.Contains("Version: 0", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WrongSetting_IsReported_AndTheProgramRuns()
+    {
+        var result = await Execution.StartAsync(DetectorLibrary.GetPath(), new() { ["MEZIANTOU_RACE_GC"] = "unknown" }, "LostUpdate");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("MEZIANTOU_RACE_GC: unknown value 'unknown'", Assert.Single(result.Log).GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task LostUpdate_IsAlwaysFound()
+    {
+        var results = await Execution.RunManyAsync(40, "LostUpdate");
+
+        Assert.All(results, result =>
+        {
+            Assert.NotEmpty(result.Races);
+            Assert.All(result.Races.SelectMany(race => race.Accesses), access =>
+            {
+                Assert.EndsWith("Counter.Value", access.Field, StringComparison.Ordinal);
+                Assert.Equal("LostUpdate", access.Stack[0].Method);
+                Assert.Equal("_ => () => c.Value++,", access.Stack[0].Text);
+            });
+            Assert.All(result.Races, race => Assert.Contains(race.Accesses, access => access.Operation == "write"));
+        });
+    }
+
+    [Theory]
+    [InlineData("--monitor")]
+    [InlineData("--lock")]
+    public async Task LostUpdate_Corrected_IsSilent(string option)
+    {
+        var results = await Execution.RunManyAsync(100, "LostUpdate", option);
+
+        Assert.All(results, result => Assert.Empty(result.Races));
+    }
+
+    [Theory]
+    [InlineData("Calls", "Level3 < Level2 < Level1 < Run")]
+    [InlineData("Recursion", "Recurse < Recurse < Recurse < Run")]
+    [InlineData("Caught", "Level3 < Caught < Run")]
+    [InlineData("CaughtByDotNet", "Level3 < CaughtByDotNet < CaughtByDotNet < Run")]
+    [InlineData("Filter", "Level3 < Filter < Run")]
+    [InlineData("Async", "Level3 < ResumeAsync")]
+    [InlineData("AsyncCalls", "Level3 < AsyncLevel1")]
+    [InlineData("Iterator", "Level3 < Iterate < Run")]
+    public async Task Stacks_AreComplete(string scenario, string expected)
+    {
+        var result = await Execution.RunAsync("Stacks", scenario);
+
+        Assert.NotEmpty(result.Races);
+        Assert.All(result.Races.SelectMany(race => race.Accesses), access =>
+        {
+            var stack = string.Join(" < ", access.Stack.Select(frame => frame.Method));
+            Assert.True(stack == expected || stack.StartsWith(expected + " < ", StringComparison.Ordinal), $"Expected: {expected}\nActual: {stack}");
+        });
+    }
+
+    [Fact]
+    public async Task Stacks_HaveTheLinesOfTheCalls()
+    {
+        var result = await Execution.RunAsync("Stacks", "Calls");
+
+        Assert.All(result.Races.SelectMany(race => race.Accesses), access => Assert.Equal(
+            [
+                "private static void Level3(Counter c) => c.Value++;",
+                "private static void Level2(Counter c) => Level3(c);",
+                "private static void Level1(Counter c) => Level2(c);",
+            ],
+            access.Stack.Take(3).Select(frame => frame.Text)));
+    }
+
+    /// <summary>The instructions added to a method must not change the lines in the stacks of its exceptions.</summary>
+    [Fact]
+    public async Task Exceptions_KeepTheirLines()
+    {
+        var expected = await Execution.StartAsync(library: null, variables: [], "ExceptionLines");
+        var actual = await Execution.RunAsync("ExceptionLines");
+
+        Assert.Contains("Stacks.cs:line ", expected.Output, StringComparison.Ordinal);
+        Assert.Equal(expected.Output, actual.Output);
+    }
+
+    [Theory]
+    [InlineData("Nothing")]
+    [InlineData("ArrayPool")]
+    [InlineData("TaskId")]
+    [InlineData("Pool")]
+    [InlineData("Exception")]
+    public async Task ServicesOfDotNet_DoNotHideARace(string service)
+    {
+        var results = await Execution.RunManyAsync(5, "SharedServices", service);
+
+        Assert.All(results, result => Assert.NotEmpty(result.Races));
+    }
+
+    [Fact]
+    public async Task OrderedAccesses_AreSilent()
+    {
+        var results = await Execution.RunManyAsync(10, "Ordered");
+
+        Assert.All(results, result => Assert.Empty(result.Races));
+    }
+
+    /// <summary>The test framework has thousands of methods that were not written for these tests.</summary>
+    [Fact]
+    public async Task LargeProgram_Works()
+    {
+        var path = typeof(RaceDetectorTests).Assembly.Location;
+        // By default, the program creates this folder next to itself, where it may not have the right to write
+        var directory = Directory.CreateTempSubdirectory("race-");
+        Execution result;
+        try
+        {
+            result = await Execution.StartProgramAsync(path, DetectorLibrary.GetPath(), variables: [], "--list-tests", "--results-directory", directory.FullName);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+        Assert.True(result.ExitCode == 0, $"Exit code {result.ExitCode}\n{result.Output}\n{result.Error}");
+        Assert.Contains(nameof(LargeProgram_Works), result.Output, StringComparison.Ordinal);
+        Assert.Empty(result.OfKind("error"));
+        Assert.Single(result.OfKind("end"));
+    }
+
+    [Fact]
+    public async Task Race_IsFound_WhenTheObjectMoves()
+    {
+        var results = await Execution.RunManyAsync(5, "RaceAcrossCollection");
+
+        Assert.All(results, result => Assert.NotEmpty(result.Races));
+    }
+
+    [Fact]
+    public async Task ReusedAddresses_AreSilent()
+    {
+        var results = await Execution.RunManyAsync(5, "ReusedAddresses");
+
+        Assert.All(results, result => Assert.Empty(result.Races));
+    }
+
+    [GeneratedRegex("^(?<name>[A-Za-z]+): calls=(?<calls>[0-9]+) moved=[0-9]+ wrong=(?<wrong>[0-9]+) collections=(?<collections>[0-9]+)", RegexOptions.ExplicitCapture | RegexOptions.Multiline, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex ProbeLine();
+}

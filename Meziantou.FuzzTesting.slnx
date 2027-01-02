@@ -17,8 +17,10 @@
     <Project Path="tests/Meziantou.FuzzTesting.Benchmarks/Meziantou.FuzzTesting.Benchmarks.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.IntegrationTests/Meziantou.FuzzTesting.IntegrationTests.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.Metadata.Tests/Meziantou.FuzzTesting.Metadata.Tests.csproj" />
+    <Project Path="tests/Meziantou.FuzzTesting.RaceDetector.Tests/Meziantou.FuzzTesting.RaceDetector.Tests.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.Tests/Meziantou.FuzzTesting.Tests.csproj" />
     <Project Path="tests/Meziantou.FuzzTesting.Xunit.Tests/Meziantou.FuzzTesting.Xunit.Tests.csproj" />
+    <Project Path="tests/RaceDetector.Targets/RaceDetector.Targets.csproj" />
   </Folder>
   <Folder Name="/bench/">
     <Project Path="bench/Meziantou.FuzzTesting.Bench/Meziantou.FuzzTesting.Bench.csproj" />

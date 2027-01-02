@@ -1,0 +1,59 @@
+[package]
+name = "meziantou-race-detector"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Data race detector for .NET, loaded in the process as a CLR profiler"
+repository = "https://github.com/meziantou/Meziantou.FuzzTesting"
+license = "MIT"
+publish = false
+
+[lib]
+name = "meziantou_race_detector"
+crate-type = ["cdylib"]
+
+# No third-party crate at run time
+[dependencies]
+
+# No panic can cross the boundary with .NET
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[lints.rust]
+warnings = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unreachable_pub = "deny"
+unused_qualifications = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+mem_forget = "deny"
+let_underscore_must_use = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+exit = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+# A rule of `nursery` that asks for the opposite of `unreachable_pub`: one wants `pub`, the other `pub(crate)`
+redundant_pub_crate = "allow"

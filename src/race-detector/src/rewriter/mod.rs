@@ -1,0 +1,335 @@
+//! Adds the hooks to the methods of a module, when it loads.
+
+mod members;
+mod method;
+mod probe;
+mod runtime;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, PoisonError, RwLock};
+
+use crate::clr::com::Hresult;
+use crate::clr::info::{Id, Info};
+use crate::clr::metadata::{METHOD_DEF, Member, Metadata};
+use crate::detector;
+use crate::hooks::Hook;
+use crate::il::body::{Argument, Body, Instruction};
+use crate::il::opcodes as op;
+use crate::il::reader::IlError;
+use crate::il::signature::{MethodSig, write_static_method};
+use crate::log::{self, Object};
+use crate::settings::{Mode, Settings, SyncMode};
+use members::Members;
+use method::{MethodRewriter, Target};
+
+/// Why a method is not rewritten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Error {
+    /// The runtime refused
+    Runtime(Hresult),
+    /// The method is not valid, or too large
+    Il(IlError),
+    /// The detector doesn't know how to do it
+    Unsupported(&'static str),
+}
+
+impl From<Hresult> for Error {
+    fn from(error: Hresult) -> Self {
+        Self::Runtime(error)
+    }
+}
+
+impl From<IlError> for Error {
+    fn from(error: IlError) -> Self {
+        Self::Il(error)
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Runtime(error) => write!(formatter, "the runtime returned {error}"),
+            Self::Il(error) => write!(formatter, "the method is not supported: {error:?}"),
+            Self::Unsupported(what) => write!(formatter, "not supported: {what}"),
+        }
+    }
+}
+
+/// What is done with a module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// The accesses are checked, and the synchronization is followed
+    Checked,
+    /// Only the synchronization is followed
+    Followed,
+    /// The library that contains the basic types, with the known methods
+    Core,
+}
+
+impl Role {
+    fn of(assembly: &str) -> Self {
+        const FOLLOWED: [&str; 3] = ["System.", "Microsoft.", "Meziantou.FuzzTesting."];
+        if assembly == "System.Private.CoreLib" {
+            Self::Core
+        } else if FOLLOWED.iter().any(|prefix| assembly.starts_with(prefix))
+            || matches!(
+                assembly,
+                "System" | "mscorlib" | "netstandard" | "WindowsBase"
+            )
+        {
+            Self::Followed
+        } else {
+            Self::Checked
+        }
+    }
+}
+
+/// The methods with hooks that depend on their own frame: they must not be inlined.
+#[derive(Debug, Default)]
+struct HookedMethods {
+    /// The index in the detector
+    indexes: HashMap<(Id, u32), u32>,
+    /// The original offset and the new one of each instruction, until the runtime knows them
+    offsets: HashMap<(Id, u32), Vec<(u32, u32)>>,
+}
+
+static HOOKED: LazyLock<RwLock<HookedMethods>> = LazyLock::new(RwLock::default);
+
+/// The index in the detector of a method that has its own frame, or `None` if it has no hook.
+pub(crate) fn hooked_method(module: Id, token: u32) -> Option<u32> {
+    let hooked = HOOKED.read().unwrap_or_else(PoisonError::into_inner);
+    hooked.indexes.get(&(module, token)).copied()
+}
+
+/// The original offset and the new one of each instruction of a method, if the runtime doesn't know them yet.
+pub(crate) fn take_offsets(module: Id, token: u32) -> Option<Vec<(u32, u32)>> {
+    let mut hooked = HOOKED.write().unwrap_or_else(PoisonError::into_inner);
+    hooked.offsets.remove(&(module, token))
+}
+
+/// The module that is rewritten.
+struct ModuleRewriter {
+    info: Info,
+    module: Id,
+    metadata: Metadata,
+    members: Members,
+    path: String,
+    role: Role,
+    sync: SyncMode,
+    /// The tokens of the signatures of the hooks
+    signatures: HashMap<Vec<u8>, u32>,
+    /// The type `System.Threading.Thread`, once it was seen
+    thread_type: Option<u32>,
+}
+
+/// Adds the hooks to all the methods of a module that need them.
+pub(crate) fn rewrite_module(info: Info, module: Id, path: String, settings: &Settings) {
+    let assembly = assembly_name(&path);
+    let role = Role::of(assembly);
+    if settings.mode == Mode::Probe && role != Role::Checked {
+        return;
+    }
+
+    let metadata = match info.metadata(module) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            log::write(
+                &Object::new("error")
+                    .string("message", &format!("can't read the metadata: {error}"))
+                    .string("module", &path),
+            );
+            return;
+        }
+    };
+    let mut rewriter = ModuleRewriter {
+        info,
+        module,
+        metadata,
+        members: Members::new(metadata),
+        path,
+        role,
+        sync: settings.sync,
+        signatures: HashMap::new(),
+        thread_type: None,
+    };
+    rewriter.rewrite(settings.mode);
+}
+
+/// The name of the file, without its extension.
+fn assembly_name(path: &str) -> &str {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    file.strip_suffix(".dll")
+        .or_else(|| file.strip_suffix(".exe"))
+        .unwrap_or(file)
+}
+
+impl ModuleRewriter {
+    fn rewrite(&mut self, mode: Mode) {
+        let mut known = HashSet::new();
+        for token in METHOD_DEF.saturating_add(1).. {
+            if !self.metadata.is_valid(token) {
+                break;
+            }
+
+            let Ok((member, has_il)) = self.metadata.method(token) else {
+                continue;
+            };
+            let type_name = self.metadata.type_name(member.parent).unwrap_or_default();
+            let result = if !has_il {
+                Ok(false)
+            } else if type_name == probe::TYPE_NAME {
+                self.rewrite_probe(token, &member)
+            } else if mode == Mode::Race {
+                self.rewrite_method(token, &member, &type_name, &mut known)
+            } else {
+                Ok(false)
+            };
+            self.count(&result, token, &format!("{type_name}.{}", member.name));
+        }
+
+        if self.role == Role::Core && known.len() != runtime::KNOWN_COUNT {
+            let message = format!(
+                "this version of .NET is not supported: {} of {} known methods exist",
+                known.len(),
+                runtime::KNOWN_COUNT
+            );
+            log::write(&Object::new("error").string("message", &message));
+        }
+    }
+
+    fn count(&self, result: &Result<bool, Error>, token: u32, name: &str) {
+        match result {
+            Ok(false) => {}
+            Ok(true) => {
+                let counters = &mut detector::lock().counters;
+                counters.rewritten = counters.rewritten.saturating_add(1);
+            }
+            Err(error) => {
+                {
+                    let counters = &mut detector::lock().counters;
+                    counters.skipped = counters.skipped.saturating_add(1);
+                }
+                log::write(
+                    &Object::new("skipped")
+                        .string("method", name)
+                        .string("module", &self.path)
+                        .number("token", token)
+                        .string("reason", &error.to_string()),
+                );
+            }
+        }
+    }
+
+    /// Returns whether the method was changed.
+    fn rewrite_method(
+        &mut self,
+        token: u32,
+        member: &Member,
+        type_name: &str,
+        known: &mut HashSet<usize>,
+    ) -> Result<bool, Error> {
+        if type_name == "System.Threading.Thread" {
+            self.thread_type = Some(member.parent);
+        }
+        if runtime::is_atomic_type(type_name) {
+            return Ok(false);
+        }
+
+        let signature = MethodSig::read(&member.signature)?;
+        let model = if self.role == Role::Core {
+            runtime::find(type_name, &member.name, &signature).map(|(index, model)| {
+                known.insert(index);
+                model
+            })
+        } else {
+            None
+        };
+        let body = Body::read(&self.info.il_body(self.module, token)?)?;
+        let target = Target {
+            token,
+            name: format!("{type_name}.{}", member.name),
+            signature,
+            model,
+        };
+        let Some(output) = MethodRewriter::new(self, &target, body)?.rewrite()? else {
+            return Ok(false);
+        };
+        self.info.set_il_body(self.module, token, &output.bytes)?;
+        if self.role == Role::Checked {
+            let mut hooked = HOOKED.write().unwrap_or_else(PoisonError::into_inner);
+            hooked.offsets.insert((self.module, token), output.offsets);
+        }
+        Ok(true)
+    }
+
+    /// Calls a hook, whose arguments are already on the stack.
+    fn call(&mut self, hook: Hook) -> Result<[Instruction; 3], Error> {
+        self.call_address(hook.address(), write_static_method(&hook.parameters())?)
+    }
+
+    fn call_address(
+        &mut self,
+        address: usize,
+        signature: Vec<u8>,
+    ) -> Result<[Instruction; 3], Error> {
+        let token = if let Some(token) = self.signatures.get(&signature) {
+            *token
+        } else {
+            let token = self.metadata.signature_token(&signature)?;
+            self.signatures.insert(signature, token);
+            token
+        };
+        let address = u64::try_from(address).map_err(|_| IlError::TooLarge)?;
+        Ok([
+            Instruction::new(op::LDC_I8, Argument::Long(address)),
+            Instruction::new(op::CONV_I, Argument::None),
+            Instruction::new(op::CALLI, Argument::Int(token)),
+        ])
+    }
+
+    fn add_hooked_method(&self, token: u32, index: u32) {
+        let mut hooked = HOOKED.write().unwrap_or_else(PoisonError::into_inner);
+        hooked.indexes.insert((self.module, token), index);
+    }
+
+    /// Whether the services of the process are ignored, and their work items isolated.
+    fn isolates_services(&self) -> bool {
+        self.sync == SyncMode::Services
+    }
+
+    /// Whether the atomic operations on static fields are ignored: in .NET, these fields belong to services that the
+    /// whole process shares.
+    fn ignores_statics(&self) -> bool {
+        self.isolates_services() && self.role != Role::Checked
+    }
+
+    fn start_helper_field(&self) -> Result<u32, Error> {
+        self.thread_type
+            .and_then(|thread| self.metadata.find_field(thread, "_startHelper"))
+            .ok_or(Error::Unsupported("Thread has no start helper"))
+    }
+
+    fn current_thread_method(&self) -> Result<u32, Error> {
+        self.thread_type
+            .and_then(|thread| self.metadata.find_method(thread, "get_CurrentThread"))
+            .ok_or(Error::Unsupported("Thread has no current thread"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_role_depends_on_the_name() {
+        for (path, role) in [
+            ("/dotnet/System.Private.CoreLib.dll", Role::Core),
+            ("C:\\app\\System.Text.Json.dll", Role::Followed),
+            ("/app/Meziantou.FuzzTesting.Agent.dll", Role::Followed),
+            ("/app/Systematic.dll", Role::Checked),
+            ("/app/My.App.dll", Role::Checked),
+        ] {
+            assert_eq!(Role::of(assembly_name(path)), role, "{path}");
+        }
+    }
+}

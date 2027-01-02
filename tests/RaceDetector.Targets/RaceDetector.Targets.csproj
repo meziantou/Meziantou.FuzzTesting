@@ -1,0 +1,10 @@
+<Project Sdk="Meziantou.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The reports give the offset of each instruction: the tests find the lines in the PDB -->
+    <DebugType>portable</DebugType>
+    <!-- Keep the paths of the source files on CI, instead of "/_/" -->
+    <DeterministicSourcePaths>false</DeterministicSourcePaths>
+  </PropertyGroup>
+</Project>

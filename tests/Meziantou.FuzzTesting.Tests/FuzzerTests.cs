@@ -1,7 +1,12 @@
 using System.Globalization;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using Meziantou.FuzzTesting.Core;
 using Meziantou.FuzzTesting.Engine;
 using Meziantou.FuzzTesting.Engine.Fuzzing;
+using Meziantou.FuzzTesting.Instrumentation;
+using Meziantou.FuzzTesting.Runtime;
 using Samples.Targets;
 
 namespace Meziantou.FuzzTesting.Tests;
@@ -129,6 +134,72 @@ public sealed class FuzzerTests : IDisposable
         Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
         Assert.Equal("Solved the equations", Assert.Single(result.Crashes).Crash.Message);
         Assert.True(result.Stats.ConcolicNewInputs >= 1, $"{result.Stats.ConcolicNewInputs} new inputs");
+    }
+
+    [Fact]
+    public void Equations_AreFound_WhenTwoEdgesShareAnEntryOfTheCoverageMap()
+    {
+        // The ids of the blocks depend on the MVID of the assembly, so each build has other collisions: search for some
+        var original = File.ReadAllBytes(_targetPath);
+        var createId = typeof(BranchOutcomeMap).Assembly.GetType("Meziantou.FuzzTesting.Instrumentation.InstrumentationIds", throwOnError: true)!
+            .GetMethod("Create", [typeof(Guid), typeof(int), typeof(int), typeof(uint)])!
+            .CreateDelegate<Func<Guid, int, int, uint, int>>();
+        const uint BlockSalt = 0x9E3779B9;
+
+        Guid mvid;
+        int token;
+        int codeSize;
+        using (var pe = new PEReader(new MemoryStream(original)))
+        {
+            var reader = pe.GetMetadataReader();
+            mvid = reader.GetGuid(reader.GetModuleDefinition().Mvid);
+            var method = reader.MethodDefinitions.Single(handle => reader.StringComparer.Equals(reader.GetMethodDefinition(handle).Name, "SolveEquations"));
+            token = MetadataTokens.GetToken(method);
+            codeSize = pe.GetMethodBody(reader.GetMethodDefinition(method).RelativeVirtualAddress).GetILReader().Length;
+        }
+
+        var offsets = Enumerable.Range(0, codeSize).ToDictionary(offset => createId(mvid, token, offset, BlockSalt));
+        var branches = new Dictionary<int, BranchBlocks>();
+        using (var instrumented = InstrumentationCache.Acquire(Path.Combine(_directory, "instrumented"), _targetPath, new InstrumentationOptions { WriteMap = false, Symbolic = true }, _ => { }))
+        {
+            foreach (var file in Directory.EnumerateFiles(instrumented.Directory, "*" + BranchOutcomeMap.FileExtension, SearchOption.AllDirectories))
+            {
+                BranchOutcomeMap.Load(file, branches);
+            }
+        }
+
+        var edges = branches.Values
+            .Where(branch => branch.Blocks.All(offsets.ContainsKey))
+            .SelectMany(branch => branch.Blocks.Skip(1).Select(block => (From: offsets[branch.Blocks[0]], To: offsets[block])))
+            .Distinct()
+            .ToList();
+        Assert.NotEmpty(edges);
+
+        // Not every collision hides an outcome: it depends on which of the two edges is covered first
+        var random = new Random(1);
+        var bytes = new byte[16];
+        var hidden = false;
+        for (var i = 0; i < 20 && !hidden; i++)
+        {
+            Guid id;
+            do
+            {
+                random.NextBytes(bytes);
+                id = new Guid(bytes);
+            }
+            while (edges.DistinctBy(edge => (createId(id, token, edge.To, BlockSalt) ^ (createId(id, token, edge.From, BlockSalt) >> 1)) & (FuzzRuntime.DefaultCoverageSize - 1)).Count() == edges.Count);
+
+            var copy = (byte[])original.Clone();
+            bytes.CopyTo(copy, copy.AsSpan().IndexOf(mvid.ToByteArray()));
+            File.WriteAllBytes(_targetPath, copy);
+            _log.Clear();
+            var options = CreateConcolicOptions(concolic: true, "typed-equations", maxExecutions: 100_000, output: "output" + i.ToString(CultureInfo.InvariantCulture));
+            var result = Fuzzer.Run(options, TestContext.Current.CancellationToken);
+            Assert.Equal(FuzzerStopReason.Crash, result.StopReason);
+            hidden = _log.Exists(line => line.Contains("INFO: Concolic: ", StringComparison.Ordinal) && !line.Contains(" 0 covered outcome(s) skipped", StringComparison.Ordinal));
+        }
+
+        Assert.True(hidden, "No collision hid an outcome");
     }
 
     [Fact]
@@ -788,11 +859,11 @@ public sealed class FuzzerTests : IDisposable
 
     private const long ConcolicBudget = 20_000;
 
-    private FuzzerOptions CreateConcolicOptions(bool concolic, string targetName = "FuzzingTargets.CoupledEquations", long maxExecutions = ConcolicBudget) => new()
+    private FuzzerOptions CreateConcolicOptions(bool concolic, string targetName = "FuzzingTargets.CoupledEquations", long maxExecutions = ConcolicBudget, string output = "output") => new()
     {
         TargetAssemblyPath = _targetPath,
         TargetName = targetName,
-        OutputDirectory = Path.Combine(_directory, "output"),
+        OutputDirectory = Path.Combine(_directory, output),
         MaxExecutions = maxExecutions,
         MaxTime = TimeSpan.FromMinutes(3),
         Seed = 1,

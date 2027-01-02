@@ -19,6 +19,8 @@ pub(crate) enum Hook {
     Visit,
     Read,
     Write,
+    /// An atomic operation that changes a number
+    Update,
     /// Reads or writes a reference to an object
     ReadReference,
     WriteReference,
@@ -75,6 +77,7 @@ impl Hook {
             Self::Visit => visit as *const (),
             Self::Read => read as *const (),
             Self::Write => write as *const (),
+            Self::Update => update as *const (),
             Self::ReadReference => read_reference as *const (),
             Self::WriteReference => write_reference as *const (),
             Self::ObserveValue => observe_value as *const (),
@@ -124,7 +127,7 @@ impl Hook {
             | Self::Enter
             | Self::Visit
             | Self::UseThreadData => vec![frame(), number()],
-            Self::Read | Self::Write | Self::StaticFieldAcquire => {
+            Self::Read | Self::Write | Self::Update | Self::StaticFieldAcquire => {
                 vec![address(), number(), frame(), number()]
             }
             Self::ReadReference | Self::WriteReference => {
@@ -180,6 +183,11 @@ extern "C" fn read(address: usize, length: u32, frame: usize, site: u32) {
 extern "C" fn write(address: usize, length: u32, frame: usize, site: u32) {
     let length = usize::try_from(length).unwrap_or(0);
     detector::access(address, length, AccessKind::Write, frame, Site(site));
+}
+
+extern "C" fn update(address: usize, length: u32, frame: usize, site: u32) {
+    let length = usize::try_from(length).unwrap_or(0);
+    detector::access(address, length, AccessKind::Update, frame, Site(site));
 }
 
 /// Describes the object of a reference that a hook received.

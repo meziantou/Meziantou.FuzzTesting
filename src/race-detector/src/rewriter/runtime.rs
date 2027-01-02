@@ -514,12 +514,11 @@ fn has_object(signature: &MethodSig, source: Source) -> bool {
         .is_some_and(TypeSig::is_object)
 }
 
+pub(crate) const INTERLOCKED: &str = "System.Threading.Interlocked";
+
 /// The types that implement the atomic operations: their methods are replaced by the compiler.
 pub(crate) fn is_atomic_type(type_name: &str) -> bool {
-    matches!(
-        type_name,
-        "System.Threading.Interlocked" | "System.Threading.Volatile"
-    )
+    matches!(type_name, INTERLOCKED | "System.Threading.Volatile")
 }
 
 #[cfg(test)]

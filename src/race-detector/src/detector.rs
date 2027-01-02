@@ -175,6 +175,7 @@ impl Detector {
                 match access.kind {
                     AccessKind::Read => "read",
                     AccessKind::Write => "write",
+                    AccessKind::Update => "atomic update",
                 },
             )
             .string("field", field)
@@ -464,7 +465,17 @@ impl Thread {
             detector.order.tick(strand);
         }
         for past in &unordered {
-            if !detector.published.covers(address, past.epoch) {
+            // The atomic operations of a number follow each other, even when they don't order their strands. So nothing can
+            // be lost when the past write was followed by one of them
+            let is_followed = kind == AccessKind::Update
+                && detector
+                    .order
+                    .released(Sync {
+                        kind: SyncKind::Atomic,
+                        address,
+                    })
+                    .is_some_and(|clock| clock.covers(past.epoch));
+            if !is_followed && !detector.published.covers(address, past.epoch) {
                 detector.report(past, &current, value.is_reference);
             }
         }

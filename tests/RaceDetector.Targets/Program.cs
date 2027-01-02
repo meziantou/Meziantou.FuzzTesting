@@ -21,6 +21,8 @@ return args.FirstOrDefault() switch
     "OrderedPublication" => Publication.Ordered(option),
     "RacyPublication" => Publication.Racy(option),
     "OrderedTimers" => await Timers.Ordered(option),
+    "OrderedAtomics" => Atomics.Ordered(option),
+    "RacyAtomics" => Atomics.Racy(option),
     "OrderedHandles" => WaitHandles.Ordered(option),
     "RacyHandles" => WaitHandles.Racy(option),
     "RacyTimers" => Timers.Racy(option),

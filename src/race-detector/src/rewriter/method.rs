@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use super::members::{Callee, Field, Owners, ValueKind};
-use super::runtime::{Condition, Model, Source, is_atomic_type};
+use super::runtime::{Condition, INTERLOCKED, Model, Source, is_atomic_type};
 use super::{Error, ModuleRewriter, Role};
 use crate::core::stacks::Site;
 use crate::detector::{self, MethodInfo, SiteInfo};
@@ -965,6 +965,11 @@ impl<'a> MethodRewriter<'a> {
             return Ok(());
         }
 
+        let name = if self.module.role == Role::Checked {
+            self.pointed(start, values.len())
+        } else {
+            None
+        };
         let address = self.address_local()?;
         let mut stores = Vec::new();
         let mut loads = Vec::new();
@@ -980,13 +985,33 @@ impl<'a> MethodRewriter<'a> {
         ];
         self.edits.before(start, keep_address);
         let load_address = Instruction::new(op::LDLOC, Argument::Short(address));
+        let is_update = callee.type_name == INTERLOCKED
+            && callee.name != "Read"
+            && callee.signature.result.is_number();
+        if let Some(name) = name
+            && is_update
+        {
+            let size = self.load_size(&callee.signature.result)?;
+            let hook = self.access_hook(Hook::Update, offset, name, ValueKind::Other)?;
+            self.edits
+                .before(start, [load_address.clone(), size].into_iter().chain(hook));
+        }
         if callee.name != "Read" {
             let release = self.place_hook(Hook::AtomicRelease, offset, None)?;
             self.edits
                 .before(start, std::iter::once(load_address.clone()).chain(release));
         }
         self.edits.before(start, loads);
-        if callee.name != "Write" {
+        // Without its result, the strand learns nothing about who changed the number before. The result of `CompareExchange`
+        // is often ignored by code that reads the number again to see who won
+        let is_ignored = is_update
+            && callee.name != "CompareExchange"
+            && self
+                .body
+                .instructions
+                .get(index.saturating_add(1))
+                .is_some_and(|next| next.code == op::POP);
+        if callee.name != "Write" && !is_ignored {
             self.add_acquire(index, load_address, offset, &callee.signature.result)?;
         }
 

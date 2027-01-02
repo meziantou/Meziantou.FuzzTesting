@@ -173,12 +173,17 @@ The fourth part handles the timers and the handles of the system, such as the ev
 
 These cases can still give a **false race**: two objects for the same named handle, or two objects that share a `SafeWaitHandle`.
 
+The fifth part completes the rules on the atomic operations.
+
+- **Ignored results (O3):** `Interlocked.Increment(ref calls);` only releases. So two threads that share a statistics counter are not ordered by it. This is for the numbers, and not for `CompareExchange`. It also applies to the code of .NET.
+- **Ordinary writes (O4):** a write that conflicts with an atomic update of the same number is a race, in both directions, as one of the two can be lost. The report calls it an `atomic update`. An ordinary read doesn't conflict with it.
+- **Updates that follow each other:** a thread can write a number, then update it atomically. The updates of the other threads come after this write, even when they don't order the threads, so there is no race.
+
 ## What the prototype doesn't do
 
 These are rules of the specification, for the next milestones. The remaining causes of **false races** are described above. These only miss races:
 
-- Statistics counters (O3): `Interlocked.Increment` orders the threads even if its result is ignored.
-- Atomic operations are not recorded as accesses, so an ordinary write that conflicts with one is not found (O4).
+- An ordinary access that conflicts with `Volatile` or with a `volatile` field is not found.
 - The collections of .NET (C3) are not checked, and the checked code can't be selected (C2).
 - The memory used by the history is not limited.
 - Deadlocks, `dotnet fuzz race`, and the packages.
